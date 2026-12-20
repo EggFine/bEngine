@@ -1,0 +1,92 @@
+add_library(bEngineFiles STATIC Core/File.cpp)
+add_library(bEngine::Files ALIAS bEngineFiles)
+target_include_directories(bEngineFiles PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(bEngineFiles PUBLIC cxx_std_23)
+bengine_target(bEngineFiles)
+
+add_library(bEngine STATIC Core/Log.cpp Platform/Window.cpp Platform/Paths.cpp Platform/Gamepad.cpp)
+add_library(bEngine::Engine ALIAS bEngine)
+target_include_directories(bEngine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(bEngine PUBLIC bEngine::Files spdlog::spdlog SDL3::SDL3)
+target_compile_features(bEngine PUBLIC cxx_std_23)
+bengine_target(bEngine)
+
+# The script interpreter can also be used by a 3D game or a headless tool.
+add_library(bEngineVisualNovel STATIC EXCLUDE_FROM_ALL Modules/VisualNovel/Story.cpp Modules/VisualNovel/Reader.cpp)
+target_link_libraries(bEngineVisualNovel PUBLIC bEngine::Files)
+add_library(bEngine::VisualNovel ALIAS bEngineVisualNovel)
+target_include_directories(bEngineVisualNovel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(bEngineVisualNovel PUBLIC cxx_std_23)
+bengine_target(bEngineVisualNovel)
+
+# Item containers carry no rendering or physics dependency.
+add_library(bEngineInventory STATIC EXCLUDE_FROM_ALL Modules/Inventory/Inventory.cpp)
+add_library(bEngine::Inventory ALIAS bEngineInventory)
+target_include_directories(bEngineInventory PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(bEngineInventory PUBLIC cxx_std_23)
+bengine_target(bEngineInventory)
+
+if(BENGINE_CHARACTER)
+    add_subdirectory(Modules/Character)
+endif()
+if(BENGINE_AUDIO OR BENGINE_2D)
+    add_library(bEngineAudio STATIC Audio/AudioPlayer.cpp Audio/AudioDevice.cpp)
+    add_library(bEngine::Audio ALIAS bEngineAudio)
+    target_link_libraries(bEngineAudio PUBLIC bEngine::Engine PRIVATE SDL3::SDL3)
+    bengine_target(bEngineAudio)
+endif()
+if(BENGINE_2D)
+    add_library(bEngine2D STATIC Renderer/Renderer2D.cpp)
+    add_library(bEngine::Renderer2D ALIAS bEngine2D)
+    target_include_directories(bEngine2D SYSTEM PRIVATE "${stb_SOURCE_DIR}")
+    target_link_libraries(bEngine2D PUBLIC bEngine::Engine bEngine::Audio PRIVATE SDL3::SDL3)
+    bengine_target(bEngine2D)
+    add_library(bEngineVisualNovel2D STATIC EXCLUDE_FROM_ALL
+        Modules/VisualNovel/ReaderUI.cpp
+        Modules/VisualNovel/ReaderView.cpp
+        Modules/VisualNovel/Stage2D.cpp)
+    add_library(bEngine::VisualNovel2D ALIAS bEngineVisualNovel2D)
+    target_link_libraries(bEngineVisualNovel2D PUBLIC bEngine::VisualNovel bEngine::Renderer2D)
+    bengine_target(bEngineVisualNovel2D)
+endif()
+if(NOT BENGINE_3D)
+    return()
+endif()
+target_sources(bEngine PRIVATE
+    Assets/Gltf.cpp
+    Assets/AutoLod.cpp
+    Assets/Decoders.cpp
+    Environment/Weather.cpp
+    Environment/CloudField.cpp
+    Environment/Irradiance.cpp
+    Renderer/FreeCamera.cpp
+    Renderer/Perspective.cpp
+    Renderer/LodSelection.cpp
+    Renderer/Daylight.cpp
+    Renderer/TemporalHistory.cpp
+    RHI/Vulkan/Context.cpp
+    RHI/Vulkan/Compositor.cpp
+    RHI/Vulkan/RayScene.cpp
+    RHI/Presentation/PresentationSession.cpp
+    RHI/Vulkan/Memory.cpp
+    RHI/Vulkan/Materials.cpp
+    RHI/Vulkan/Atmosphere.cpp
+    RHI/Vulkan/Pipeline.cpp
+    RHI/Vulkan/VulkanRenderer.cpp
+    RHI/Vulkan/Swapchain.cpp
+    RHI/Vulkan/Vma.cpp
+)
+target_include_directories(bEngine SYSTEM PRIVATE "${cgltf_SOURCE_DIR}" "${stb_SOURCE_DIR}")
+target_link_libraries(bEngine PUBLIC glm::glm-header-only
+    PRIVATE Vulkan::Vulkan GPUOpen::VulkanMemoryAllocator meshoptimizer)
+target_compile_definitions(bEngine PRIVATE VMA_VULKAN_VERSION=1003000)
+target_compile_definitions(bEngine PRIVATE
+    $<$<BOOL:${BENGINE_FLOAT_UI}>:BENGINE_FLOAT_UI=1>
+    $<$<BOOL:${BENGINE_SURFACE_VELOCITY}>:BENGINE_SURFACE_VELOCITY=1>)
+if(BENGINE_SHADER_Mirror)
+    target_compile_definitions(bEngine PRIVATE BENGINE_PLANAR=1)
+endif()
+if(MSVC)
+    target_compile_options(bEngine PRIVATE /bigobj)
+endif()
+include("${PROJECT_SOURCE_DIR}/cmake/Streamline.cmake")

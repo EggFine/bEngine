@@ -1,0 +1,197 @@
+# bEngine
+
+[English](README.md) | 简体中文
+
+bEngine 是用 C++23 编写的小型游戏引擎，按模块分别构建：
+
+- 3D：Vulkan 1.3 与 Slang，渲染 glTF 静态场景，支持动态天气、体积云、全局光照、光追阴影与反射，在 Windows x64 上集成 DLSS、FSR 和帧生成。
+- 2D：基于 SDL3 的画布与可直接接入的视觉小说阅读器。
+- 玩法：Jolt 角色运动与跟随相机、XPBD 布料，以及不依赖渲染的物品与背包。
+
+项目处于早期阶段（0.1.0），接口仍可能变化。主要在 Windows x64 上开发和测试，Linux 尚未在图形桌面上验证。参与开发请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，第三方组件和素材的许可见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+
+## 2D 视觉小说
+
+双击 `RunNovel.cmd` 构建并运行中文短篇《海风来信》。编辑 [Tide.vn](Samples/Tide/Assets/Tide.vn) 并保存，运行中的开发版会尝试更新剧本。点击推进对话，按 A 自动播放，按 S 快进，按 H 回看，按 F5 和 F9 快速存读档。
+
+独立的 `novel` 预设使用 SDL3 和 C++23，不需要 Vulkan SDK、Slang 或 RTX 运行库。下方 Vulkan 要求适用于 3D 沙盒。详见[构建、接入与剧本指南](Docs/VisualNovel.md)。
+
+## 3D 沙盒
+
+3D 应用可复用[天气、体积云和全局光照接口](Docs/Environment.md)。天气序列、场景边界、灯光和美术参数由应用提供。
+
+P3 使用 C++23、SDL3、Vulkan 1.3 和 Slang 渲染 glTF 2.0 静态场景。默认打开「日晷庭院」，可以走进回廊或飞到高处观察日照、材质和阴影。自由相机暂未加入碰撞和重力。
+
+## 在 Windows 上运行
+
+打开 `out/bEngine-P3/bEngineSandbox.exe`。Windows x64 统一包含原生渲染和 DLSS 运行库，需要 Vulkan 1.3 驱动。移动程序时保留同目录的 `Assets`、`Shaders`、`Licenses`、`Streamline` 和 `FidelityFX` 子目录。沙盒默认使用原生渲染，可传入 `--dlss quality` 启用质量模式。
+
+从源码启动可双击 `Run.cmd`，默认构建 Debug。优化构建运行 `.\Run.cmd release`。
+
+| 操作 | 结果 |
+| --- | --- |
+| W、A、S、D | 沿观察方向前后移动或左右平移 |
+| Q、E | 下降、上升 |
+| 按住 Shift | 加速飞行 |
+| 鼠标左键或右键拖动 | 转动视角 |
+| 滚轮 | 改变视野角 |
+| F2 | 切换线框与实体，需要显卡支持非实心填充 |
+| F3 | 依次切换黄昏、夜晚、上午与下午 |
+| F4 | 启停连续昼夜变化 |
+| + 和 − | 每次调整 0.25 EV，范围为 −4 到 +4 |
+| F7 | 查看运动矢量，移动相机检查方向与大小 |
+| R | 恢复初始位置、朝向和视野角 |
+| F1 | 显示或隐藏快捷键、分辨率和帧率 |
+| F11 或 Alt + Enter | 切换桌面全屏和窗口模式 |
+| 拖动窗口边缘 | 调整大小，标题栏同步显示实际像素尺寸 |
+| Esc 或关闭按钮 | 正常退出并写入日志 |
+
+Windows 日志在 `%APPDATA%\bEngine\Sandbox\Logs\bEngine.log`。单个文件上限为 2 MiB，额外保留 3 份历史文件。文件无法写入时仍可从标准错误流或 Windows 调试器查看日志。
+
+## 打开其他场景
+
+把本地 `.glb` 或 `.gltf` 文件拖到 `bEngineSandbox.exe` 图标上，也可从命令行指定文件。外部缓冲区和贴图相对于模型文件解析，请保留原有目录结构。
+
+```powershell
+.\bEngineSandbox.exe --scene "D:\Models\Courtyard.glb"
+.\bEngineSandbox.exe "D:\Models\Sample\scene.gltf"
+```
+
+引擎读取默认场景，将节点变换应用到静态顶点。优先使用首个透视相机，没有相机时按几何包围球取景。支持索引及非索引三角形、三角带与扇形、顶点颜色、两套 UV、纹理变换，以及外部、内嵌或 Base64 编码的 PNG 和 JPEG。
+
+基础材质使用颜色、金属度与粗糙度、切线空间法线、环境遮蔽、自发光五个贴图槽。颜色和自发光使用 sRGB，其余按线性数据读取。显卡生成多级渐远纹理，支持时最多启用 8 倍各向异性过滤。半透明图元按中心距离排序，交叠时可能出现顺序误差。
+
+当前导入范围为静态网格。骨骼动画、变形目标、Draco、Meshopt 和 KTX2 压缩资源尚未接入。示例采用动态日照、月光、八盏局部点光源和烘焙顶点遮蔽。天空在全景球上叠加昼夜渐变、日月和星光。回廊、日晷和旗帜为本项目制作，雕像、植被、贴图和全景素材见[场景来源清单](Samples/Sandbox/Assets/Attribution.md)。
+
+## 光照与图形选项
+
+原生路径支持 MSAA。场景先写入线性 FP16 HDR 颜色缓冲，经过曝光、亮部扩散和色调映射，再合成显示分辨率的界面。沙盒默认使用 SDR。接入引擎的游戏可以通过 `RendererOptions::hdrOutput` 请求 HDR10 或 scRGB，使用 `Renderer::displayOutput()` 获取当前生效的格式。环境反射使用全景图的多级采样，未启用光追反射或全局光照。
+
+`--rt` 使用 Vulkan 光线查询计算不透明几何的日月阴影，植被仍使用裁剪阴影贴图。设备不支持时自动回退到阴影贴图。下列命令从程序目录运行。
+
+```powershell
+.\bEngineSandbox.exe --rt --hour 17.75 --ev -0.25
+.\bEngineSandbox.exe --hour 22 --cycle
+.\bEngineSandbox.exe --motion
+```
+
+在 Windows x64 上使用以下命令查询驱动支持、运行 DLSS 或开启 2× 帧生成。Windows 端仍使用 Vulkan 渲染场景，插帧通过同一块显卡上的 DXGI 队列呈现。能力查询与运行计数写入日志，详见 [RTX 集成说明](Docs/RTX.md)。
+
+```powershell
+.\bEngineSandbox.exe --rtx-info
+.\bEngineSandbox.exe --rt --dlss quality
+.\bEngineSandbox.exe --dlss balanced
+.\bEngineSandbox.exe --dlss performance
+.\bEngineSandbox.exe --dlss dlaa
+.\bEngineSandbox.exe --rt --dlss quality --fg 2
+```
+
+## 运行参数
+
+在包含程序的目录中使用以下命令。GPU 名称按区分大小写的子串匹配，默认优先选择满足要求的独显。Debug 默认开启 Khronos 验证层，Release 可通过 `--validate` 开启。
+
+```powershell
+.\bEngineSandbox.exe --gpu 610M
+.\bEngineSandbox.exe --wireframe
+.\bEngineSandbox.exe --no-hud
+.\bEngineSandbox.exe --validate --smoke-test preview.png
+.\bEngineSandbox.exe --gpu-test
+.\bEngineSandbox.exe --p1
+.\bEngineSandbox.exe --p0
+```
+
+`--smoke-test [路径]` 在 1280 × 720 窗口中固定动画时间，呈现 5 帧后退出。指定路径时从交换链读回最后一帧并保存为 PNG，要求窗口表面支持拷贝源。`--gpu-test` 会开启验证层、连续呈现 48 帧、切换线框并调整三次窗口尺寸。自动测试遇到 Vulkan 验证警告或错误会返回非零退出码。
+
+`--p1` 打开机械陀螺仪，保留空格暂停和 W 切换线框。`--p0` 打开静态启动画面。两者均支持 `--smoke-test`。
+
+## 构建和验证
+
+使用 CMake 3.28 或更高版本、Ninja、C 与 C++23 编译器，以及含 `slangc`、`spirv-val` 和验证层的 Vulkan SDK。Windows 需要可用的 MSVC x64 环境和 Windows SDK。
+
+首次配置会下载 [SDL 3.4.22](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22)、[spdlog 1.17.0](https://github.com/gabime/spdlog/releases/tag/v1.17.0)、[GLM 1.0.3](https://github.com/g-truc/glm)、[VMA 3.5.0](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator)、[cgltf](https://github.com/jkuhlmann/cgltf) 和 [stb_image](https://github.com/nothings/stb)，按 SHA-256 校验后保存在 `out/downloads`。两种构建配置共享下载缓存，编译产物相互独立。
+
+在仓库根目录运行任一工作流即可完成配置、编译和测试。
+
+```sh
+cmake --workflow --preset debug
+cmake --workflow --preset release
+```
+
+`ci` 预设构建 2D、音频、视觉小说、角色运动和物品模块并运行测试，不需要 Vulkan SDK 或显卡，持续集成使用该预设。
+
+```sh
+cmake --workflow --preset ci
+```
+
+编译产物位于 `out/build/<配置>/bin`。构建 Release 后可生成独立运行目录。
+
+```sh
+cmake --install out/build/release --prefix out/bEngine-P3
+```
+
+`ctest --preset debug` 和 `ctest --preset release` 可单独重跑测试。默认测试覆盖窗口输入、日志回退、Unicode 路径、外部缓冲区、镜像节点、自动取景、回廊 GLB、材质通道、相机移动、提示层布局和 P0 启动画面。
+
+在有图形桌面和 Vulkan 设备的机器上，可以按配置启用 GPU 测试。CTest 在该进程中额外开启同步验证。
+
+```sh
+cmake --preset debug -DBENGINE_GPU_TESTS=ON
+cmake --build --preset debug
+ctest --preset debug -L gpu -V
+```
+
+Windows x64 默认下载并校验 [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16)。有兼容显卡和图形桌面时，可以启用额外的 NVIDIA 测试。
+
+```sh
+cmake --preset release -DBENGINE_GPU_TESTS=ON -DBENGINE_NVIDIA_TESTS=ON
+cmake --build --preset release
+ctest --preset release -L nvidia
+```
+
+Linux 可使用通用 Debug 和 Release 预设。先按 [SDL 的 Linux 构建说明](https://wiki.libsdl.org/SDL3/README-linux) 安装对应发行版的开发包，再运行 `./out/build/debug/bin/bEngineSandbox`。Linux 图形桌面仍需实机验证。
+
+## 接入与代码位置
+
+父项目在 `add_subdirectory` 前设置构建选项，然后链接用到的目标。作为子项目时不会构建示例和测试。
+
+```cmake
+set(BENGINE_CHARACTER ON)   # 需要角色运动时开启
+add_subdirectory(external/bEngine)
+add_executable(MyGame main.cpp)
+target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine::Inventory)
+```
+
+| 目标 | 构建选项 | 内容 |
+|---|---|---|
+| `bEngine::Engine` | 始终提供，`BENGINE_3D` 默认开启 | 通用文件、日志、窗口、输入。启用 3D 时还包含场景导入和 Vulkan 渲染。 |
+| `bEngine::Audio` | `BENGINE_AUDIO` 或 `BENGINE_2D` | `AudioDevice` 管理 SDL 设备，`AudioPlayer` 播放 WAV。可单独使用。 |
+| `bEngine::Renderer2D` | `BENGINE_2D` | SDL 画布、图像和文字。为兼容已有项目继续传递音频依赖。 |
+| `bEngine::Files` | 始终提供 | C++23 文件读写与 UTF-8 路径，可脱离窗口单独使用。 |
+| `bEngine::VisualNovel` | 按链接需求构建 | 无窗口的剧本、播放时钟、已读快进、历史回退、存读档和迁移。仅依赖 C++23 与 Files。 |
+| `bEngine::VisualNovel2D` | `BENGINE_2D` | [可直接接入的阅读器](Docs/VisualNovel.md#接入通用阅读器)，含舞台、对话框、快捷栏、分支、回看和存档界面。 |
+| `bEngine::Inventory` | 按链接需求构建 | 无渲染依赖的物品目录、按负重限制的背包、世界中的物品堆，以及文本存读档。仅依赖 C++23。 |
+| `bEngine::Character` | `BENGINE_CHARACTER` | Jolt 角色运动、跟随相机和 [XPBD 布料求解器](Engine/Modules/Character/Cloth.hpp)，可在关闭两种渲染器时使用。`Drive::jump` 兼作攀爬，每次按下只判断一次：面前有可达的平顶时攀上，否则起跳。空中再按一次可攀上面前的平顶，可达高度与站立时相同。 |
+
+`BENGINE_2D`、`BENGINE_AUDIO`、`BENGINE_CHARACTER` 默认关闭。默认 3D 项目沿用 `bEngine::Engine`。若只需 2D，请显式关闭 `BENGINE_3D`。启用角色模块会引入 GLM 和 Jolt。仅靠手柄输入与菜单导航无需启用它。
+
+| 目录 | 主要入口与约定 |
+|---|---|
+| [Core](Engine/Core) | `readFile` 限制文件长度，`writeFileReplacing` 在同目录写完临时文件再替换原文件。每个路径使用一个写入者。错误由调用方处理。`Utf8.hpp` 负责严格解码与按码点截取。 |
+| [Platform](Engine/Platform) | `basePath` 与 `prefPath` 提供程序和用户目录。每帧使用 `Window::pollEvent` 逐条分发，或用 `Window::events` 汇总。两者共享同一队列。`Gamepad` 管理单个活动手柄，`MenuStick` 支持连发和回中两种导航方式。`ActionLatch` 让蹲下等动作在按住和切换之间切换。 |
+| [UI](Engine/UI) | Navigation 提供命中、焦点循环、滑块步进和计时。MenuInput 统一处理键鼠、手柄和窗口焦点，Drawing2D 提供对齐排版和纸飞机标记。 |
+| [Scene](Engine/Scene) 与 [Assets](Engine/Assets) | 前者定义 `Mesh`、`StaticScene` 等数据，后者负责 glTF 解析、变换、解码和 LOD 生成。 |
+| [Renderer](Engine/Renderer) | `SceneView` 是每帧的数据入口。`perspectiveView` 接收弧度制垂直视场角。`LodSelection` 负责运行时选级，`TemporalHistory` 和 `Daylight` 各自管理帧历史和光照。 |
+| [RHI/Vulkan](Engine/RHI/Vulkan) | `VulkanRenderer.cpp` 实现 `be::Renderer`，设备、交换链、资源、绘制与读回保留在后端。每张交换链图像单独持有呈现信号量，参见 [Vulkan 同步指南](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html)。 |
+| [RHI/Presentation](Engine/RHI/Presentation) | `PresentationSession` 协调 Vulkan 原生呈现、Streamline 与 FidelityFX，`Windows` 子目录包含 DXGI 互操作和 D3D12 相关实现。 |
+| [Modules](Engine/Modules) | `be::character::Motor`、`OrbitCamera`、`be::inventory::Bag`、`Ground` 与 `be::vn::Story`、`Playback` 互相独立。物品只记录 id 和数量，名称、图标和效果由游戏提供。 |
+| [Samples](Samples) 与 [Tests](Tests) | Sandbox 管理沙盒快捷键，Tide 展示视觉小说流程。窗口测试和沙盒快捷键测试单独运行。 |
+| [Tools](Tools) 与 [Resources](Resources) | `SubsetFont.py` 供项目字体脚本复用。共用标志通过 CMake 变量 `BENGINE_WORDMARK` 取路径，运行文件仍名为 `Wordmark.png`。 |
+
+### 自定义
+
+- 窗口层只报告关闭、重绘和全屏事件，按键做什么由应用决定。[Sandbox/Controls.cpp](Samples/Sandbox/Controls.cpp) 演示了沙盒如何解释 Esc、W、线框和日照等动作。`FreeCamera::update` 接收 `CameraInput` 和 `Movement`。
+- `RendererOptions::applicationName` 指定 Vulkan 应用名。自定义后处理设置 `BENGINE_SHADER_Post`，SPIR-V 与 DXIL 使用同一个源文件。材质运动矢量由 `BENGINE_SURFACE_VELOCITY` 同时控制 C++ 和 Slang。浮点 UI 目标由 `BENGINE_FLOAT_UI` 控制。
+- 构建脚本或共享头变化后重新运行 CMake 配置并重建项目。游戏若把部分代码编成热重载模块，模块和主程序需要一同重建。
+
+## 许可
+
+bEngine 采用 [Apache License 2.0](LICENSE)。分发 bEngine 或用它构建的程序时，请附上 `LICENSE` 和 [NOTICE](NOTICE)。`cmake --install` 会把它们以 `bEngine.txt` 和 `bEngine-NOTICE.txt` 的名字复制到 `Licenses` 目录。第三方组件和示例素材保留各自的许可，见 [THIRD_PARTY.md](THIRD_PARTY.md)。

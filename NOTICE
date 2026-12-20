@@ -1,0 +1,10 @@
+bEngine
+Copyright 2026 The bEngine Authors
+
+This product is licensed under the Apache License, Version 2.0. See LICENSE.
+
+The source tree contains no third-party code. Its sample assets include a
+subset of Noto Sans SC under the SIL Open Font License 1.1 and Poly Haven
+assets under CC0. Builds download third-party components that carry their
+own licenses. THIRD_PARTY.md lists them, and installed programs keep their
+license texts in the Licenses folder.

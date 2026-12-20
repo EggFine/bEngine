@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 (no GPU)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache verified dependency downloads
+        uses: actions/cache@v4
+        with:
+          path: out/downloads
+          key: downloads-${{ hashFiles('cmake/*.cmake', 'Engine/Modules/Character/CMakeLists.txt') }}
+      - name: Configure, build and test
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSROOT=%%i"
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake --workflow --preset ci

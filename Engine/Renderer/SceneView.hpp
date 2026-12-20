@@ -1,0 +1,57 @@
+#pragma once
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <array>
+#include <span>
+#include "Environment/Weather.hpp"
+
+namespace be {
+// Corrections to skinned surfaces. Kept separate from joints and rigid props.
+using DeformationPalette = std::array<glm::vec4,192>;
+
+struct Sprite {
+    glm::vec4 rect; // Normalized top-left position and size in the viewport.
+    glm::vec4 uv;   // Normalized top-left position and size in the atlas.
+    glm::vec4 tint{1};
+    glm::vec4 effect{};
+    glm::vec4 params{};
+};
+
+struct PointLight {
+    glm::vec4 positionRadius;
+    glm::vec4 colorIntensity;
+};
+
+struct SceneView {
+    glm::mat4 viewProjection;
+    glm::vec3 eye;
+    float seconds;
+    std::span<const glm::quat> rotations;
+    bool wireframe = false;
+    std::span<const Sprite> overlay{};
+    glm::mat4 cameraView{1}, projection{1};
+    float nearPlane{}, farPlane{}, fov{};
+    float solarHour = 16.0f;
+    float exposureEV{};
+    bool cameraCut{};
+    bool showMotion{};
+    std::span<const PointLight> lights{};
+    glm::vec4 surfaceParams{};
+    glm::vec4 postParams{};
+    glm::vec4 previewRect{},previewSource{}; // Normalized destination and source for a live scene detail.
+    float lodPixelError = 1.f; // Zero forces original geometry. Measured at output resolution.
+    float hdrPeakNits=1000, uiWhiteNits=200;
+    float hdrPaperWhite=320;
+    bool interpolateScene=true; // False for full-screen UI, loading and paused frames.
+    std::span<const glm::mat4> pose{}; // Optional object palette for articulated meshes.
+    glm::vec2 reflectionPlanes{}; // World-space Y. Equal heights request only one capture.
+    Environment environment{};
+    uint32_t variant{};
+    std::span<const glm::mat4> previousPose{};
+    uint32_t diagnostic{}; // Application-defined debug visualization, zero for normal rendering.
+    const DeformationPalette* deformation{};
+    const DeformationPalette* previousDeformation{};
+};
+
+} // namespace be

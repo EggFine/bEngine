@@ -1,0 +1,112 @@
+// Include after Material.slang. Scene-linear values, metres, Y up.
+[[vk::binding(5,2)]] Sampler3D cloudField;
+[[vk::binding(6,2)]] Sampler2D atmosphereMap;
+[[vk::binding(7,2)]] Sampler3D indirectGrid;
+
+bool environmentEnabled(){return lighting.air.y>.5;}
+
+float3 clearAtmosphere(float3 d){
+    float h=saturate(d.y);
+    float horizon=pow(1.-h,3.4);
+    float warm=lighting.sky.x;
+    float overcast=smoothstep(.49,1.,lighting.climate.x);
+    float3 zenith=lerp(float3(.042,.161,.357),float3(.182,.237,.302),overcast);
+    float3 rim=lerp(float3(.802,.94,1.066),float3(.494,.557,.615),overcast);
+    float3 color=lerp(zenith,rim,horizon);
+    float cosine=saturate(dot(d,lighting.sunBody.xyz));
+    color+=float3(.88,.69,.46)*(pow(cosine,7)*.16+pow(cosine,49)*.58)*(1.-.7*overcast);
+    color=lerp(color,float3(1.23,.462,.144)*(horizon+.18),warm*.67);
+    return lighting.skyTint.rgb*lerp(float3(.005,.011,.031),color,lighting.radianceDay.w);
+}
+
+float2 hemisphereUV(float3 d){
+    // Lambert equal-area hemisphere. Inverse mapping is in Clouds.slang.
+    return .5+.497*d.xz*rsqrt(1.+saturate(d.y));
+}
+float3 weatherSky(float3 d){
+    float4 result=float4(clearAtmosphere(d),1.);
+    if(lighting.cloudLayer.w>.5)
+        result=atmosphereMap.SampleLevel(hemisphereUV(d),0);
+    float3 sun=lighting.sunBody.xyz,moon=lighting.moonBody.xyz;
+    float mu=saturate(dot(d,sun));
+    float glow=(.57*pow(mu,256.)+9.*smoothstep(.999927,.999981,mu))*smoothstep(-.009,.014,sun.y);
+    float moonCos=saturate(dot(d,moon));
+    float3 right=normalize(cross(float3(0,1,0),moon));
+    float2 disc=float2(dot(right,d),dot(cross(moon,right),d))/.0102;
+    float halo=pow(moonCos,480.)*.047+pow(moonCos,3700.)*.112;
+    float maria=cloudField.SampleLevel(float3(.44+disc*.21,.87),0).r;
+    float lunar=(halo+(1.-smoothstep(.89,1.08,length(disc)))*(.69+.5*maria)*step(.99,moonCos))*
+        smoothstep(-.008,.032,moon.y);
+    float3 sunlight=lerp(float3(4.25,3.82,3.35),float3(5.22,2.04,.62),lighting.sky.x);
+    float trans=result.a*(1.-smoothstep(.76,.98,lighting.climate.x))*smoothstep(-.005,.01,d.y);
+    return result.rgb+(sunlight*glow+float3(.72,.84,1.04)*lunar)*trans;
+}
+float cloudVisibility(float3 p){
+    if(!environmentEnabled())return 1.;
+    if(lighting.cloudLayer.w<.5)return 1.-.76*smoothstep(.42,1.,lighting.climate.x);
+    float altitude=max(10.,lerp(lighting.cloudLayer.x,lighting.cloudLayer.y,.38)-lighting.observer.y);
+    float3 projected=normalize(lighting.sun.xyz+(p-lighting.observer.xyz)*(lighting.sun.y/altitude));
+    // Offset the solar ray at the layer's mean altitude to project moving
+    // shadows onto receivers instead of darkening the whole scene uniformly.
+    float2 uv=hemisphereUV(projected);
+    float a=atmosphereMap.SampleLevel(uv,0).a;
+    return lerp(.038,1.,smoothstep(.02,.96,a));
+}
+float3 weatherSun(float3 p){
+    return lighting.radianceDay.rgb*cloudVisibility(p);
+}
+float3 skyIrradiance(){
+    float storm=lighting.climate.z;
+    float cloud=smoothstep(.5,1.,lighting.climate.x);
+    float3 light=lerp(float3(.363,.509,.696),float3(.504,.566,.604),cloud);
+    light*=1.-.54*storm;
+    light*=lerp(float3(1),float3(1.06,.74,.58),lighting.sky.x);
+    return lighting.skyTint.rgb*lerp(float3(.015,.024,.05),light,lighting.radianceDay.w);
+}
+
+// Direct sky visibility, diffuse sky bounce and diffuse solar bounce are
+// independent. Weather can relight a static region without rebuilding probes.
+float3 diffuseEnvironment(float3 p,float3 n,float3 sunAtReceiver){
+    float3 sky=skyIrradiance();
+    float3 hemi=sky*lerp(float3(.185,.156,.122),float3(1),saturate(.52+.52*n.y));
+    if(lighting.gridSize.w<.5)return hemi;
+    float3 grid=(p-lighting.gridMin.xyz)/lighting.gridMin.w+n*.34;
+    float3 inside=min(grid,lighting.gridSize.xyz-1.-grid);
+    float edge=smoothstep(-1.,.48,min(min(inside.x,inside.z),inside.y));
+    float3 uv=(clamp(grid,0.,lighting.gridSize.xyz-1.)+.5)/lighting.gridSize.xyz;
+    uv.y/=3.;
+    float4 skyProbe=indirectGrid.SampleLevel(uv,0.);
+    float3 sunProbe=indirectGrid.SampleLevel(uv+float3(0,1./3.,0),0.).rgb;
+    float3 localProbe=indirectGrid.SampleLevel(uv+float3(0,2./3.,0),0.).rgb;
+    float3 skyBounce=skyProbe.rgb*skyProbe.rgb*sky;
+    float3 sunBounce=sunProbe*sunProbe*sunAtReceiver*(lighting.air.w/3.14159265);
+    float3 indirect=(skyBounce+sunBounce+localProbe*localProbe)*lighting.air.z*(1.34-.52*n.y);
+    float3 visibleSky=hemi*lerp(.116,1.,skyProbe.a);
+    return lerp(hemi,visibleSky+indirect,edge);
+}
+
+float3 weatherFog(float3 c,float3 p,float3 viewDir,float distance){
+    float h=max(0.,.5*(p.y+lighting.observer.y));
+    float haze=1.-exp(-lighting.air.x*max(0.,distance-3.)*exp(-h*.031));
+    float facing=pow(saturate(dot(viewDir,lighting.sun.xyz)),5);
+    float3 air=lighting.hazeTint.rgb*lerp(float3(.023,.038,.075),float3(.476,.605,.74),lighting.radianceDay.w);
+    float storm=smoothstep(.68,.98,lighting.climate.x);
+    float warm=lighting.sky.x;
+    air*=1.-.74*storm;
+    air*=lerp(float3(1),float3(.89,.52,.42),warm);
+    air+=lighting.radianceDay.rgb*.082*facing*(1.-.94*storm);
+    // Wind-sheared curtains of spray appear between the camera and the
+    // object. Keep these in world space so they do not follow the screen.
+    float rain=lighting.climate.z;
+    if(rain>.015){
+        float3 mid=lerp(lighting.observer.xyz,p,.63);
+        mid.xz-=lighting.flow.xy*.25;
+        mid.xz-=lighting.flow.zw*mid.y*.12;
+        float2 mist=cloudField.SampleLevel(mid*float3(.015625,.00390625,.015625),0).rg;
+        float patch=smoothstep(.26,.75,mist.r*.70+mist.g*.30);
+        float aerosol=rain*(.0028+.012*patch)*exp(-h*.085);
+        haze=1.-(1.-haze)*exp(-aerosol*max(0.,distance-3.5));
+        air+=lighting.hazeTint.rgb*rain*patch*float3(.026,.032,.034);
+    }
+    return lerp(c,air,haze);
+}

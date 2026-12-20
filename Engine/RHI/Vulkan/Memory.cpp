@@ -1,0 +1,232 @@
+#include "RHI/Vulkan/Memory.hpp"
+#include "Core/File.hpp"
+
+#include <SDL3/SDL.h>
+#include <glm/gtc/packing.hpp>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+
+namespace be::vulkan {
+
+Buffer::Buffer(Context& ctx, vk::DeviceSize bytes, vk::BufferUsageFlags usage, Access access)
+    : allocator_(ctx.allocator.get()), capacity_(bytes) {
+    vk::BufferCreateInfo info({}, bytes, usage);
+    VmaAllocationCreateInfo memoryInfo{};
+    memoryInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    if (access != Access::Device) {
+        memoryInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+        memoryInfo.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
+            (access == Access::Upload ? VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT :
+                                        VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT);
+    }
+    VmaAllocationInfo result{};
+    check(vmaCreateBuffer(allocator_, &static_cast<const VkBufferCreateInfo&>(info), &memoryInfo,
+                          &buffer_, &memory_, &result), "Create buffer");
+    mapped_ = result.pMappedData;
+}
+
+Buffer::~Buffer() {
+    vmaDestroyBuffer(allocator_, buffer_, memory_);
+}
+
+void Buffer::write(const void* data, size_t bytes, size_t offset) {
+    if (!mapped_ || offset > capacity_ || bytes > capacity_ - offset)
+        throw std::out_of_range("Mapped buffer write outside allocation");
+    std::memcpy(static_cast<std::byte*>(mapped_) + offset, data, bytes);
+    check(vmaFlushAllocation(allocator_, memory_, offset, bytes), "Flush staging buffer");
+}
+
+void Buffer::write(const Mesh& mesh) {
+    const size_t vertices = mesh.vertices.size() * sizeof(Vertex);
+    write(mesh.vertices.data(), vertices);
+    write(mesh.indices.data(), mesh.indices.size() * sizeof(uint32_t), vertices);
+    if (!mesh.lodIndices.empty())
+        write(mesh.lodIndices.data(), mesh.lodIndices.size()*sizeof(uint32_t),
+              vertices + mesh.indices.size()*sizeof(uint32_t));
+}
+
+float Buffer::savePng(vk::Extent2D size, vk::Format format, const char* path) const {
+    check(vmaInvalidateAllocation(allocator_, memory_, 0, VK_WHOLE_SIZE), "Invalidate readback memory");
+    return saveFramePng(mapped_,size,format,path);
+}
+
+float saveFramePng(void* pixels,vk::Extent2D size,vk::Format format,const char* path) {
+    // PNG captures are SDR previews. Decode the actual presentation buffer
+    // before converting it. This does not change pixels delivered to the display.
+    const bool linear=format==vk::Format::eR16G16B16A16Sfloat;
+    const bool pq=format==vk::Format::eA2B10G10R10UnormPack32 || format==vk::Format::eA2R10G10B10UnormPack32;
+    float peak=0;
+    std::vector<uint8_t> preview;
+    if(linear || pq){
+        std::array<float,1024> lookup{};
+        for(unsigned i=0;i<lookup.size();++i){
+            const double y=std::pow(i/1023.,32./2523.);
+            lookup[i]=float(10000.*std::pow(std::max(y-3424./4096.,0.)/(2413./128.-2392./128.*y),16384./2610.));
+        }
+        preview.resize(size_t(size.width)*size.height*4,255);
+        std::array<uint32_t,4097> histogram{};
+        for(size_t i=0;i<preview.size()/4;++i){
+            glm::vec3 c;
+            if(linear){
+                const auto* p=static_cast<const uint16_t*>(pixels)+i*4;
+                for(int j=0;j<3;j++)c[j]=80.f*glm::unpackHalf1x16(p[j]);
+            }else{
+                const auto p=static_cast<const uint32_t*>(pixels)[i];
+                glm::vec3 wide{lookup[p&1023],lookup[(p>>10)&1023],lookup[(p>>20)&1023]};
+                if(format==vk::Format::eA2R10G10B10UnormPack32)std::swap(wide.x,wide.z);
+                c={glm::dot(wide,{1.66049f,-.58764f,-.07285f}),glm::dot(wide,{-.12455f,1.13290f,-.00835f}),
+                   glm::dot(wide,{-.01815f,-.10058f,1.11873f})};
+            }
+            const float nits=glm::dot(c,{.2126f,.7152f,.0722f});
+            peak=std::max(peak,nits);
+            ++histogram[size_t(std::clamp(nits+.5f,0.f,4096.f))];
+            for(int j=0;j<3;++j){
+                const float x=std::max(0.f,c[j])/203.f;
+                preview[4*i+j]=uint8_t(255.f*std::pow(x<.75f?x:1.f-.25f/(4.f*x-2.f),1.f/2.2f)+.5f);
+            }
+        }
+        auto percentile=[&](size_t percent){
+            size_t total=0;
+            for(size_t i=0;i<histogram.size();++i){
+                total+=histogram[i];
+                if(total*100>=percent*size.width*size.height)return i;
+            }
+            return histogram.size()-1;
+        };
+        std::fprintf(stderr,"HDR capture %s | P10 %zu | P50 %zu | P95 %zu nits\n",
+                     path,percentile(10),percentile(50),percentile(95));
+    }
+    const bool bgra = format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eB8G8R8A8Unorm;
+    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface(
+        SDL_CreateSurfaceFrom(static_cast<int>(size.width), static_cast<int>(size.height),
+                                bgra ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32, preview.empty()?pixels:preview.data(),
+                              static_cast<int>(size.width) * 4), SDL_DestroySurface);
+    if (!surface || !SDL_SavePNG(surface.get(), path)) {
+        throw std::runtime_error(std::string("Save GPU frame: ") + SDL_GetError());
+    }
+    return peak;
+}
+
+void upload(Context& ctx, const std::function<void(vk::CommandBuffer)>& record) {
+    auto pool = ctx.device->createCommandPoolUnique({vk::CommandPoolCreateFlagBits::eTransient, ctx.graphicsFamily});
+    auto cmd = ctx.device->allocateCommandBuffers({*pool, vk::CommandBufferLevel::ePrimary, 1}).front();
+    cmd.begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+    record(cmd);
+    cmd.end();
+    vk::CommandBufferSubmitInfo work(cmd);
+    ctx.graphics.submit2(vk::SubmitInfo2{}.setCommandBufferInfos(work));
+    ctx.graphics.waitIdle();
+}
+
+std::unique_ptr<Buffer> uploadMesh(Context& ctx, const Mesh& mesh, bool rayCapable) {
+    const vk::DeviceSize bytes = mesh.vertices.size() * sizeof(Vertex) +
+        (mesh.indices.size() + mesh.lodIndices.size()) * sizeof(uint32_t);
+    Buffer staging(ctx, bytes, vk::BufferUsageFlagBits::eTransferSrc, Access::Upload);
+    staging.write(mesh);
+    using Usage = vk::BufferUsageFlagBits;
+    auto usage = Usage::eTransferDst | Usage::eVertexBuffer | Usage::eIndexBuffer;
+    if (rayCapable) usage |= Usage::eShaderDeviceAddress | Usage::eAccelerationStructureBuildInputReadOnlyKHR;
+    auto gpu = std::make_unique<Buffer>(ctx,bytes,usage,Access::Device);
+    upload(ctx, [&](vk::CommandBuffer cmd) {
+        cmd.copyBuffer(staging.handle(), gpu->handle(), vk::BufferCopy(0, 0, bytes));
+        vk::MemoryBarrier2 barrier(vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite,
+                                   vk::PipelineStageFlagBits2::eVertexInput,
+                                   vk::AccessFlagBits2::eVertexAttributeRead | vk::AccessFlagBits2::eIndexRead);
+        if (rayCapable) {
+            barrier.dstStageMask |= vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR;
+            barrier.dstAccessMask |= vk::AccessFlagBits2::eShaderRead;
+        }
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(barrier));
+    });
+    ctx.log.info("Uploaded {} vertices, {} base and {} LOD indices ({} bytes)",
+                 mesh.vertices.size(), mesh.indices.size(), mesh.lodIndices.size(), bytes);
+    return gpu;
+}
+
+vk::UniqueImageView makeView(vk::Device device, vk::Image image, vk::Format format, vk::ImageAspectFlags aspect,
+                             uint32_t levels) {
+    return device.createImageViewUnique({{}, image, vk::ImageViewType::e2D, format, {}, {aspect, 0, levels, 0, 1}});
+}
+
+ImageResource::ImageResource(Context& ctx, vk::Extent2D size, vk::Format format, vk::ImageUsageFlags use,
+                             vk::SampleCountFlagBits samples, uint32_t levels, uint32_t volumeDepth)
+    : allocator_(ctx.allocator.get()) {
+    const auto aspect = use & vk::ImageUsageFlagBits::eDepthStencilAttachment ?
+        vk::ImageAspectFlagBits::eDepth : vk::ImageAspectFlagBits::eColor;
+    vk::ImageCreateInfo info({}, volumeDepth?vk::ImageType::e3D:vk::ImageType::e2D,
+                             format, {size.width, size.height, volumeDepth?volumeDepth:1u}, levels, 1,
+                             samples, vk::ImageTiling::eOptimal, use);
+    VmaAllocationCreateInfo memoryInfo{};
+    memoryInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    check(vmaCreateImage(allocator_, &static_cast<const VkImageCreateInfo&>(info), &memoryInfo,
+                         &image_, &memory_, nullptr), "Create render attachment");
+    try {
+        if(volumeDepth)
+            view_=ctx.device->createImageViewUnique({{},image_,vk::ImageViewType::e3D,format,{},{aspect,0,levels,0,1}});
+        else view_ = makeView(*ctx.device, image_, format, aspect, levels);
+    } catch (...) {
+        vmaDestroyImage(allocator_, image_, memory_);
+        throw;
+    }
+}
+
+VkDeviceMemory ImageResource::memory() const {
+    VmaAllocationInfo allocation{};
+    vmaGetAllocationInfo(allocator_,memory_,&allocation);
+    return allocation.deviceMemory;
+}
+
+ImageResource::~ImageResource() {
+    view_.reset();
+    vmaDestroyImage(allocator_, image_, memory_);
+}
+
+Atlas::Atlas(Context& ctx, const std::filesystem::path& path) {
+    using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
+    const auto filename = pathText(path);
+    Surface png(SDL_LoadPNG(filename.c_str()), SDL_DestroySurface);
+    if (!png) throw std::runtime_error(std::string("HUD atlas: ") + SDL_GetError());
+    Surface pixels(SDL_ConvertSurface(png.get(), SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
+    if (!pixels) throw std::runtime_error(SDL_GetError());
+    const vk::Extent2D size(static_cast<uint32_t>(pixels->w), static_cast<uint32_t>(pixels->h));
+    const size_t bytes = size_t(pixels->pitch) * size.height;
+    Buffer staging(ctx, bytes, vk::BufferUsageFlagBits::eTransferSrc, Access::Upload);
+    staging.write(pixels->pixels, bytes);
+    image = std::make_unique<ImageResource>(ctx, size, vk::Format::eR8G8B8A8Srgb,
+        vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst, vk::SampleCountFlagBits::e1);
+    upload(ctx, [&](vk::CommandBuffer cmd) {
+        using Stage = vk::PipelineStageFlagBits2;
+        using Mask = vk::AccessFlagBits2;
+        using Layout = vk::ImageLayout;
+        const vk::ImageSubresourceRange range(vk::ImageAspectFlagBits::eColor,0,1,0,1);
+        const vk::ImageMemoryBarrier2 before(Stage::eNone, Mask::eNone, Stage::eCopy, Mask::eTransferWrite,
+            Layout::eUndefined, Layout::eTransferDstOptimal, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+            image->image(), range);
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(before));
+        vk::BufferImageCopy region(0, static_cast<uint32_t>(pixels->pitch/4), 0,
+            {vk::ImageAspectFlagBits::eColor,0,0,1}, {}, {size.width,size.height,1});
+        cmd.copyBufferToImage(staging.handle(), image->image(), Layout::eTransferDstOptimal, region);
+        const vk::ImageMemoryBarrier2 after(Stage::eCopy, Mask::eTransferWrite, Stage::eFragmentShader,
+            Mask::eShaderSampledRead, Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal,
+            VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image->image(), range);
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(after));
+    });
+    vk::SamplerCreateInfo sampling;
+    sampling.minFilter = sampling.magFilter = vk::Filter::eLinear;
+    sampling.addressModeU = sampling.addressModeV = vk::SamplerAddressMode::eClampToEdge;
+    sampler = ctx.device->createSamplerUnique(sampling);
+    const auto type = vk::DescriptorType::eCombinedImageSampler;
+    vk::DescriptorSetLayoutBinding binding(0, type, 1, vk::ShaderStageFlagBits::eFragment);
+    layout = ctx.device->createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{}.setBindings(binding));
+    const vk::DescriptorPoolSize poolSize(type,1);
+    pool = ctx.device->createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo({},1,1,&poolSize));
+    set = ctx.device->allocateDescriptorSets({*pool,1,&*layout}).front();
+    const vk::DescriptorImageInfo info(*sampler, image->view(), vk::ImageLayout::eShaderReadOnlyOptimal);
+    const vk::WriteDescriptorSet write(set,0,0,1,type,&info);
+    ctx.device->updateDescriptorSets(write, {});
+}
+
+} // namespace be::vulkan

@@ -1,0 +1,197 @@
+# bEngine
+
+English | [简体中文](README.zh-CN.md)
+
+bEngine is a small game engine written in C++23. Each part builds as its own module:
+
+- 3D: Vulkan 1.3 and Slang. Renders static glTF scenes with dynamic weather, volumetric clouds, global illumination, and ray-traced shadows and reflections. On Windows x64 it integrates DLSS, FSR and frame generation.
+- 2D: an SDL3 canvas and a visual novel reader you can drop into a game.
+- Gameplay: Jolt character movement with a follow camera, XPBD cloth, and an item and inventory module with no rendering dependency.
+
+The project is at an early stage (0.1.0) and its interfaces may still change. It is developed and tested mainly on Windows x64. Linux has not yet been verified on a graphical desktop. The detailed guides in [Docs](Docs) are in Simplified Chinese. To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md). Third-party components, assets and their licenses are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## 2D visual novel
+
+Double-click `RunNovel.cmd` to build and run the short Chinese story *Letters on the Tide*. Edit and save [Tide.vn](Samples/Tide/Assets/Tide.vn) and the running development build tries to reload the script. Click to advance, press A for auto-play, S to skip, H for history, and F5 and F9 to quick save and load.
+
+The separate `novel` preset uses only SDL3 and C++23. It needs no Vulkan SDK, Slang or RTX runtime. The Vulkan requirements below apply to the 3D sandbox. See the [build, integration and script guide](Docs/VisualNovel.md).
+
+## 3D sandbox
+
+3D applications can reuse the [weather, volumetric cloud and global illumination interfaces](Docs/Environment.md). The application supplies the weather sequence, scene bounds, lights and art parameters.
+
+The sandbox (milestone P3) uses C++23, SDL3, Vulkan 1.3 and Slang to render static glTF 2.0 scenes. It opens the "Sun Court" by default. Walk into the cloister or fly up to look at sunlight, materials and shadows. The free camera has no collision or gravity yet.
+
+## Running on Windows
+
+Open `out/bEngine-P3/bEngineSandbox.exe`. The Windows x64 build always includes both native rendering and the DLSS runtime and needs a Vulkan 1.3 driver. When you move the program, keep the `Assets`, `Shaders`, `Licenses`, `Streamline` and `FidelityFX` folders beside it. The sandbox renders natively by default. Pass `--dlss quality` for DLSS Quality mode.
+
+To start from source, double-click `Run.cmd`, which builds Debug. For an optimized build, run `.\Run.cmd release`.
+
+| Input | Action |
+| --- | --- |
+| W, A, S, D | Move forward, back or sideways along the view |
+| Q, E | Down, up |
+| Hold Shift | Fly faster |
+| Drag with the left or right mouse button | Look around |
+| Mouse wheel | Change the field of view |
+| F2 | Toggle wireframe. Needs non-solid fill support on the GPU |
+| F3 | Cycle through dusk, night, morning and afternoon |
+| F4 | Start or stop the day-night cycle |
+| + and − | Change exposure by 0.25 EV, from −4 to +4 |
+| F7 | Show motion vectors. Move the camera to check direction and length |
+| R | Restore the starting position, direction and field of view |
+| F1 | Show or hide shortcuts, resolution and frame rate |
+| F11 or Alt + Enter | Switch between borderless fullscreen and windowed |
+| Drag a window edge | Resize. The title bar shows the actual pixel size |
+| Esc or the close button | Quit and flush the log |
+
+On Windows the log is `%APPDATA%\bEngine\Sandbox\Logs\bEngine.log`. Each file is capped at 2 MiB and 3 older files are kept. If the file can't be written, the log still goes to standard error and the Windows debugger.
+
+## Opening other scenes
+
+Drag a local `.glb` or `.gltf` file onto `bEngineSandbox.exe`, or name it on the command line. External buffers and textures resolve relative to the model file, so keep its folder layout.
+
+```powershell
+.\bEngineSandbox.exe --scene "D:\Models\Courtyard.glb"
+.\bEngineSandbox.exe "D:\Models\Sample\scene.gltf"
+```
+
+The engine reads the default scene and bakes node transforms into static vertices. It uses the first perspective camera, or frames the geometry's bounding sphere when there is none. It supports indexed and non-indexed triangles, strips and fans, vertex colors, two UV sets, texture transforms, and external, embedded or Base64 PNG and JPEG images.
+
+Materials use five texture slots: base color, metallic-roughness, tangent-space normal, occlusion and emission. Base color and emission are sRGB. The others are read as linear data. The GPU generates mipmaps and uses up to 8× anisotropic filtering where supported. Translucent primitives are sorted by center distance, so overlapping ones may draw in the wrong order.
+
+Only static meshes are imported for now. Skinning, morph targets, Draco, Meshopt and KTX2 compression are not supported yet. The sample uses dynamic sunlight and moonlight, eight local point lights and baked vertex occlusion. The sky layers a day-night gradient, sun, moon and stars over a panorama sphere. The cloister, sundial and pennants were made for this project. The statue, plants, textures and panorama are listed in the [scene attribution](Samples/Sandbox/Assets/Attribution.md).
+
+## Lighting and graphics options
+
+The native path supports MSAA. The scene renders into a linear FP16 HDR color buffer, then goes through exposure, bloom and tone mapping before the UI is composited at display resolution. The sandbox outputs SDR. Games built on the engine can request HDR10 or scRGB with `RendererOptions::hdrOutput` and read the active format from `Renderer::displayOutput()`. Environment reflections sample the panorama's mip chain. Ray-traced reflections and global illumination are not enabled in the sandbox.
+
+`--rt` uses Vulkan ray queries for sun and moon shadows on opaque geometry. Foliage keeps alpha-tested shadow maps. Devices without ray queries fall back to shadow maps. Run these commands from the program folder.
+
+```powershell
+.\bEngineSandbox.exe --rt --hour 17.75 --ev -0.25
+.\bEngineSandbox.exe --hour 22 --cycle
+.\bEngineSandbox.exe --motion
+```
+
+On Windows x64, use these commands to query driver support, run DLSS or turn on 2× frame generation. The scene still renders with Vulkan. Generated frames are presented through a DXGI queue on the same GPU. Capabilities and frame counts go to the log. See the [RTX integration notes](Docs/RTX.md).
+
+```powershell
+.\bEngineSandbox.exe --rtx-info
+.\bEngineSandbox.exe --rt --dlss quality
+.\bEngineSandbox.exe --dlss balanced
+.\bEngineSandbox.exe --dlss performance
+.\bEngineSandbox.exe --dlss dlaa
+.\bEngineSandbox.exe --rt --dlss quality --fg 2
+```
+
+## Command-line options
+
+Run these from the folder that contains the program. The GPU name is matched as a case-sensitive substring. By default a suitable discrete GPU is preferred. Debug builds enable the Khronos validation layer. Release builds enable it with `--validate`.
+
+```powershell
+.\bEngineSandbox.exe --gpu 610M
+.\bEngineSandbox.exe --wireframe
+.\bEngineSandbox.exe --no-hud
+.\bEngineSandbox.exe --validate --smoke-test preview.png
+.\bEngineSandbox.exe --gpu-test
+.\bEngineSandbox.exe --p1
+.\bEngineSandbox.exe --p0
+```
+
+`--smoke-test [path]` freezes animation time in a 1280 × 720 window, presents 5 frames and exits. With a path, it reads the last frame back from the swapchain and saves it as PNG, which needs a surface that supports transfer source. `--gpu-test` enables validation, presents 48 frames in a row, toggles wireframe and resizes the window three times. Automated tests exit non-zero on any Vulkan validation warning or error.
+
+`--p1` opens the mechanical gyroscope, with Space to pause and W to toggle wireframe. `--p0` opens the static launch screen. Both support `--smoke-test`.
+
+## Build and test
+
+You need CMake 3.28 or later, Ninja, a C and C++23 compiler, and a Vulkan SDK that includes `slangc`, `spirv-val` and the validation layers. On Windows you also need an MSVC x64 environment and the Windows SDK.
+
+The first configure downloads [SDL 3.4.22](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22), [spdlog 1.17.0](https://github.com/gabime/spdlog/releases/tag/v1.17.0), [GLM 1.0.3](https://github.com/g-truc/glm), [VMA 3.5.0](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator), [cgltf](https://github.com/jkuhlmann/cgltf) and [stb_image](https://github.com/nothings/stb), verifies their SHA-256 and keeps them in `out/downloads`. All build configurations share that cache. Their build outputs stay separate.
+
+From the repository root, either workflow configures, builds and tests.
+
+```sh
+cmake --workflow --preset debug
+cmake --workflow --preset release
+```
+
+The `ci` preset builds the 2D, audio, visual novel, character and inventory modules and runs their tests. It needs no Vulkan SDK or GPU, and continuous integration uses it.
+
+```sh
+cmake --workflow --preset ci
+```
+
+Build outputs go to `out/build/<preset>/bin`. After a Release build you can install a self-contained folder.
+
+```sh
+cmake --install out/build/release --prefix out/bEngine-P3
+```
+
+`ctest --preset debug` and `ctest --preset release` rerun the tests on their own. The default tests cover window input, log fallback, Unicode paths, external buffers, mirrored nodes, automatic framing, the cloister GLB, material channels, camera movement, HUD layout and the P0 launch screen.
+
+On a machine with a graphical desktop and a Vulkan device, you can enable GPU tests per configuration. CTest adds synchronization validation for those runs.
+
+```sh
+cmake --preset debug -DBENGINE_GPU_TESTS=ON
+cmake --build --preset debug
+ctest --preset debug -L gpu -V
+```
+
+Windows x64 builds download and verify [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16). With a compatible GPU and a graphical desktop, you can enable the extra NVIDIA tests.
+
+```sh
+cmake --preset release -DBENGINE_GPU_TESTS=ON -DBENGINE_NVIDIA_TESTS=ON
+cmake --build --preset release
+ctest --preset release -L nvidia
+```
+
+On Linux, use the same Debug and Release presets. First install your distribution's development packages as described in [SDL's Linux notes](https://wiki.libsdl.org/SDL3/README-linux), then run `./out/build/debug/bin/bEngineSandbox`. The Linux graphical desktop still needs testing on real hardware.
+
+## Using bEngine in a project
+
+Set build options in the parent project before `add_subdirectory`, then link the targets you use. As a subproject, bEngine does not build its samples or tests.
+
+```cmake
+set(BENGINE_CHARACTER ON)   # Only when you need character movement
+add_subdirectory(external/bEngine)
+add_executable(MyGame main.cpp)
+target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine::Inventory)
+```
+
+| Target | Build option | Contents |
+|---|---|---|
+| `bEngine::Engine` | Always. `BENGINE_3D` is on by default | Files, logging, windows and input. With 3D it also includes scene import and Vulkan rendering. |
+| `bEngine::Audio` | `BENGINE_AUDIO` or `BENGINE_2D` | `AudioDevice` manages the SDL device and `AudioPlayer` plays WAV files. Usable on its own. |
+| `bEngine::Renderer2D` | `BENGINE_2D` | SDL canvas, images and text. Still pulls in audio for existing projects. |
+| `bEngine::Files` | Always | C++23 file I/O and UTF-8 paths. Usable without a window. |
+| `bEngine::VisualNovel` | Built when linked | Windowless scripts, playback clock, skip-read, history rewind, saves and migration. Depends only on C++23 and Files. |
+| `bEngine::VisualNovel2D` | `BENGINE_2D` | A [ready-made reader](Docs/VisualNovel.md#接入通用阅读器) with stage, dialogue box, quick menu, choices, history and save screens. |
+| `bEngine::Inventory` | Built when linked | Item catalog, weight-limited bags, item piles in the world and text saves. No rendering dependency. Depends only on C++23. |
+| `bEngine::Character` | `BENGINE_CHARACTER` | Jolt character movement, follow camera and an [XPBD cloth solver](Engine/Modules/Character/Cloth.hpp). Works with both renderers turned off. `Drive::jump` doubles as climb and checks once per press: it mounts a reachable flat top ahead, or jumps. Pressing it again in the air mounts a top within standing reach. |
+
+`BENGINE_2D`, `BENGINE_AUDIO` and `BENGINE_CHARACTER` are off by default. A default 3D project keeps using `bEngine::Engine`. For 2D only, turn `BENGINE_3D` off explicitly. The character module brings in GLM and Jolt. Gamepad input and menu navigation don't need it.
+
+| Folder | Main entry points and conventions |
+|---|---|
+| [Core](Engine/Core) | `readFile` limits file length. `writeFileReplacing` writes a temporary file in the same folder, then replaces the original. Use one writer per path. Callers handle errors. `Utf8.hpp` decodes strictly and slices by code point. |
+| [Platform](Engine/Platform) | `basePath` and `prefPath` give the program and user folders. Each frame, dispatch with `Window::pollEvent` or collect with `Window::events`. Both share one queue. `Gamepad` manages a single active controller. `MenuStick` supports repeat and return-to-center navigation. `ActionLatch` switches actions such as crouch between hold and toggle. |
+| [UI](Engine/UI) | Navigation provides hit testing, focus wrapping, slider steps and timers. MenuInput unifies keyboard, mouse, gamepad and window focus. Drawing2D provides aligned layout and the paper plane marker. |
+| [Scene](Engine/Scene) and [Assets](Engine/Assets) | Scene defines data such as `Mesh` and `StaticScene`. Assets handles glTF parsing, transforms, decoding and LOD generation. |
+| [Renderer](Engine/Renderer) | `SceneView` is the per-frame input. `perspectiveView` takes a vertical field of view in radians. `LodSelection` picks LOD levels at runtime. `TemporalHistory` and `Daylight` manage frame history and lighting. |
+| [RHI/Vulkan](Engine/RHI/Vulkan) | `VulkanRenderer.cpp` implements `be::Renderer`. Devices, swapchains, resources, drawing and readback stay in the backend. Each swapchain image owns its own present semaphore. See the [Vulkan synchronization guide](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html). |
+| [RHI/Presentation](Engine/RHI/Presentation) | `PresentationSession` coordinates native Vulkan presentation, Streamline and FidelityFX. The `Windows` folder holds the DXGI interop and D3D12 code. |
+| [Modules](Engine/Modules) | `be::character::Motor` and `OrbitCamera`, `be::inventory::Bag` and `Ground`, and `be::vn::Story` and `Playback` are independent of each other. Items store only ids and counts. Names, icons and effects come from the game. |
+| [Samples](Samples) and [Tests](Tests) | Sandbox owns the sandbox shortcuts. Tide shows the visual novel flow. The window tests and sandbox shortcut tests run separately. |
+| [Tools](Tools) and [Resources](Resources) | Project font scripts reuse `SubsetFont.py`. The shared wordmark path is in the CMake variable `BENGINE_WORDMARK`. The runtime file is still named `Wordmark.png`. |
+
+### Customization
+
+- The window layer only reports close, redraw and fullscreen events. The application decides what keys do. [Sandbox/Controls.cpp](Samples/Sandbox/Controls.cpp) shows how the sandbox maps Esc, W, wireframe, time of day and similar actions. `FreeCamera::update` takes a `CameraInput` and a `Movement`.
+- `RendererOptions::applicationName` sets the Vulkan application name. For custom post-processing, set `BENGINE_SHADER_Post`. SPIR-V and DXIL compile from the same source file. `BENGINE_SURFACE_VELOCITY` turns on material motion vectors in both C++ and Slang. `BENGINE_FLOAT_UI` selects floating-point UI targets.
+- After changes to build scripts or shared headers, reconfigure CMake and rebuild. If a game builds part of its code as a hot-reload module, rebuild the module and the executable together.
+
+## License
+
+bEngine is licensed under the [Apache License 2.0](LICENSE). When you distribute bEngine or a program built with it, include `LICENSE` and [NOTICE](NOTICE). `cmake --install` copies them into the `Licenses` folder as `bEngine.txt` and `bEngine-NOTICE.txt`. Third-party components and sample assets keep their own licenses, listed in [THIRD_PARTY.md](THIRD_PARTY.md).

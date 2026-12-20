@@ -1,0 +1,17 @@
+add_library(TideGame STATIC Game.cpp View.cpp)
+target_include_directories(TideGame PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(TideGame PUBLIC bEngine::Renderer2D bEngine::VisualNovel SDL3::SDL3)
+bengine_target(TideGame)
+add_executable(bEngineTide WIN32 main.cpp)
+target_link_libraries(bEngineTide PRIVATE TideGame)
+bengine_target(bEngineTide)
+
+file(GLOB assets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    Assets/*.png Assets/*.ttf Assets/*.wav Assets/*.vn)
+foreach(asset IN LISTS assets)
+    get_filename_component(name "${asset}" NAME)
+    configure_file("${asset}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Tide/${name}" COPYONLY)
+endforeach()
+install(TARGETS bEngineTide RUNTIME DESTINATION .)
+install(FILES ${assets} DESTINATION Tide)
+install(FILES Assets/Noto-OFL.txt DESTINATION Licenses)

@@ -1,0 +1,229 @@
+#include "RHI/Vulkan/Compositor.hpp"
+#include <array>
+#include <algorithm>
+
+#include "Renderer/Daylight.hpp"
+
+namespace be::vulkan {
+namespace {
+
+using Layout = vk::ImageLayout;
+using Stage = vk::PipelineStageFlagBits2;
+using Mask = vk::AccessFlagBits2;
+using Aspect = vk::ImageAspectFlagBits;
+
+struct Constants {
+    glm::mat4 clipToPrevious;
+    glm::vec4 render, output, flags, custom;
+};
+static_assert(sizeof(Constants)==128);
+
+void barrier(vk::CommandBuffer cmd, const ImageResource& image, Aspect aspect, Layout from, Layout to,
+             vk::PipelineStageFlags2 src, vk::AccessFlags2 wrote,
+             vk::PipelineStageFlags2 dst, vk::AccessFlags2 read) {
+    const vk::ImageMemoryBarrier2 dependency(src,wrote,dst,read,from,to,VK_QUEUE_FAMILY_IGNORED,
+        VK_QUEUE_FAMILY_IGNORED,image.image(),{aspect,0,1,0,1});
+    cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(dependency));
+}
+
+void sample(vk::CommandBuffer cmd,const ImageResource& image,bool depth=false) {
+    barrier(cmd,image,depth?Aspect::eDepth:Aspect::eColor,
+        depth?Layout::eDepthStencilAttachmentOptimal:Layout::eColorAttachmentOptimal,
+        Layout::eShaderReadOnlyOptimal,Stage::eAllGraphics,
+        depth ? Mask::eDepthStencilAttachmentWrite|Mask::eColorAttachmentWrite : Mask::eColorAttachmentWrite,
+        Stage::eFragmentShader|Stage::eComputeShader,Mask::eShaderSampledRead);
+}
+
+void start(vk::CommandBuffer cmd, vk::ImageView target, vk::Extent2D size, const ImageResource* image) {
+    if (image) barrier(cmd,*image,Aspect::eColor,Layout::eUndefined,Layout::eColorAttachmentOptimal,
+        Stage::eNone,Mask::eNone,Stage::eColorAttachmentOutput,Mask::eColorAttachmentWrite);
+    vk::RenderingAttachmentInfo dst;
+    dst.imageView = target;
+    dst.imageLayout = Layout::eColorAttachmentOptimal;
+    dst.loadOp = vk::AttachmentLoadOp::eClear;
+    dst.storeOp = vk::AttachmentStoreOp::eStore;
+    dst.clearValue.color = vk::ClearColorValue(std::array{0.f,0.f,0.f,0.f});
+    vk::RenderingInfo pass;
+    pass.renderArea = vk::Rect2D({0,0},size);
+    pass.layerCount = 1;
+    pass.setColorAttachments(dst);
+    cmd.beginRendering(pass);
+    cmd.setViewport(0,vk::Viewport(0,0,float(size.width),float(size.height),0,1));
+    cmd.setScissor(0,pass.renderArea);
+}
+
+vk::UniquePipeline fullscreen(vk::Device device,vk::PipelineLayout layout,vk::Format format,
+                              vk::ShaderModule vert,const std::filesystem::path& file) {
+    auto fragment = loadShader(device,file);
+    const std::array stages{
+        vk::PipelineShaderStageCreateInfo({},vk::ShaderStageFlagBits::eVertex,vert,"main"),
+        vk::PipelineShaderStageCreateInfo({},vk::ShaderStageFlagBits::eFragment,*fragment,"main")
+    };
+    const vk::PipelineVertexInputStateCreateInfo input;
+    const vk::PipelineInputAssemblyStateCreateInfo assembly({},vk::PrimitiveTopology::eTriangleList);
+    const vk::PipelineViewportStateCreateInfo viewport({},1,nullptr,1,nullptr);
+    vk::PipelineRasterizationStateCreateInfo raster;
+    raster.lineWidth = 1.f;
+    vk::PipelineMultisampleStateCreateInfo msaa({},vk::SampleCountFlagBits::e1);
+    vk::PipelineColorBlendAttachmentState write;
+    write.colorWriteMask = vk::ColorComponentFlags(0xf);
+    vk::PipelineColorBlendStateCreateInfo blend;
+    blend.setAttachments(write);
+    const std::array dynamic{vk::DynamicState::eViewport,vk::DynamicState::eScissor};
+    const vk::PipelineDynamicStateCreateInfo dynamicState({},dynamic);
+    vk::PipelineRenderingCreateInfo formats;
+    formats.setColorAttachmentFormats(format);
+    vk::GraphicsPipelineCreateInfo info;
+    info.setStages(stages);
+    info.pNext = &formats;
+    info.pVertexInputState = &input;
+    info.pInputAssemblyState = &assembly;
+    info.pViewportState = &viewport;
+    info.pRasterizationState = &raster;
+    info.pMultisampleState = &msaa;
+    info.pDynamicState = &dynamicState;
+    info.pColorBlendState = &blend;
+    info.layout = layout;
+    return device.createGraphicsPipelineUnique({},info).value;
+}
+
+} // namespace
+
+Compositor::Compositor(Context& ctx,const Swapchain& swap,const std::filesystem::path& shaders) : ctx_(ctx) {
+    const auto device = *ctx.device;
+    vk::SamplerCreateInfo sampler;
+    sampler.addressModeU = sampler.addressModeV = vk::SamplerAddressMode::eClampToEdge;
+    point_ = device.createSamplerUnique(sampler);
+    sampler.minFilter = sampler.magFilter = vk::Filter::eLinear;
+    linear_ = device.createSamplerUnique(sampler);
+
+    const auto type = vk::DescriptorType::eCombinedImageSampler;
+    const auto stage = vk::ShaderStageFlagBits::eFragment;
+    const std::array bindings{vk::DescriptorSetLayoutBinding(0,type,1,stage),
+                              vk::DescriptorSetLayoutBinding(1,type,1,stage),
+                              vk::DescriptorSetLayoutBinding(2,type,1,stage)};
+    descriptors_ = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{}.setBindings(bindings));
+    constexpr uint32_t count = FramesInFlight * 3;
+    const vk::DescriptorPoolSize poolSize(type,count*3);
+    pool_ = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo({},count,1,&poolSize));
+    const std::vector<vk::DescriptorSetLayout> layouts(count,*descriptors_);
+    sets_ = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(*pool_,layouts));
+
+    for (uint32_t i=0;i<FramesInFlight;++i) {
+        const auto& t = swap.targets[i];
+        const auto link = [&](uint32_t pass,const ImageResource& first,const ImageResource& second,bool depth=false) {
+            const auto set = sets_[3*i+pass];
+            const vk::DescriptorImageInfo a(depth?*point_:*linear_,first.view(),Layout::eShaderReadOnlyOptimal);
+            const vk::DescriptorImageInfo b(*point_,second.view(),Layout::eShaderReadOnlyOptimal);
+            const vk::DescriptorImageInfo depthMap(*point_,t.readableDepth().view(),Layout::eShaderReadOnlyOptimal);
+            const std::array writes{vk::WriteDescriptorSet(set,0,0,1,type,&a),
+                                    vk::WriteDescriptorSet(set,1,0,1,type,&b),
+                                    vk::WriteDescriptorSet(set,2,0,1,type,&depthMap)};
+            device.updateDescriptorSets(writes,{});
+        };
+        link(0,t.readableDepth(),t.readableDepth(),true);
+        link(1,t.upscaled?*t.upscaled:*t.hdr,*t.motion);
+        link(2,*t.hudless,*t.ui);
+    }
+    const vk::PushConstantRange constants(ShaderStages,0,sizeof(Constants));
+    layout_ = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo{}.setSetLayouts(*descriptors_)
+                                                  .setPushConstantRanges(constants));
+    auto vert = loadShader(device,shaders/"Post.vertex.spv");
+    motion_ = fullscreen(device,*layout_,MotionFormat,*vert,shaders/"Motion.fragment.spv");
+    tone_ = fullscreen(device,*layout_,swap.sceneOutput,*vert,shaders/"Post.fragment.spv");
+    combine_ = fullscreen(device,*layout_,swap.format,*vert,shaders/"Composite.fragment.spv");
+    ctx.log.info("FP16 scene {}x{} | RG16F motion + depth | UI and HUD-less {}x{} | {} output",
+        swap.renderSize.width,swap.renderSize.height,swap.size.width,swap.size.height,
+        swap.output==DisplayOutput::HDR10?"HDR10 PQ":swap.output==DisplayOutput::ScRGB?"FP16 scRGB":"SDR");
+}
+
+void Compositor::finish(vk::CommandBuffer cmd,uint32_t slot,const Swapchain& swap,vk::ImageView backBuffer,
+                        const SceneView& view,const TemporalFrame& frame,const Pipeline& pipeline,const Atlas* atlas) const {
+    const auto& target = swap.targets[slot];
+    const auto size = swap.size;
+    const auto render = swap.renderSize;
+    const bool srgb = swap.format==vk::Format::eB8G8R8A8Srgb || swap.format==vk::Format::eR8G8B8A8Srgb;
+    Constants params{frame.clipToPrevious,
+        {float(render.width),float(render.height),frame.jitterPixels.x,frame.jitterPixels.y},
+        {float(size.width),float(size.height),view.exposureEV,float(!view.overlay.empty())},
+        {float(!srgb),float(frame.reset),float(view.showMotion),daylight(view.solarHour).day},view.postParams};
+
+    const auto draw = [&](uint32_t pass,vk::Pipeline program) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,program);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*layout_,0,sets_[slot*3+pass],{});
+        cmd.pushConstants(*layout_,ShaderStages,0,sizeof(params),&params);
+        cmd.draw(3,1,0,0);
+        cmd.endRendering();
+    };
+    sample(cmd,*target.hdr);
+    sample(cmd,target.readableDepth(),true);
+    if (!pipeline.writesMotion) {
+        start(cmd,target.motion->view(),render,target.motion.get());
+        draw(0,*motion_);
+    }
+    sample(cmd,*target.motion);
+
+    constexpr auto read = Layout::eShaderReadOnlyOptimal;
+    FrameResources resources{
+        {target.hdr.get(),HdrFormat,read,render,ColorUse},
+        {&target.readableDepth(),ctx_.depthFormat,read,render,DepthUse},
+        {target.motion.get(),MotionFormat,read,render,ColorUse},
+        {target.upscaled.get(),HdrFormat,Layout::eGeneral,size,ScaleUse},
+        {target.hudless.get(),swap.sceneOutput,read,size,ColorUse},
+        {target.ui.get(),UiFormat,read,size,ColorUse},view,frame};
+    if (!swap.external) {
+    if (target.upscaled) {
+        barrier(cmd,*target.upscaled,Aspect::eColor,Layout::eUndefined,Layout::eGeneral,
+                Stage::eNone,Mask::eNone,Stage::eAllCommands,Mask::eMemoryWrite|Mask::eMemoryRead);
+        // The NGX feature is shared by the two frame slots. Its scratch
+        // buffers (including transfer clears) are not part of our image barriers.
+        constexpr auto ngxStages = Stage::eComputeShader | Stage::eAllTransfer;
+        const vk::MemoryBarrier2 ngx(ngxStages, Mask::eMemoryWrite, ngxStages,
+                                     Mask::eMemoryRead | Mask::eMemoryWrite);
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(ngx));
+        ctx_.presentation.evaluate(cmd,resources);
+        barrier(cmd,*target.upscaled,Aspect::eColor,Layout::eGeneral,read,Stage::eAllCommands,
+                Mask::eMemoryWrite,Stage::eFragmentShader,Mask::eShaderSampledRead);
+    } else if (ctx_.presentation.generationRequested()) {
+        ctx_.presentation.evaluate(cmd,resources);
+    }
+    if(swap.output!=DisplayOutput::SDR){
+        // Motion has already consumed the reset flag. Scene and UI remain
+        // linear until the last pass encodes the monitor-specific signal.
+        params.flags.x=swap.output==DisplayOutput::HDR10?2.f:3.f;
+        params.flags.y=std::clamp(view.hdrPeakNits,400.f,4000.f);
+        params.flags.w=std::clamp(view.uiWhiteNits,80.f,400.f);
+        params.render.w=std::clamp(view.hdrPaperWhite,100.f,400.f);
+    }
+    params.clipToPrevious[0]=view.previewRect;
+    params.clipToPrevious[1]=view.previewSource;
+    start(cmd,target.hudless->view(),size,target.hudless.get());
+    draw(1,*tone_);
+    sample(cmd,*target.hudless);
+
+    } else {
+        ctx_.presentation.evaluate(cmd,resources); // Publish constants before the D3D12 evaluation.
+    }
+    // Linear, premultiplied UI at output resolution. It is never fed to DLSS SR.
+    start(cmd,target.ui->view(),size,target.ui.get());
+    if (atlas && !view.overlay.empty()) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline.overlay);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline.layout,0,atlas->set,{});
+        for (const auto& sprite : view.overlay) {
+            const std::array ui{sprite.rect,sprite.uv,glm::vec4(float(size.width),float(size.height),0,0),
+                                sprite.tint,sprite.effect,sprite.params};
+            cmd.pushConstants(*pipeline.layout,ShaderStages,0,sizeof(ui),ui.data());
+            cmd.draw(6,1,0,0);
+        }
+    }
+    cmd.endRendering();
+    sample(cmd,*target.ui);
+    if(swap.external){
+        ctx_.presentation.tagPresentation(cmd,slot,resources);
+        return;
+    }
+    start(cmd,backBuffer,size,nullptr);
+    draw(2,*combine_);
+}
+
+} // namespace be::vulkan

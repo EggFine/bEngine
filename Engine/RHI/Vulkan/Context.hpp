@@ -1,0 +1,53 @@
+#pragma once
+
+#include "Renderer/Renderer.hpp"
+#include "RHI/Presentation/PresentationSession.hpp"
+#include <vulkan/vulkan.hpp>
+#include <vk_mem_alloc.h>
+
+namespace be::vulkan {
+
+void check(VkResult result, const char* operation);
+
+struct DebugMessenger {
+    VkInstance instance{};
+    VkDebugUtilsMessengerEXT messenger{};
+    ~DebugMessenger();
+};
+
+struct Context final {
+    Context(Window&, spdlog::logger&, ValidationLog&, const RendererOptions&);
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
+
+    // Destruction is in reverse dependency order, also on partial startup.
+    spdlog::logger& log;
+    ValidationLog& validation;
+    vk::UniqueInstance instance;
+    DebugMessenger debug;
+    vk::UniqueSurfaceKHR surface;
+    vk::PhysicalDevice gpu;
+    std::string name;
+    uint32_t graphicsFamily{};
+    uint32_t presentFamily{};
+    bool wireframe{};
+    bool rayQueries{};
+    bool reverseDepth{};
+    void configureDisplay(const RendererOptions&);
+    bool vsync{true};
+    bool wideColor{}, hdrMetadata{}, hdrRequested{};
+    float resolutionScale{1};
+    float anisotropy{1};
+    vk::Format depthFormat{};
+    vk::SampleCountFlagBits samples{vk::SampleCountFlagBits::e1};
+    vk::UniqueDevice device;
+    vk::Queue graphics;
+    vk::Queue present;
+    std::unique_ptr<VmaAllocator_T, decltype(&vmaDestroyAllocator)> allocator{nullptr, vmaDestroyAllocator};
+    PresentationSession presentation;
+
+private:
+    void selectGpu(const std::string& requested);
+};
+
+} // namespace be::vulkan
