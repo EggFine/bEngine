@@ -80,6 +80,9 @@ struct DrawRange {
     // Optional placed geometry. The project shader consumes scale*(cos yaw, sin yaw)
     // in screen.zw and a translated pivot in originHeight.xyz, with negative height.
     glm::vec2 placement{};
+    // Positive for geometry whose center and radius bound it every frame, wind
+    // aside. Only such parts are culled, as a whole and in clusters of up to
+    // 128 consecutive triangles.
     float drawDistance{};
     bool skipShadow{};
     uint32_t variant{}; // Zero is shared. Otherwise draw if any matching layer is active.

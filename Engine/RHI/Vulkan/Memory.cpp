@@ -18,10 +18,10 @@ Buffer::Buffer(Context& ctx, vk::DeviceSize bytes, vk::BufferUsageFlags usage, A
     VmaAllocationCreateInfo memoryInfo{};
     memoryInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     if (access != Access::Device) {
-        memoryInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+        memoryInfo.usage = access == Access::Stream ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE : VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
         memoryInfo.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
-            (access == Access::Upload ? VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT :
-                                        VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT);
+            (access == Access::Readback ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT :
+                                          VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
     }
     VmaAllocationInfo result{};
     check(vmaCreateBuffer(allocator_, &static_cast<const VkBufferCreateInfo&>(info), &memoryInfo,

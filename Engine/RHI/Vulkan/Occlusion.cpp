@@ -32,7 +32,8 @@ vk::Extent2D half(vk::Extent2D e) { return {std::max(1u,(e.width+1)/2), std::max
 } // namespace
 
 Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem::path& shaders,
-                     std::span<const vk::Buffer,FramesInFlight> commands, vk::Buffer records, size_t parts)
+                     std::span<const vk::Buffer,FramesInFlight> commands, std::span<const vk::Buffer,FramesInFlight> clusterOf,
+                     vk::Buffer records, vk::Buffer clusters, size_t parts)
     : ctx_(ctx), swap_(swap), size_(half(swap.renderSize)) {
     const auto device = *ctx.device;
     // Six levels: a texel of the last covers 64 pixels. Larger rectangles read
@@ -64,7 +65,9 @@ Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem:
     const std::array cullBindings{vk::DescriptorSetLayoutBinding(0,Type::eStorageBuffer,1,stage),
                                   vk::DescriptorSetLayoutBinding(1,Type::eStorageBuffer,1,stage),
                                   vk::DescriptorSetLayoutBinding(2,Type::eStorageBuffer,1,stage),
-                                  vk::DescriptorSetLayoutBinding(3,Type::eSampledImage,1,stage)};
+                                  vk::DescriptorSetLayoutBinding(3,Type::eSampledImage,1,stage),
+                                  vk::DescriptorSetLayoutBinding(4,Type::eStorageBuffer,1,stage),
+                                  vk::DescriptorSetLayoutBinding(5,Type::eStorageBuffer,1,stage)};
     cullLayout_ = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{}.setBindings(cullBindings));
     const vk::PushConstantRange reducePush(stage,0,sizeof(Reduce)), cullPush(stage,0,sizeof(Cull));
     reducePipelineLayout_ = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo{}.setSetLayouts(*reduceLayout_).setPushConstantRanges(reducePush));
@@ -75,7 +78,7 @@ Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem:
     const uint32_t reduceCount = FramesInFlight+levels_-1;
     const std::array sizes{vk::DescriptorPoolSize(Type::eSampledImage,reduceCount+FramesInFlight),
                            vk::DescriptorPoolSize(Type::eStorageImage,reduceCount),
-                           vk::DescriptorPoolSize(Type::eStorageBuffer,3*FramesInFlight)};
+                           vk::DescriptorPoolSize(Type::eStorageBuffer,5*FramesInFlight)};
     pool_ = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo({},reduceCount+FramesInFlight,sizes));
     const std::vector<vk::DescriptorSetLayout> reduceLayouts(reduceCount,*reduceLayout_);
     reduceSets_ = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(*pool_,reduceLayouts));
@@ -99,12 +102,13 @@ Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem:
         image(reduceSets_[FramesInFlight+l-1],1,Type::eStorageImage,*levelViews_[l],Layout::eGeneral);
     }
     std::vector<vk::DescriptorBufferInfo> buffers;
-    buffers.reserve(3*FramesInFlight);
+    buffers.reserve(5*FramesInFlight);
     for (uint32_t f=0;f<FramesInFlight;++f) {
-        const std::array bound{commands[f],records,visible_->handle()};
-        for (uint32_t k=0;k<bound.size();++k) {
-            buffers.emplace_back(bound[k],0,VK_WHOLE_SIZE);
-            writes.emplace_back(cullSets_[f],k,0,1,Type::eStorageBuffer,nullptr,&buffers.back());
+        const std::array<std::pair<uint32_t,vk::Buffer>,5> bound{{{0,commands[f]},{1,records},{2,visible_->handle()},
+                                                                  {4,clusters},{5,clusterOf[f]}}};
+        for (const auto& [binding,buffer] : bound) {
+            buffers.emplace_back(buffer,0,VK_WHOLE_SIZE);
+            writes.emplace_back(cullSets_[f],binding,0,1,Type::eStorageBuffer,nullptr,&buffers.back());
         }
         image(cullSets_[f],3,Type::eSampledImage,pyramid_->view(),Layout::eGeneral);
     }
@@ -147,8 +151,14 @@ void Occlusion::cull(vk::CommandBuffer cmd, uint32_t frame, uint32_t first, uint
     if (!count) return;
     // Earlier indirect reads and culling of these commands come first.
     const vk::MemoryBarrier2 before(Stage::eDrawIndirect|Stage::eComputeShader,Mask::eIndirectCommandRead|Mask::eShaderStorageRead|Mask::eShaderStorageWrite,
-                                    Stage::eComputeShader,Mask::eShaderStorageRead|Mask::eShaderStorageWrite);
+                                    Stage::eComputeShader|Stage::eClear,Mask::eShaderStorageRead|Mask::eShaderStorageWrite|Mask::eTransferWrite);
     cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(before));
+    if (mode == Final) {
+        // Parts become visible again only where a final test finds them.
+        cmd.fillBuffer(visible_->handle(),0,VK_WHOLE_SIZE,0);
+        const vk::MemoryBarrier2 cleared(Stage::eClear,Mask::eTransferWrite,Stage::eComputeShader,Mask::eShaderStorageRead|Mask::eShaderStorageWrite);
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(cleared));
+    }
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute,*cull_);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute,*cullPipelineLayout_,0,cullSets_[frame],{});
     const Cull push{viewProjection,first,count,uint32_t(mode),uint32_t(ctx_.reverseDepth),

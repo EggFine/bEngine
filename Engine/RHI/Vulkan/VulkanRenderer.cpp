@@ -13,6 +13,7 @@
 #include <glm/gtc/matrix_access.hpp>
 #include <stdexcept>
 #include <chrono>
+#include <unordered_map>
 
 namespace be {
 namespace {
@@ -114,9 +115,65 @@ struct Renderer::Impl {
     void makeOcclusion(){
         occlusion.reset();
         if(!materials||!swap||!swap->valid()||ctx.samples!=vk::SampleCountFlagBits::e1||!ctx.indirectFirstInstance)return;
-        std::array<vk::Buffer,vulkan::FramesInFlight> buffers{};
-        for(uint32_t f=0;f<vulkan::FramesInFlight;++f)buffers[f]=indirect[f]->handle();
-        occlusion=std::make_unique<vulkan::Occlusion>(ctx,*swap,shaders,buffers,materials->records->handle(),ranges.size());
+        std::array<vk::Buffer,vulkan::FramesInFlight> buffers{},owners{};
+        for(uint32_t f=0;f<vulkan::FramesInFlight;++f){buffers[f]=indirect[f]->handle();owners[f]=clusterOf[f]->handle();}
+        occlusion=std::make_unique<vulkan::Occlusion>(ctx,*swap,shaders,buffers,owners,materials->records->handle(),
+                                                      clusterBuffer->handle(),ranges.size());
+    }
+    // Clusters of up to 128 consecutive triangles for every placed part and
+    // LOD level, with bounding spheres in vertex space. Instances of one
+    // template share them. The index order is unchanged, so blending order,
+    // collision and ray queries see the same triangles.
+    static constexpr uint32_t ClusterTriangles=128;
+    struct Cluster { glm::vec4 sphere; uint32_t firstIndex, indexCount, pad0, pad1; };
+    static_assert(sizeof(Cluster)==32);
+    struct ClusterSpan { uint32_t first{}, count{}; };
+    std::vector<std::array<ClusterSpan,4>> spans; // Per part: full detail, then each LOD.
+    std::vector<Cluster> clusterTable;
+    std::unique_ptr<vulkan::Buffer> clusterBuffer;
+    size_t clusterBudget{}; // Sum over parts of their largest span.
+    void buildClusters(const Mesh& mesh){
+        spans.assign(mesh.parts.size(),{});
+        clusterTable.clear();
+        clusterBudget=0;
+        std::unordered_map<uint64_t,ClusterSpan> shared;
+        const auto lodStart=uint32_t(mesh.indices.size());
+        for(size_t i=0;i<mesh.parts.size();++i){
+            const auto& p=mesh.parts[i];
+            if(p.drawDistance<=0)continue;
+            uint32_t largest=0;
+            for(uint32_t level=0;level<4;++level){
+                const uint32_t first=level?lodStart+p.lods[level-1].firstIndex:p.firstIndex;
+                const uint32_t count=level?p.lods[level-1].indexCount:p.indexCount;
+                if(!count)continue;
+                auto [it,fresh]=shared.try_emplace((uint64_t(first)<<32)|count);
+                if(fresh){
+                    it->second.first=uint32_t(clusterTable.size());
+                    const uint32_t* source=level?mesh.lodIndices.data()+(first-lodStart):mesh.indices.data()+first;
+                    for(uint32_t at=0;at<count;at+=ClusterTriangles*3){
+                        const uint32_t n=std::min(ClusterTriangles*3,count-at);
+                        glm::vec3 lo(std::numeric_limits<float>::max()),hi(-std::numeric_limits<float>::max());
+                        for(uint32_t k=0;k<n;++k){
+                            const auto& v=mesh.vertices[source[at+k]].position;
+                            lo=glm::min(lo,v);hi=glm::max(hi,v);
+                        }
+                        const glm::vec3 c=(lo+hi)*.5f;
+                        float r=0;
+                        for(uint32_t k=0;k<n;++k){
+                            const auto d=mesh.vertices[source[at+k]].position-c;
+                            r=std::max(r,glm::dot(d,d));
+                        }
+                        clusterTable.push_back({glm::vec4(c,std::sqrt(r)),first+at,n,0,0});
+                    }
+                    it->second.count=uint32_t(clusterTable.size())-it->second.first;
+                }
+                spans[i][level]=it->second;
+                largest=std::max(largest,it->second.count);
+            }
+            clusterBudget+=largest;
+        }
+        clusterBuffer=vulkan::uploadBuffer(ctx,clusterTable.data(),clusterTable.size()*sizeof(Cluster),
+                                           vk::BufferUsageFlagBits::eStorageBuffer);
     }
     std::array<Frame, vulkan::FramesInFlight> frames;
     uint32_t current{};
@@ -150,18 +207,42 @@ struct Renderer::Impl {
     size_t indirectCapacity{};
     uint32_t indirectLimit{};
     std::vector<vk::DrawIndexedIndirectCommand> commands;
+    std::vector<uint32_t> commandClusters; // Parallel to commands: the cluster drawn, or ~0 for a whole part.
+    std::array<std::unique_ptr<vulkan::Buffer>,vulkan::FramesInFlight> clusterOf;
     size_t open{};
     void reserveCommands(size_t parts){
-        // Main pass, two shadow maps and two reflection layers draw each part at most once.
-        indirectCapacity=parts*5+64;
+        // Main pass, two shadow maps and two reflection layers draw each part
+        // at most once. The main view's three ranges and both reflection
+        // layers may draw it as clusters.
+        indirectCapacity=parts*5+clusterBudget*5+64;
         for(auto& b:indirect)b=std::make_unique<vulkan::Buffer>(ctx,indirectCapacity*sizeof(vk::DrawIndexedIndirectCommand),
-            vk::BufferUsageFlagBits::eIndirectBuffer|vk::BufferUsageFlagBits::eStorageBuffer,vulkan::Access::Upload);
+            vk::BufferUsageFlagBits::eIndirectBuffer|vk::BufferUsageFlagBits::eStorageBuffer,vulkan::Access::Stream);
+        for(auto& b:clusterOf)b=std::make_unique<vulkan::Buffer>(ctx,indirectCapacity*sizeof(uint32_t),
+            vk::BufferUsageFlagBits::eStorageBuffer,vulkan::Access::Stream);
         commands.reserve(indirectCapacity);
+        commandClusters.reserve(indirectCapacity);
     }
     void add(uint32_t count,uint32_t first,size_t part){
         if(commands.size()>=indirectCapacity)throw std::logic_error("Indirect command buffer overflow");
         commands.push_back({count,1,first,0,uint32_t(part)});
+        commandClusters.push_back(~0u);
         ++draws;triangles+=count/3;
+    }
+    // A part at one LOD level, as one command or, for culling, one per cluster.
+    size_t addPart(size_t part,uint8_t level,bool clustered){
+        const auto& p=ranges[part];
+        const uint32_t count=level?p.lods[level-1].indexCount:p.indexCount;
+        const uint32_t first=level?lodBase+p.lods[level-1].firstIndex:p.firstIndex;
+        const auto span=clustered&&part<spans.size()?spans[part][level]:ClusterSpan{};
+        if(span.count<2){add(count,first,part);return 1;}
+        if(commands.size()+span.count>indirectCapacity)throw std::logic_error("Indirect command buffer overflow");
+        for(uint32_t k=0;k<span.count;++k){
+            const auto& c=clusterTable[span.first+k];
+            commands.push_back({c.indexCount,1,c.firstIndex,0,uint32_t(part)});
+            commandClusters.push_back(span.first+k);
+        }
+        ++draws;triangles+=count/3;
+        return span.count;
     }
     void issue(vk::CommandBuffer cmd,size_t first,size_t count){
         constexpr auto stride=uint32_t(sizeof(vk::DrawIndexedIndirectCommand));
@@ -241,7 +322,7 @@ struct Renderer::Impl {
             statistics=ctx.device->createQueryPoolUnique({{},vk::QueryType::ePipelineStatistics,Counted*vulkan::FramesInFlight,
                 S::eVertexShaderInvocations|S::eClippingPrimitives|S::eFragmentShaderInvocations});
         }
-        if(materials)reserveCommands(ranges.size());
+        if(materials){buildClusters(mesh);reserveCommands(ranges.size());}
         for (auto& frame : frames) {
             frame.pool = ctx.device->createCommandPoolUnique({{}, ctx.graphicsFamily});
             frame.cmd = ctx.device->allocateCommandBuffers({*frame.pool, vk::CommandBufferLevel::ePrimary, 1}).front();
@@ -320,8 +401,9 @@ struct Renderer::Impl {
         rays.swap(acceleration);
         ranges.swap(parts);
         levels.swap(freshLevels);
-        reserveCommands(ranges.size());
         lodBase=uint32_t(mesh.indices.size());
+        buildClusters(mesh);
+        reserveCommands(ranges.size());
         makeOcclusion();
         lodStats={};
         indexOffset=mesh.vertices.size()*sizeof(Vertex);
@@ -504,25 +586,11 @@ struct Renderer::Impl {
         const auto& target=*materials->mirrorColor;
         const auto& z=*materials->mirrorDepth;
         const uint32_t layers=view.reflectionPlanes.x==view.reflectionPlanes.y?1u:2u;
-        transition(cmd,target.image(),Aspect::eColor,Layout::eUndefined,Stage::eAllGraphics,
-                   Mask::eShaderSampledRead|Mask::eColorAttachmentWrite,Layout::eColorAttachmentOptimal,
-                   Stage::eColorAttachmentOutput,Mask::eColorAttachmentWrite);
-        transition(cmd,z.image(),Aspect::eDepth,Layout::eUndefined,Stage::eAllGraphics,
-                   Mask::eDepthStencilAttachmentWrite|Mask::eShaderSampledRead,Layout::eDepthStencilAttachmentOptimal,
-                   Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
-                   Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
-        vk::RenderingAttachmentInfo color,depth;
-        color.imageView=*materials->mirrorAttachment;color.imageLayout=Layout::eColorAttachmentOptimal;
-        color.loadOp=vk::AttachmentLoadOp::eClear;color.storeOp=vk::AttachmentStoreOp::eStore;
-        color.clearValue.color=vk::ClearColorValue(std::array{0.f,0.f,0.f,0.f});
-        depth.imageView=z.view();depth.imageLayout=Layout::eDepthStencilAttachmentOptimal;
-        depth.loadOp=vk::AttachmentLoadOp::eClear;depth.storeOp=vk::AttachmentStoreOp::eStore;
-        depth.clearValue.depthStencil=vk::ClearDepthStencilValue(ctx.reverseDepth?0.f:1.f,0);
-        vk::RenderingInfo pass;
-        pass.renderArea=vk::Rect2D({0,0},{width,height*layers});
-        pass.layerCount=1;pass.setColorAttachments(color);pass.setPDepthAttachment(&depth);
-        cmd.beginRendering(pass);
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline->mirror);
+        // Both layers' commands come first, so their clusters can be culled
+        // against each reflected frustum before the capture begins.
+        struct Layer { vulkan::Push push; size_t first, count; };
+        std::array<Layer,2> plan{};
+        const bool clustered=occlusion!=nullptr;
         for(uint32_t i=0;i<layers;++i){
             const float y=view.reflectionPlanes[i];
             auto eye=view.eye;eye.y=2*y-eye.y;
@@ -530,10 +598,7 @@ struct Renderer::Impl {
             glm::mat4 guard(1.f);guard[0][0]=guard[1][1]=.88f;
             const auto vp=guard*view.viewProjection*flip;
             const Visibility visible(vp);
-            const vulkan::Push push{vp,view.surfaceParams,{eye,view.seconds},{y,float(i),0,0}};
-            cmd.setViewport(0,vk::Viewport(0,float(height*i),float(width),float(height),0,1));
-            cmd.setScissor(0,vk::Rect2D({0,int(height*i)},{width,height}));
-            cmd.pushConstants(*pipeline->layout,vulkan::ShaderStages,0,sizeof(push),&push);
+            plan[i].push={vp,view.surfaceParams,{eye,view.seconds},{y,float(i),0,0}};
             // Reflections are rippled and filtered, so they take twice the pixel
             // error of the main view, and never finer than the second LOD.
             auto reflected=view;
@@ -557,12 +622,38 @@ struct Renderer::Impl {
             }
             // Nearest first, so depth testing rejects hidden pixels early.
             std::ranges::sort(mirrorDraws,{},&MirrorDraw::distance);
-            for(const auto& m:mirrorDraws){
-                const auto& p=ranges[m.part];
-                if(m.level)add(p.lods[m.level-1].indexCount,lodBase+p.lods[m.level-1].firstIndex,m.part);
-                else add(p.indexCount,p.firstIndex,m.part);
-            }
-            flush(cmd);
+            plan[i].first=commands.size();
+            for(const auto& m:mirrorDraws)addPart(m.part,m.level,clustered);
+            plan[i].count=commands.size()-plan[i].first;
+        }
+        open=commands.size();
+        if(clustered)
+            for(uint32_t i=0;i<layers;++i)
+                occlusion->cull(cmd,current,uint32_t(plan[i].first),uint32_t(plan[i].count),vulkan::Occlusion::Frustum,plan[i].push.viewProjection);
+        transition(cmd,target.image(),Aspect::eColor,Layout::eUndefined,Stage::eAllGraphics,
+                   Mask::eShaderSampledRead|Mask::eColorAttachmentWrite,Layout::eColorAttachmentOptimal,
+                   Stage::eColorAttachmentOutput,Mask::eColorAttachmentWrite);
+        transition(cmd,z.image(),Aspect::eDepth,Layout::eUndefined,Stage::eAllGraphics,
+                   Mask::eDepthStencilAttachmentWrite|Mask::eShaderSampledRead,Layout::eDepthStencilAttachmentOptimal,
+                   Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
+                   Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
+        vk::RenderingAttachmentInfo color,depth;
+        color.imageView=*materials->mirrorAttachment;color.imageLayout=Layout::eColorAttachmentOptimal;
+        color.loadOp=vk::AttachmentLoadOp::eClear;color.storeOp=vk::AttachmentStoreOp::eStore;
+        color.clearValue.color=vk::ClearColorValue(std::array{0.f,0.f,0.f,0.f});
+        depth.imageView=z.view();depth.imageLayout=Layout::eDepthStencilAttachmentOptimal;
+        depth.loadOp=vk::AttachmentLoadOp::eClear;depth.storeOp=vk::AttachmentStoreOp::eStore;
+        depth.clearValue.depthStencil=vk::ClearDepthStencilValue(ctx.reverseDepth?0.f:1.f,0);
+        vk::RenderingInfo pass;
+        pass.renderArea=vk::Rect2D({0,0},{width,height*layers});
+        pass.layerCount=1;pass.setColorAttachments(color);pass.setPDepthAttachment(&depth);
+        cmd.beginRendering(pass);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline->mirror);
+        for(uint32_t i=0;i<layers;++i){
+            cmd.setViewport(0,vk::Viewport(0,float(height*i),float(width),float(height),0,1));
+            cmd.setScissor(0,vk::Rect2D({0,int(height*i)},{width,height}));
+            cmd.pushConstants(*pipeline->layout,vulkan::ShaderStages,0,sizeof(plan[i].push),&plan[i].push);
+            issue(cmd,plan[i].first,plan[i].count);
         }
         cmd.endRendering();
         transition(cmd,z.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
@@ -579,7 +670,7 @@ struct Renderer::Impl {
         cmd.begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
         if(timers)cmd.resetQueryPool(*timers,current*Marks,Marks);
         if(statistics)cmd.resetQueryPool(*statistics,current*Counted,Counted);
-        commands.clear();open=0;
+        commands.clear();commandClusters.clear();open=0;
         mark(cmd,0);
         const vk::DeviceSize offset = 0;
         const auto buffer = geometry->handle();
@@ -671,7 +762,7 @@ struct Renderer::Impl {
         push.screen.w = view.wireframe && pipeline->lines ? 1.0f : 0.0f;
         lodStats={};
         const Visibility frustum(view.viewProjection);
-        struct Draw { size_t part; uint32_t count, first; float distance; };
+        struct Draw { size_t part; uint32_t count, first; float distance; uint8_t level; };
         // One LOD decision per part and frame: its hysteresis lives in levels.
         // Use output height even with DLSS. The static shadow map and BLAS
         // keep LOD0 so camera movement never invalidates their geometry.
@@ -684,7 +775,7 @@ struct Renderer::Impl {
             lodStats.sourceTriangles+=part.indexCount/3;
             lodStats.submittedTriangles+=count/3;
             const auto d = part.center - view.eye;
-            return Draw{i,count,level ? lodBase+part.lods[level-1].firstIndex : part.firstIndex,glm::dot(d,d)};
+            return Draw{i,count,level ? lodBase+part.lods[level-1].firstIndex : part.firstIndex,glm::dot(d,d),level};
         };
         const auto pick = [&](const Draw& d, AlphaMode mode) {
             const bool wire = view.wireframe && pipeline->lines && !ranges[d.part].solidOnly;
@@ -720,16 +811,15 @@ struct Renderer::Impl {
         struct Run { vk::Pipeline pipeline; size_t first, count; };
         std::vector<Run> runs;
         const size_t firstPhase=commands.size();
-        if (prepass) for (const auto& d : early) add(d.count,d.first,d.part);
+        if (prepass) for (const auto& d : early) addPart(d.part,d.level,occlude);
         const size_t secondPhase=commands.size();
-        if (occlude) for (const auto& d : early) add(d.count,d.first,d.part);
+        if (occlude) for (const auto& d : early) addPart(d.part,d.level,true);
         const size_t shading=commands.size();
         if (materials) {
             const auto queue = [&](const Draw& d, AlphaMode mode) {
                 const auto next = pick(d,mode);
                 if (runs.empty() || runs.back().pipeline!=next) runs.push_back({next,commands.size(),0});
-                add(d.count,d.first,d.part);
-                ++runs.back().count;
+                runs.back().count+=addPart(d.part,d.level,occlude);
             };
             for (const auto& d : opaque) queue(d,AlphaMode::Opaque);
             for (const auto& d : coverage) queue(d,AlphaMode::Coverage);
@@ -842,7 +932,10 @@ struct Renderer::Impl {
         const auto start=std::chrono::steady_clock::now();
         draws=calls=triangles=0;
         record(frame,image,view);
-        if(!commands.empty())indirect[current]->write(commands.data(),commands.size()*sizeof(vk::DrawIndexedIndirectCommand));
+        if(!commands.empty()){
+            indirect[current]->write(commands.data(),commands.size()*sizeof(vk::DrawIndexedIndirectCommand));
+            clusterOf[current]->write(commandClusters.data(),commandClusters.size()*sizeof(uint32_t));
+        }
         recorded[current]=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-start).count();
         drawn[current]=draws;issued[current]=calls;stamped[current]=true;
     }

@@ -5,7 +5,9 @@
 
 namespace be::vulkan {
 
-enum class Access { Device, Upload, Readback };
+// Stream: written by the CPU every frame and read heavily by the GPU, so it
+// prefers device-local memory the CPU can map, and falls back to host memory.
+enum class Access { Device, Upload, Readback, Stream };
 float saveFramePng(void* pixels,vk::Extent2D size,vk::Format format,const char* path);
 
 class Buffer final {

@@ -13,13 +13,16 @@ namespace be::vulkan {
 // from it, tests the rest and the main pass against that pyramid, and draws
 // what became visible. Culling only sets the instance count of indirect
 // commands the CPU has already written, so order, pipelines and LOD choices
-// stay as recorded. Parts whose records hold no reliable bounds are always
-// drawn. Single-sample depth only.
+// stay as recorded. A command is a whole part or one cluster of its triangles;
+// `clusterOf` says which. Parts whose records hold no reliable bounds are
+// always drawn. Other views, such as reflections, use the frustum test alone.
+// Single-sample depth only.
 class Occlusion final {
 public:
-    enum Mode : uint32_t { LastVisible, Disoccluded, Final };
+    enum Mode : uint32_t { LastVisible, Disoccluded, Final, Frustum };
     Occlusion(Context&, const Swapchain&, const std::filesystem::path& shaders,
-              std::span<const vk::Buffer,FramesInFlight> commands, vk::Buffer records, size_t parts);
+              std::span<const vk::Buffer,FramesInFlight> commands, std::span<const vk::Buffer,FramesInFlight> clusterOf,
+              vk::Buffer records, vk::Buffer clusters, size_t parts);
     Occlusion(const Occlusion&) = delete;
     Occlusion& operator=(const Occlusion&) = delete;
     // Outside a render pass, after depth writes. Leaves the depth target in the
