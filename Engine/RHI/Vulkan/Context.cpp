@@ -145,7 +145,15 @@ Context::Context(Window& window, spdlog::logger& logger, ValidationLog& stats, c
     vk::PhysicalDeviceVulkan12Features features12;
     features12.bufferDeviceAddress = rayQueries || useSL;
     features12.timelineSemaphore = useSL;
-    features12.descriptorIndexing = useSL;
+    bindless = available12.runtimeDescriptorArray && available12.shaderSampledImageArrayNonUniformIndexing &&
+               available12.descriptorBindingPartiallyBound && available12.descriptorBindingVariableDescriptorCount;
+    features12.descriptorIndexing = useSL || (bindless && available12.descriptorIndexing);
+    features12.runtimeDescriptorArray = bindless;
+    features12.shaderSampledImageArrayNonUniformIndexing = bindless;
+    features12.descriptorBindingPartiallyBound = bindless;
+    features12.descriptorBindingVariableDescriptorCount = bindless;
+    indirectCount = available12.drawIndirectCount;
+    features12.drawIndirectCount = indirectCount;
     if (rayQueries) {
         required.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
         required.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
@@ -163,6 +171,13 @@ Context::Context(Window& window, spdlog::logger& logger, ValidationLog& stats, c
     vk::PhysicalDeviceFeatures features;
     features.fillModeNonSolid = wireframe;
     features.samplerAnisotropy = anisotropy > 1;
+    const auto& core = featuresAvailable.get<vk::PhysicalDeviceFeatures2>().features;
+    multiDraw = core.multiDrawIndirect;
+    indirectFirstInstance = core.drawIndirectFirstInstance;
+    pipelineStatistics = core.pipelineStatisticsQuery;
+    features.pipelineStatisticsQuery = pipelineStatistics;
+    features.multiDrawIndirect = multiDraw;
+    features.drawIndirectFirstInstance = indirectFirstInstance;
     vk::DeviceCreateInfo deviceInfo;
     deviceInfo.setQueueCreateInfos(queues);
     deviceInfo.pEnabledFeatures = &features;
@@ -184,6 +199,8 @@ Context::Context(Window& window, spdlog::logger& logger, ValidationLog& stats, c
     allocator.reset(raw);
     log.info("Selected {} | graphics queue {}, present queue {} | wireframe {}",
              name, graphicsFamily, presentFamily, wireframe);
+    log.info("Scene submission | bindless textures {} | multi-draw indirect {} | indirect first instance {} | indirect count {}",
+             bindless, multiDraw, indirectFirstInstance, indirectCount);
 }
 
 void Context::configureDisplay(const RendererOptions& options) {

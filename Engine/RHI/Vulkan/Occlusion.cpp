@@ -1,0 +1,163 @@
+#include "RHI/Vulkan/Occlusion.hpp"
+#include "RHI/Vulkan/Pipeline.hpp"
+
+#include <bit>
+#include <vector>
+
+namespace be::vulkan {
+namespace {
+using Stage = vk::PipelineStageFlagBits2;
+using Mask = vk::AccessFlagBits2;
+using Layout = vk::ImageLayout;
+
+struct Reduce {
+    uint32_t sourceWidth, sourceHeight, targetWidth, targetHeight;
+    uint32_t reverse, pad[3];
+};
+struct Cull {
+    glm::mat4 viewProjection;
+    uint32_t first, count, mode, reverse;
+    float width, height;
+    uint32_t levels, pad;
+};
+static_assert(sizeof(Cull) == 96);
+
+vk::UniquePipeline compute(vk::Device device, vk::PipelineLayout layout, const std::filesystem::path& file) {
+    const auto module = loadShader(device, file);
+    const vk::ComputePipelineCreateInfo info({}, {{}, vk::ShaderStageFlagBits::eCompute, *module, "main"}, layout);
+    return device.createComputePipelineUnique({}, info).value;
+}
+
+vk::Extent2D half(vk::Extent2D e) { return {std::max(1u,(e.width+1)/2), std::max(1u,(e.height+1)/2)}; }
+} // namespace
+
+Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem::path& shaders,
+                     std::span<const vk::Buffer,FramesInFlight> commands, vk::Buffer records, size_t parts)
+    : ctx_(ctx), swap_(swap), size_(half(swap.renderSize)) {
+    const auto device = *ctx.device;
+    // Six levels: a texel of the last covers 64 pixels. Larger rectangles read
+    // a few more texels instead of costing more dispatches.
+    levels_ = std::min(6u,uint32_t(std::bit_width(std::max(size_.width,size_.height))));
+    using Usage = vk::ImageUsageFlagBits;
+    pyramid_ = std::make_unique<ImageResource>(ctx,size_,vk::Format::eR32Sfloat,Usage::eStorage|Usage::eSampled,
+                                               vk::SampleCountFlagBits::e1,levels_);
+    for (uint32_t l=0;l<levels_;++l)
+        levelViews_.push_back(device.createImageViewUnique({{},pyramid_->image(),vk::ImageViewType::e2D,vk::Format::eR32Sfloat,{},
+                                                            {vk::ImageAspectFlagBits::eColor,l,1,0,1}}));
+    // The pyramid stays in the general layout: the culling shader binds it even
+    // in the phase that does not read it, the first frame included.
+    upload(ctx,[&](vk::CommandBuffer cmd){
+        const vk::ImageMemoryBarrier2 general(Stage::eNone,Mask::eNone,Stage::eComputeShader,Mask::eShaderSampledRead,
+            Layout::eUndefined,Layout::eGeneral,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,pyramid_->image(),
+            {vk::ImageAspectFlagBits::eColor,0,levels_,0,1});
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(general));
+    });
+    // Everything counts as visible until a final test says otherwise.
+    const std::vector<uint32_t> ones(std::max<size_t>(parts,1),1u);
+    visible_ = uploadBuffer(ctx,ones.data(),ones.size()*sizeof(uint32_t),vk::BufferUsageFlagBits::eStorageBuffer);
+
+    using Type = vk::DescriptorType;
+    const auto stage = vk::ShaderStageFlagBits::eCompute;
+    const std::array reduceBindings{vk::DescriptorSetLayoutBinding(0,Type::eSampledImage,1,stage),
+                                    vk::DescriptorSetLayoutBinding(1,Type::eStorageImage,1,stage)};
+    reduceLayout_ = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{}.setBindings(reduceBindings));
+    const std::array cullBindings{vk::DescriptorSetLayoutBinding(0,Type::eStorageBuffer,1,stage),
+                                  vk::DescriptorSetLayoutBinding(1,Type::eStorageBuffer,1,stage),
+                                  vk::DescriptorSetLayoutBinding(2,Type::eStorageBuffer,1,stage),
+                                  vk::DescriptorSetLayoutBinding(3,Type::eSampledImage,1,stage)};
+    cullLayout_ = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{}.setBindings(cullBindings));
+    const vk::PushConstantRange reducePush(stage,0,sizeof(Reduce)), cullPush(stage,0,sizeof(Cull));
+    reducePipelineLayout_ = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo{}.setSetLayouts(*reduceLayout_).setPushConstantRanges(reducePush));
+    cullPipelineLayout_ = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo{}.setSetLayouts(*cullLayout_).setPushConstantRanges(cullPush));
+    reduce_ = compute(device,*reducePipelineLayout_,shaders/"HiZ.compute.spv");
+    cull_ = compute(device,*cullPipelineLayout_,shaders/"Cull.compute.spv");
+
+    const uint32_t reduceCount = FramesInFlight+levels_-1;
+    const std::array sizes{vk::DescriptorPoolSize(Type::eSampledImage,reduceCount+FramesInFlight),
+                           vk::DescriptorPoolSize(Type::eStorageImage,reduceCount),
+                           vk::DescriptorPoolSize(Type::eStorageBuffer,3*FramesInFlight)};
+    pool_ = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo({},reduceCount+FramesInFlight,sizes));
+    const std::vector<vk::DescriptorSetLayout> reduceLayouts(reduceCount,*reduceLayout_);
+    reduceSets_ = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(*pool_,reduceLayouts));
+    const std::vector<vk::DescriptorSetLayout> cullLayouts(FramesInFlight,*cullLayout_);
+    const auto sets = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(*pool_,cullLayouts));
+    std::copy(sets.begin(),sets.end(),cullSets_.begin());
+
+    std::vector<vk::DescriptorImageInfo> images;
+    images.reserve(2*reduceCount+FramesInFlight);
+    std::vector<vk::WriteDescriptorSet> writes;
+    const auto image = [&](vk::DescriptorSet set,uint32_t binding,Type type,vk::ImageView view,Layout layout){
+        images.emplace_back(vk::Sampler{},view,layout);
+        writes.emplace_back(set,binding,0,1,type,&images.back());
+    };
+    for (uint32_t f=0;f<FramesInFlight;++f) {
+        image(reduceSets_[f],0,Type::eSampledImage,swap.targets[f].depth->view(),Layout::eDepthStencilReadOnlyOptimal);
+        image(reduceSets_[f],1,Type::eStorageImage,*levelViews_[0],Layout::eGeneral);
+    }
+    for (uint32_t l=1;l<levels_;++l) {
+        image(reduceSets_[FramesInFlight+l-1],0,Type::eSampledImage,*levelViews_[l-1],Layout::eGeneral);
+        image(reduceSets_[FramesInFlight+l-1],1,Type::eStorageImage,*levelViews_[l],Layout::eGeneral);
+    }
+    std::vector<vk::DescriptorBufferInfo> buffers;
+    buffers.reserve(3*FramesInFlight);
+    for (uint32_t f=0;f<FramesInFlight;++f) {
+        const std::array bound{commands[f],records,visible_->handle()};
+        for (uint32_t k=0;k<bound.size();++k) {
+            buffers.emplace_back(bound[k],0,VK_WHOLE_SIZE);
+            writes.emplace_back(cullSets_[f],k,0,1,Type::eStorageBuffer,nullptr,&buffers.back());
+        }
+        image(cullSets_[f],3,Type::eSampledImage,pyramid_->view(),Layout::eGeneral);
+    }
+    device.updateDescriptorSets(writes,{});
+}
+
+void Occlusion::build(vk::CommandBuffer cmd, uint32_t frame) const {
+    const auto depth = swap_.targets[frame].depth->image();
+    const auto depthRange = vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eDepth,0,1,0,1);
+    const auto colorRange = vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor,0,levels_,0,1);
+    // The pyramid is rebuilt from scratch; earlier reads must finish first.
+    const std::array before{
+        vk::ImageMemoryBarrier2(Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,Mask::eDepthStencilAttachmentWrite,Stage::eComputeShader,Mask::eShaderSampledRead,
+            Layout::eDepthStencilAttachmentOptimal,Layout::eDepthStencilReadOnlyOptimal,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,depth,depthRange),
+        vk::ImageMemoryBarrier2(Stage::eComputeShader,Mask::eShaderSampledRead|Mask::eShaderStorageWrite,Stage::eComputeShader,Mask::eShaderStorageWrite,
+            Layout::eGeneral,Layout::eGeneral,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,pyramid_->image(),colorRange)};
+    cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(before));
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute,*reduce_);
+    vk::Extent2D source = swap_.renderSize, target = size_;
+    for (uint32_t l=0;l<levels_;++l) {
+        const auto set = l==0 ? reduceSets_[frame] : reduceSets_[FramesInFlight+l-1];
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute,*reducePipelineLayout_,0,set,{});
+        const Reduce push{source.width,source.height,target.width,target.height,uint32_t(ctx_.reverseDepth),{}};
+        cmd.pushConstants(*reducePipelineLayout_,vk::ShaderStageFlagBits::eCompute,0,sizeof(push),&push);
+        cmd.dispatch((target.width+7)/8,(target.height+7)/8,1);
+        const vk::ImageMemoryBarrier2 next(Stage::eComputeShader,Mask::eShaderStorageWrite,Stage::eComputeShader,Mask::eShaderSampledRead|Mask::eShaderStorageWrite,
+            Layout::eGeneral,Layout::eGeneral,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,pyramid_->image(),{vk::ImageAspectFlagBits::eColor,l,1,0,1});
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(next));
+        source = target;
+        target = half(target);
+    }
+    const vk::ImageMemoryBarrier2 after(Stage::eComputeShader,Mask::eShaderSampledRead,Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
+        Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilReadOnlyOptimal,Layout::eDepthStencilAttachmentOptimal,
+        VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,depth,depthRange);
+    cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(after));
+}
+
+void Occlusion::cull(vk::CommandBuffer cmd, uint32_t frame, uint32_t first, uint32_t count, Mode mode,
+                     const glm::mat4& viewProjection) const {
+    if (!count) return;
+    // Earlier indirect reads and culling of these commands come first.
+    const vk::MemoryBarrier2 before(Stage::eDrawIndirect|Stage::eComputeShader,Mask::eIndirectCommandRead|Mask::eShaderStorageRead|Mask::eShaderStorageWrite,
+                                    Stage::eComputeShader,Mask::eShaderStorageRead|Mask::eShaderStorageWrite);
+    cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(before));
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute,*cull_);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute,*cullPipelineLayout_,0,cullSets_[frame],{});
+    const Cull push{viewProjection,first,count,uint32_t(mode),uint32_t(ctx_.reverseDepth),
+                    float(swap_.renderSize.width),float(swap_.renderSize.height),levels_,0};
+    cmd.pushConstants(*cullPipelineLayout_,vk::ShaderStageFlagBits::eCompute,0,sizeof(push),&push);
+    cmd.dispatch((count+63)/64,1,1);
+    const vk::MemoryBarrier2 after(Stage::eComputeShader,Mask::eShaderStorageWrite,
+                                   Stage::eDrawIndirect|Stage::eComputeShader,Mask::eIndirectCommandRead|Mask::eShaderStorageRead);
+    cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(after));
+}
+
+} // namespace be::vulkan

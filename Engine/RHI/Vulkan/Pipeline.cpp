@@ -55,7 +55,7 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
     raster.frontFace = vk::FrontFace::eCounterClockwise;
     raster.polygonMode = vk::PolygonMode::eFill;
     vk::PipelineMultisampleStateCreateInfo msaa({}, ctx.samples);
-    vk::PipelineDepthStencilStateCreateInfo depth({}, true, true,
+    vk::PipelineDepthStencilStateCreateInfo depthState({}, true, true,
         ctx.reverseDepth ? vk::CompareOp::eGreaterOrEqual : vk::CompareOp::eLessOrEqual);
     vk::PipelineColorBlendAttachmentState attachment;
     attachment.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
@@ -88,11 +88,33 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
     info.pViewportState = &viewport;
     info.pRasterizationState = &raster;
     info.pMultisampleState = &msaa;
-    info.pDepthStencilState = &depth;
+    info.pDepthStencilState = &depthState;
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamicState;
     info.layout = *layout;
     solid = ctx.device->createGraphicsPipelineUnique({}, info).value;
+    if(materials){
+        // Same vertex shader as the main pass, so both produce identical depth.
+        const auto fs=loadShader(*ctx.device,shaders/"Depth.fragment.spv");
+        auto depthStages=stages;
+        depthStages[1].module=*fs;
+        // Depth only: its passes bind no colour attachments.
+        vk::PipelineRenderingCreateInfo depthRender;
+        depthRender.depthAttachmentFormat=ctx.depthFormat;
+        vk::PipelineColorBlendStateCreateInfo quiet;
+        // A few units in the last place, plus the surface's own slope, cover
+        // the rounding differences of two compilations of one vertex shader.
+        auto behind=raster;
+        behind.depthBiasEnable=VK_TRUE;
+        behind.depthBiasConstantFactor=ctx.reverseDepth?-8.f:8.f;
+        behind.depthBiasSlopeFactor=ctx.reverseDepth?-2.f:2.f;
+        auto prepass=info;
+        prepass.setStages(depthStages);
+        prepass.pColorBlendState=&quiet;
+        prepass.pRasterizationState=&behind;
+        prepass.pNext=&depthRender;
+        depth=ctx.device->createGraphicsPipelineUnique({},prepass).value;
+    }
     if(materials){
         const auto vs=loadShader(*ctx.device,shaders/"Clouds.vertex.spv");
         const auto fs=loadShader(*ctx.device,shaders/"Clouds.fragment.spv");
@@ -149,7 +171,7 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         attachment.srcAlphaBlendFactor = vk::BlendFactor::eOne;
         if (writesMotion) writes.fill(attachment);
         coverage=ctx.device->createGraphicsPipelineUnique({},info).value;
-        depth.depthWriteEnable = VK_FALSE;
+        depthState.depthWriteEnable = VK_FALSE;
         transparent = ctx.device->createGraphicsPipelineUnique({},info).value;
         const auto rainVS=loadShader(*ctx.device,shaders/"Rain.vertex.spv");
         const auto rainFS=loadShader(*ctx.device,shaders/(writesMotion?"RainVelocity.fragment.spv":"Rain.fragment.spv"));
@@ -176,8 +198,8 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         bias.depthBiasConstantFactor = 1.3f;
         bias.depthBiasSlopeFactor = 1.7f;
         // Directional shadows retain the light's conventional projection.
-        depth.depthCompareOp=vk::CompareOp::eLessOrEqual;
-        depth.depthWriteEnable = VK_TRUE;
+        depthState.depthCompareOp=vk::CompareOp::eLessOrEqual;
+        depthState.depthWriteEnable = VK_TRUE;
         shadowInfo.pNext = &shadowRender;
         shadowInfo.pColorBlendState = &noColor;
         shadowInfo.pRasterizationState = &bias;
@@ -197,7 +219,7 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         stages[1].module = *uiFrag;
         vertex = vk::PipelineVertexInputStateCreateInfo{};
         raster.polygonMode = vk::PolygonMode::eFill;
-        depth.depthTestEnable = depth.depthWriteEnable = VK_FALSE;
+        depthState.depthTestEnable = depthState.depthWriteEnable = VK_FALSE;
         attachment.blendEnable = VK_TRUE;
         attachment.srcColorBlendFactor = attachment.srcAlphaBlendFactor = vk::BlendFactor::eOne;
         attachment.dstColorBlendFactor = attachment.dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;

@@ -20,12 +20,17 @@ struct Vertex {
 };
 
 enum class Wrap { Repeat, Mirror, Clamp };
+// RGBA8 holds `rgba` and gets its mipmaps on the GPU. The block formats hold a
+// cooked mip chain in `levels` instead, from Assets/TextureCook.hpp.
+enum class TextureFormat : uint8_t { RGBA8, BC7, BC5 };
 struct Texture {
     uint32_t width{}, height{};
     bool srgb{};
     Wrap u = Wrap::Repeat, v = Wrap::Repeat;
     bool nearest{};
     std::vector<uint8_t> rgba;
+    TextureFormat format = TextureFormat::RGBA8;
+    std::vector<std::vector<uint8_t>> levels; // Level 0 first, 16 bytes per 4x4 block.
 };
 
 // Coverage shaders output fractional cutout coverage. They still write depth.
@@ -41,9 +46,16 @@ struct Material {
     float surfaceId{};
     bool animatedCaster{}; // Render deforming geometry separately from the static shadow cache.
     bool waterSurface{}; // Exclude the reflector from mirror captures and opaque acceleration structures.
+    // Opaque and mask surfaces write depth in a prepass first, so the main pass
+    // shades about one surface per pixel. The project's depthMain must discard
+    // every pixel its main shader discards. Clear this for surfaces it cannot predict.
+    bool depthPrepass = true;
     // Base color, metallic-roughness, normal, occlusion, emissive.
     std::array<int, 5> textures{-1,-1,-1,-1,-1};
     uint32_t uv1Mask{};
+    // Skinned materials: zero reads the view's own pose palette, k reads palette
+    // k-1 of SceneView::actorPoses. Lets one frame draw several characters.
+    uint32_t palette{};
     struct Mapping {
         glm::vec4 offsetScale{0,0,1,1};
         glm::vec4 cosSin{1,0,0,0};

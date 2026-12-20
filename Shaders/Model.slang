@@ -32,12 +32,15 @@ struct Varying
     float4 tex : TEXCOORD2;
     float4 tangent : TEXCOORD3;
     float4 color : COLOR0;
+    nointerpolation uint draw : DRAWINDEX;
 };
 
 [shader("vertex")]
-Varying vertexMain(Vertex v)
+Varying vertexMain(Vertex v, uint id : SV_VulkanInstanceID)
 {
+    useDraw(id);
     Varying o;
+    o.draw = id;
     o.clip = mul(frame.viewProjection,float4(v.position,1));
     o.world = v.position;
     o.normal = v.normal;
@@ -51,7 +54,9 @@ float3 mappedNormal(Varying v)
 {
     float3 n = normalize(v.normal);
     float2 uv = texCoords(v.tex,2);
-    float3 map = normalMap.Sample(uv).xyz * 2 - 1;
+    // XY only, so two-channel BC5 maps work: Z follows from unit length.
+    float2 xy = normalMap.Sample(uv).xy * 2 - 1;
+    float3 map = float3(xy, sqrt(saturate(1 - dot(xy, xy))));
     map.xy *= material.factors.z;
     float3 t = v.tangent.xyz;
     float handedness = v.tangent.w;
@@ -186,9 +191,19 @@ float3 lightSurface(Varying input, float3 base, float3 n, float3 eye, float faci
     return lerp(result, scatter,haze);
 }
 
+// Depth prepass. Discards exactly the pixels fragmentMain discards.
+[shader("fragment")]
+void depthMain(Varying i, bool front : SV_IsFrontFace)
+{
+    useDraw(i.draw);
+    if (!front && material.flags.y == 0) discard;
+    if (material.flags.w==1 && (baseMap.Sample(texCoords(i.tex,0))*material.base*i.color).a<material.emissionCutoff.w) discard;
+}
+
 [shader("fragment")]
 float4 fragmentMain(Varying i, bool front : SV_IsFrontFace) : SV_Target
 {
+    useDraw(i.draw);
     if (!front && material.flags.y == 0) discard;
     float4 base = baseMap.Sample(texCoords(i.tex,0))*material.base*i.color;
     if (material.flags.w==1 && base.a<material.emissionCutoff.w) discard;

@@ -1,4 +1,5 @@
 #include "RHI/Vulkan/RayScene.hpp"
+#include "Assets/TextureCook.hpp"
 #include <algorithm>
 #include <map>
 #include <stdexcept>
@@ -115,7 +116,7 @@ RayScene::RayScene(Context& ctx, const Mesh& mesh, const Buffer& geometry) {
             glm::vec3 avg{};
             for(uint32_t j=0;j<256;++j){
                 const size_t x=(2*(j%16)+1)*t.width/32,y=(2*(j/16)+1)*t.height/32;
-                const auto* a=t.rgba.data()+4*(y*t.width+x);
+                const auto a=texel(t,uint32_t(x),uint32_t(y));
                 auto v=glm::vec3(a[0],a[1],a[2])/255.f;
                 avg+=t.srgb?v*v:v;
             }

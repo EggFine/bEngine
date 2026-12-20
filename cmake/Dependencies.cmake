@@ -53,6 +53,14 @@ bengine_dependency(glm glm-1.0.3.tar.gz
 )
 FetchContent_MakeAvailable(glm)
 install(FILES "${glm_SOURCE_DIR}/copying.txt" DESTINATION Licenses RENAME glm.txt)
+# Mesh simplification serves both LOD generation and collision cooking.
+set(MESHOPT_INSTALL OFF)
+bengine_dependency(meshoptimizer meshoptimizer-1.3.tar.gz
+    https://codeload.github.com/zeux/meshoptimizer/tar.gz/refs/tags/v1.3
+    ca4f47d451201593904b9e3067fa54b65db94bc34ab5173864950862b748a145
+)
+FetchContent_MakeAvailable(meshoptimizer)
+install(FILES "${meshoptimizer_SOURCE_DIR}/LICENSE.md" DESTINATION Licenses RENAME meshoptimizer.txt)
 if(NOT BENGINE_3D)
     return()
 endif()
@@ -65,12 +73,6 @@ bengine_dependency(cgltf cgltf-85cd6238.tar.gz
     https://codeload.github.com/jkuhlmann/cgltf/tar.gz/85cd62382dfea638278962690cf515023f33ed00
     793aba47e4bbe7a1a4c5822313e0b187c07cdb0a610d1ff65dcbd0619e90a65b
 )
-set(MESHOPT_INSTALL OFF)
-bengine_dependency(meshoptimizer meshoptimizer-1.3.tar.gz
-    https://codeload.github.com/zeux/meshoptimizer/tar.gz/refs/tags/v1.3
-    ca4f47d451201593904b9e3067fa54b65db94bc34ab5173864950862b748a145
-)
-FetchContent_MakeAvailable(vma cgltf meshoptimizer)
-install(FILES "${meshoptimizer_SOURCE_DIR}/LICENSE.md" DESTINATION Licenses RENAME meshoptimizer.txt)
+FetchContent_MakeAvailable(vma cgltf)
 install(FILES "${cgltf_SOURCE_DIR}/LICENSE" DESTINATION Licenses RENAME cgltf.txt)
 install(FILES "${vma_SOURCE_DIR}/LICENSE.txt" DESTINATION Licenses RENAME VMA.txt)

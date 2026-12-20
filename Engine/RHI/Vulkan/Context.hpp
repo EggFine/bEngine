@@ -33,6 +33,10 @@ struct Context final {
     bool wireframe{};
     bool rayQueries{};
     bool reverseDepth{};
+    // Scene materials index one texture array. Draws come from indirect buffers,
+    // several per call where the device allows it.
+    bool bindless{}, multiDraw{}, indirectFirstInstance{}, indirectCount{};
+    bool pipelineStatistics{};
     void configureDisplay(const RendererOptions&);
     bool vsync{true};
     bool wideColor{}, hdrMetadata{}, hdrRequested{};

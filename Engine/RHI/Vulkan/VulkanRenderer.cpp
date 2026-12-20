@@ -5,12 +5,14 @@
 #include "RHI/Vulkan/Swapchain.hpp"
 #include "RHI/Vulkan/Compositor.hpp"
 #include "RHI/Vulkan/RayScene.hpp"
+#include "RHI/Vulkan/Occlusion.hpp"
 
 #include <array>
 #include <algorithm>
 #include <limits>
 #include <glm/gtc/matrix_access.hpp>
 #include <stdexcept>
+#include <chrono>
 
 namespace be {
 namespace {
@@ -38,7 +40,7 @@ using Layout = vk::ImageLayout;
 using Aspect = vk::ImageAspectFlagBits;
 
 void transition(vk::CommandBuffer cmd, vk::Image image, Aspect aspect,
-                Layout from, Stage before, vk::AccessFlags2 writes, Layout to, vk::PipelineStageFlags2 after,
+                Layout from, vk::PipelineStageFlags2 before, vk::AccessFlags2 writes, Layout to, vk::PipelineStageFlags2 after,
                 vk::AccessFlags2 accesses) {
     vk::ImageMemoryBarrier2 barrier(before, writes, after, accesses, from, to,
         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image, {aspect, 0, 1, 0, 1});
@@ -106,12 +108,107 @@ struct Renderer::Impl {
     std::unique_ptr<vulkan::Swapchain> swap;
     std::unique_ptr<vulkan::Pipeline> pipeline;
     std::unique_ptr<vulkan::Compositor> compositor;
+    std::unique_ptr<vulkan::Occlusion> occlusion;
+    // GPU culling writes the instance counts of indirect commands, so it needs
+    // indirect first instance, a material scene and single-sample depth.
+    void makeOcclusion(){
+        occlusion.reset();
+        if(!materials||!swap||!swap->valid()||ctx.samples!=vk::SampleCountFlagBits::e1||!ctx.indirectFirstInstance)return;
+        std::array<vk::Buffer,vulkan::FramesInFlight> buffers{};
+        for(uint32_t f=0;f<vulkan::FramesInFlight;++f)buffers[f]=indirect[f]->handle();
+        occlusion=std::make_unique<vulkan::Occlusion>(ctx,*swap,shaders,buffers,materials->records->handle(),ranges.size());
+    }
     std::array<Frame, vulkan::FramesInFlight> frames;
     uint32_t current{};
     Extent lastSize{};
     bool rebuild{true};
     bool rayCapable{};
     bool shadowRays{},reflectionRays{};
+    // Timestamps around each pass, one block of queries per frame in flight.
+    static constexpr uint32_t Marks=FrameTimings::Passes+1;
+    vk::UniqueQueryPool timers,statistics;
+    // Passes with pipeline statistics, one query each per frame in flight.
+    static constexpr uint32_t Counted=3;
+    static constexpr std::array<FrameTimings::Pass,Counted> countedPass{FrameTimings::MovingShadow,FrameTimings::Mirrors,FrameTimings::Scene};
+    void count(vk::CommandBuffer cmd,uint32_t k,bool begin){
+        if(!statistics)return;
+        if(begin)cmd.beginQuery(*statistics,current*Counted+k,{});
+        else cmd.endQuery(*statistics,current*Counted+k);
+    }
+    float tick{};          // Milliseconds per timestamp unit.
+    uint64_t validMask{};
+    std::array<bool,vulkan::FramesInFlight> stamped{};
+    std::array<float,vulkan::FramesInFlight> recorded{};
+    std::array<uint32_t,vulkan::FramesInFlight> drawn{},issued{};
+    uint32_t draws{},calls{},triangles{};
+    std::array<std::array<uint32_t,Marks>,vulkan::FramesInFlight> drawMarks{},triangleMarks{};
+    FrameTimings latest{};
+    // Scene draws for the frame being recorded. Each run of commands that shares
+    // a pipeline and push constants becomes one indirect call. The commands are
+    // copied into this frame's buffer once recording ends.
+    std::array<std::unique_ptr<vulkan::Buffer>,vulkan::FramesInFlight> indirect;
+    size_t indirectCapacity{};
+    uint32_t indirectLimit{};
+    std::vector<vk::DrawIndexedIndirectCommand> commands;
+    size_t open{};
+    void reserveCommands(size_t parts){
+        // Main pass, two shadow maps and two reflection layers draw each part at most once.
+        indirectCapacity=parts*5+64;
+        for(auto& b:indirect)b=std::make_unique<vulkan::Buffer>(ctx,indirectCapacity*sizeof(vk::DrawIndexedIndirectCommand),
+            vk::BufferUsageFlagBits::eIndirectBuffer|vk::BufferUsageFlagBits::eStorageBuffer,vulkan::Access::Upload);
+        commands.reserve(indirectCapacity);
+    }
+    void add(uint32_t count,uint32_t first,size_t part){
+        if(commands.size()>=indirectCapacity)throw std::logic_error("Indirect command buffer overflow");
+        commands.push_back({count,1,first,0,uint32_t(part)});
+        ++draws;triangles+=count/3;
+    }
+    void issue(vk::CommandBuffer cmd,size_t first,size_t count){
+        constexpr auto stride=uint32_t(sizeof(vk::DrawIndexedIndirectCommand));
+        const auto buffer=indirect[current]->handle();
+        for(size_t at=first,end=first+count;at<end;++calls){
+            if(!ctx.indirectFirstInstance){
+                const auto& c=commands[at++];
+                cmd.drawIndexed(c.indexCount,1,c.firstIndex,0,c.firstInstance);
+            } else {
+                const auto n=ctx.multiDraw?uint32_t(std::min<size_t>(end-at,indirectLimit)):1u;
+                cmd.drawIndexedIndirect(buffer,at*stride,n,stride);
+                at+=n;
+            }
+        }
+    }
+    void flush(vk::CommandBuffer cmd){
+        issue(cmd,open,commands.size()-open);
+        open=commands.size();
+    }
+    void mark(vk::CommandBuffer cmd,uint32_t slot){
+        drawMarks[current][slot]=draws;triangleMarks[current][slot]=triangles;
+        if(timers)cmd.writeTimestamp2(Stage::eAllCommands,*timers,current*Marks+slot);
+    }
+    // Called once the frame's fence has signalled, so its queries are complete.
+    void collect(){
+        if(!stamped[current])return;
+        latest.record=recorded[current];latest.draws=drawn[current];latest.calls=issued[current];
+        for(size_t k=0;k<FrameTimings::Passes;++k){
+            latest.passDraws[k]=drawMarks[current][k+1]-drawMarks[current][k];
+            latest.passTriangles[k]=triangleMarks[current][k+1]-triangleMarks[current][k];
+        }
+        if(statistics){
+            // Flag bit order: vertex invocations, clipped primitives, fragment invocations.
+            std::array<std::array<uint64_t,3>,Counted> s{};
+            if(ctx.device->getQueryPoolResults(*statistics,current*Counted,Counted,sizeof(s),s.data(),sizeof(s[0]),
+                                               vk::QueryResultFlagBits::e64)==vk::Result::eSuccess)
+                for(uint32_t k=0;k<Counted;++k)latest.work[countedPass[k]]={s[k][0],s[k][1],s[k][2]};
+        }
+        if(!timers)return;
+        std::array<uint64_t,Marks> t{};
+        if(ctx.device->getQueryPoolResults(*timers,current*Marks,Marks,sizeof(t),t.data(),sizeof(uint64_t),
+                                           vk::QueryResultFlagBits::e64)!=vk::Result::eSuccess)return;
+        const auto span=[&](size_t a,size_t b){return float(((t[b]-t[a])&validMask))*tick;};
+        for(size_t k=0;k<FrameTimings::Passes;++k)latest.gpu[k]=span(k,k+1);
+        latest.gpuTotal=span(0,FrameTimings::Passes);
+        latest.timed=true;
+    }
 
     Impl(Window& owner, spdlog::logger& log, ValidationLog& validation,
          const RendererOptions& options, const Mesh& mesh)
@@ -132,6 +229,19 @@ struct Renderer::Impl {
         }
         if (!mesh.materials.empty()) materials = std::make_unique<vulkan::Materials>(
             ctx,mesh,rays?rays->handle():vk::AccelerationStructureKHR{});
+        const auto bits=ctx.gpu.getQueueFamilyProperties()[ctx.graphicsFamily].timestampValidBits;
+        if(bits&&ctx.gpu.getProperties().limits.timestampComputeAndGraphics){
+            timers=ctx.device->createQueryPoolUnique({{},vk::QueryType::eTimestamp,Marks*vulkan::FramesInFlight});
+            tick=ctx.gpu.getProperties().limits.timestampPeriod*1e-6f;
+            validMask=bits>=64?~0ull:(1ull<<bits)-1;
+        }
+        indirectLimit=std::max(1u,ctx.gpu.getProperties().limits.maxDrawIndirectCount);
+        if(ctx.pipelineStatistics){
+            using S=vk::QueryPipelineStatisticFlagBits;
+            statistics=ctx.device->createQueryPoolUnique({{},vk::QueryType::ePipelineStatistics,Counted*vulkan::FramesInFlight,
+                S::eVertexShaderInvocations|S::eClippingPrimitives|S::eFragmentShaderInvocations});
+        }
+        if(materials)reserveCommands(ranges.size());
         for (auto& frame : frames) {
             frame.pool = ctx.device->createCommandPoolUnique({{}, ctx.graphicsFamily});
             frame.cmd = ctx.device->allocateCommandBuffers({*frame.pool, vk::CommandBufferLevel::ePrimary, 1}).front();
@@ -152,6 +262,7 @@ struct Renderer::Impl {
             if (needRays) next = std::make_unique<vulkan::RayScene>(ctx,mesh,*geometry);
             auto replacement = std::make_unique<vulkan::Materials>(
                 ctx,mesh,next?next->handle():vk::AccelerationStructureKHR{});
+            occlusion.reset(); // It refers to the old scene's draw records.
             materials = std::move(replacement);
             rays = std::move(next);
             ctx.rayQueries = needRays;
@@ -185,6 +296,7 @@ struct Renderer::Impl {
         pipeline.swap(next);
         compositor.swap(post);
         shaders.swap(directory);
+        makeOcclusion();
         shadowReady=false;
         history.invalidate();
     }
@@ -208,7 +320,9 @@ struct Renderer::Impl {
         rays.swap(acceleration);
         ranges.swap(parts);
         levels.swap(freshLevels);
+        reserveCommands(ranges.size());
         lodBase=uint32_t(mesh.indices.size());
+        makeOcclusion();
         lodStats={};
         indexOffset=mesh.vertices.size()*sizeof(Vertex);
         shadowReady=false;
@@ -236,6 +350,7 @@ struct Renderer::Impl {
         ctx.presentation.release();
         history.invalidate();
         compositor.reset();
+        occlusion.reset();
         swap.reset();
         swap = std::make_unique<vulkan::Swapchain>(ctx,window,extent,bool(materials));
         if (!swap->valid()) {
@@ -246,26 +361,17 @@ struct Renderer::Impl {
             pipeline = makePipeline(shaders);
         }
         if (materials) compositor = std::make_unique<vulkan::Compositor>(ctx,*swap,shaders);
+        makeOcclusion();
         lastSize = extent;
         rebuild = false;
         return true;
     }
 
-    // Foliage moves independently of the sun. Updating its smaller map leaves
-    // the static geometry and the ray acceleration structure untouched.
-    void recordSun(vk::CommandBuffer cmd,const SceneView& view,bool moving) {
-        const auto& map = moving ? *materials->movingShadow : *materials->shadow;
-        const auto dim = moving ? materials->dynamicSize : vulkan::Materials::shadowSize;
-        const bool near=moving&&materials->nearRadius>0;
-        const auto& light=moving?materials->closeMatrix:materials->lightMatrix;
-        transition(cmd,map.image(),Aspect::eDepth,shadowReady ? Layout::eDepthStencilReadOnlyOptimal : Layout::eUndefined,
-                   shadowReady ? Stage::eFragmentShader : Stage::eNone,shadowReady ? Mask::eShaderSampledRead : Mask::eNone,
-                   Layout::eDepthStencilAttachmentOptimal,Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
-                   Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
+    void beginShadow(vk::CommandBuffer cmd,vk::ImageView view,uint32_t dim,bool clear,const glm::mat4& light,const SceneView& scene){
         vk::RenderingAttachmentInfo depth;
-        depth.imageView = map.view();
+        depth.imageView = view;
         depth.imageLayout = Layout::eDepthStencilAttachmentOptimal;
-        depth.loadOp = vk::AttachmentLoadOp::eClear;
+        depth.loadOp = clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad;
         depth.storeOp = vk::AttachmentStoreOp::eStore;
         depth.clearValue.depthStencil = vk::ClearDepthStencilValue(1.0f,0);
         vk::RenderingInfo pass;
@@ -276,36 +382,121 @@ struct Renderer::Impl {
         cmd.setViewport(0,vk::Viewport(0,0,float(dim),float(dim),0,1));
         cmd.setScissor(0,pass.renderArea);
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline->shadow);
-        vulkan::Push push{light,view.surfaceParams,glm::vec4(view.eye,view.seconds),{}};
-        for (const auto& part : ranges) {
-            if(part.skipShadow || (part.variant && !(part.variant&view.variant)))continue;
-            if (materials->unlit[part.material] || materials->alpha[part.material] == AlphaMode::Blend) continue;
+        const vulkan::Push push{light,scene.surfaceParams,glm::vec4(scene.eye,scene.seconds),{}};
+        cmd.pushConstants(*pipeline->layout,vulkan::ShaderStages,0,sizeof(push),&push);
+    }
+    bool caster(const DrawRange& part,const SceneView& view) const {
+        if(part.skipShadow || (part.variant && !(part.variant&view.variant)))return false;
+        return !materials->unlit[part.material] && materials->alpha[part.material]!=AlphaMode::Blend;
+    }
+
+    // The distant map covers the whole scene. Without a near cascade, casters
+    // that move get a map of their own with the same bounds, so updating them
+    // leaves the static geometry and the ray acceleration structure untouched.
+    void recordSun(vk::CommandBuffer cmd,const SceneView& view,bool moving) {
+        const auto& map = moving ? *materials->movingShadow : *materials->shadow;
+        const auto dim = moving ? materials->dynamicSize : vulkan::Materials::shadowSize;
+        transition(cmd,map.image(),Aspect::eDepth,shadowReady ? Layout::eDepthStencilReadOnlyOptimal : Layout::eUndefined,
+                   shadowReady ? Stage::eFragmentShader : Stage::eNone,shadowReady ? Mask::eShaderSampledRead : Mask::eNone,
+                   Layout::eDepthStencilAttachmentOptimal,Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
+                   Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
+        beginShadow(cmd,map.view(),dim,true,materials->lightMatrix,view);
+        const bool near=materials->nearRadius>0;
+        for (size_t i=0;i<ranges.size();++i) {
+            const auto& part=ranges[i];
+            if(!caster(part,view))continue;
+            // With a near cascade the distant map keeps animated casters, frozen.
             if(!near&&materials->animated[part.material]!=moving)continue;
-            if(near&&part.drawDistance>0&&!materials->animated[part.material]){
-                // Test only light-space X/Y. Off-camera geometry can cast
-                // a shadow onto a visible receiver from far up the light ray.
-                const glm::vec2 pos=light*glm::vec4(part.center,1);
-                const float limit=1.f+(part.radius+.42f)/materials->nearRadius;
-                if(std::abs(pos.x)>limit||std::abs(pos.y)>limit)continue;
-            }
-            if(!moving&&rays&&shadowRays&&!materials->nearRadius&&materials->alpha[part.material]==AlphaMode::Opaque)continue;
-            push.originHeight=part.originHeight;
-            push.screen.z=part.placement.x;push.screen.w=part.placement.y;
-            cmd.pushConstants(*pipeline->layout,vulkan::ShaderStages,0,sizeof(push),&push);
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline->layout,1,
-                                   materials->sets[part.material],{});
+            if(!moving&&rays&&shadowRays&&!near&&materials->alpha[part.material]==AlphaMode::Opaque)continue;
             // The district covers hundreds of metres in one shadow atlas.
             // Sub-texel foliage details need not be rasterized at LOD0.
-            if(!near && part.drawDistance>0 && part.lods[0].indexCount && part.lods[0].error<.035f)
-                cmd.drawIndexed(part.lods[0].indexCount,1,lodBase+part.lods[0].firstIndex,0,0);
-            else cmd.drawIndexed(part.indexCount,1,part.firstIndex,0,0);
+            if(part.drawDistance>0 && part.lods[0].indexCount && part.lods[0].error<.035f)
+                add(part.lods[0].indexCount,lodBase+part.lods[0].firstIndex,i);
+            else add(part.indexCount,part.firstIndex,i);
         }
+        flush(cmd);
         cmd.endRendering();
         transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
                    Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilReadOnlyOptimal,
                    Stage::eFragmentShader,Mask::eShaderSampledRead);
     }
 
+    // Static casters of the near slot being rebuilt, with chunk boundaries of
+    // about equal triangle counts. Chosen when the rebuild starts.
+    std::vector<std::pair<size_t,uint32_t>> nearList;
+    std::array<size_t,vulkan::Materials::NearSteps+1> nearBounds{};
+    // Only light-space X/Y is tested: geometry outside the camera's view can
+    // still cast onto a visible receiver from far up the light ray.
+    bool insideNear(const DrawRange& part,const glm::mat4& light) const {
+        if(part.drawDistance<=0)return true;
+        const glm::vec2 pos=light*glm::vec4(part.center,1);
+        const float limit=1.f+(part.radius+.42f)/materials->nearCover;
+        return std::abs(pos.x)<=limit&&std::abs(pos.y)<=limit;
+    }
+    // The near cascade: this frame's share of a static rebuild, a copy of the
+    // ready slot into the moving map, then the casters that move.
+    void recordNear(vk::CommandBuffer cmd,const SceneView& view) {
+        auto& m=*materials;
+        const auto dim=m.dynamicSize;
+        constexpr auto Steps=vulkan::Materials::NearSteps;
+        constexpr auto Tests=Stage::eEarlyFragmentTests|Stage::eLateFragmentTests;
+        constexpr auto DepthAccess=Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite;
+        if(m.nearChunks){
+            const auto slot=size_t(m.nearBuilding);
+            const auto& target=m.nearSlots[slot];
+            const auto& image=*m.nearStatic[slot];
+            if(m.nearStep==0){
+                nearList.clear();
+                size_t total=0;
+                for(size_t i=0;i<ranges.size();++i){
+                    const auto& part=ranges[i];
+                    if(m.animated[part.material]||!caster(part,view)||!insideNear(part,target.matrix))continue;
+                    nearList.emplace_back(i,part.indexCount/3);
+                    total+=part.indexCount/3;
+                }
+                size_t j=0,sum=0;
+                nearBounds[0]=0;
+                for(uint32_t k=1;k<Steps;++k){
+                    while(j<nearList.size()&&sum<total*k/Steps)sum+=nearList[j++].second;
+                    nearBounds[k]=j;
+                }
+                nearBounds[Steps]=nearList.size();
+            }
+            const bool fresh=m.nearStep==0;
+            transition(cmd,image.image(),Aspect::eDepth,fresh?Layout::eUndefined:Layout::eTransferSrcOptimal,Stage::eCopy,Mask::eNone,
+                       Layout::eDepthStencilAttachmentOptimal,Tests,DepthAccess);
+            beginShadow(cmd,image.view(),dim,fresh,target.matrix,view);
+            for(size_t j=nearBounds[m.nearStep];j<nearBounds[m.nearStep+m.nearChunks];++j){
+                const auto& part=ranges[nearList[j].first];
+                add(part.indexCount,part.firstIndex,nearList[j].first);
+            }
+            flush(cmd);
+            cmd.endRendering();
+            transition(cmd,image.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Tests,Mask::eDepthStencilAttachmentWrite,
+                       Layout::eTransferSrcOptimal,Stage::eCopy,Mask::eTransferRead);
+        }
+        const auto& moving=*m.movingShadow;
+        transition(cmd,moving.image(),Aspect::eDepth,shadowReady?Layout::eDepthStencilReadOnlyOptimal:Layout::eUndefined,
+                   Stage::eFragmentShader,Mask::eNone,Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite);
+        const vk::ImageSubresourceLayers layer(vk::ImageAspectFlagBits::eDepth,0,0,1);
+        cmd.copyImage(m.nearStatic[size_t(m.nearSource)]->image(),Layout::eTransferSrcOptimal,moving.image(),Layout::eTransferDstOptimal,
+                      vk::ImageCopy(layer,{},layer,{},{dim,dim,1}));
+        transition(cmd,moving.image(),Aspect::eDepth,Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite,
+                   Layout::eDepthStencilAttachmentOptimal,Tests,DepthAccess);
+        beginShadow(cmd,moving.view(),dim,false,m.closeMatrix,view);
+        for(size_t i=0;i<ranges.size();++i){
+            const auto& part=ranges[i];
+            if(m.animated[part.material]&&caster(part,view)&&insideNear(part,m.closeMatrix))add(part.indexCount,part.firstIndex,i);
+        }
+        flush(cmd);
+        cmd.endRendering();
+        transition(cmd,moving.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
+                   Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
+        m.nearRecorded();
+    }
+
+    struct MirrorDraw { float distance; size_t part; uint8_t level; };
+    std::vector<MirrorDraw> mirrorDraws;
     // The two captures share a single atlas. Neither pass touches the HUD, motion
     // targets, or the temporal history of the player's camera.
     void recordMirrors(vk::CommandBuffer cmd,const SceneView& view){
@@ -339,11 +530,19 @@ struct Renderer::Impl {
             glm::mat4 guard(1.f);guard[0][0]=guard[1][1]=.88f;
             const auto vp=guard*view.viewProjection*flip;
             const Visibility visible(vp);
-            vulkan::Push push{vp,view.surfaceParams,{eye,view.seconds},{y,float(i),0,0}};
+            const vulkan::Push push{vp,view.surfaceParams,{eye,view.seconds},{y,float(i),0,0}};
             cmd.setViewport(0,vk::Viewport(0,float(height*i),float(width),float(height),0,1));
             cmd.setScissor(0,vk::Rect2D({0,int(height*i)},{width,height}));
-            uint32_t bound=~0u;
-            for(const auto& p:ranges){
+            cmd.pushConstants(*pipeline->layout,vulkan::ShaderStages,0,sizeof(push),&push);
+            // Reflections are rippled and filtered, so they take twice the pixel
+            // error of the main view, and never finer than the second LOD.
+            auto reflected=view;
+            reflected.viewProjection=vp;
+            reflected.lodPixelError*=2;
+            reflected.cameraCut=true;
+            mirrorDraws.clear();
+            for(size_t k=0;k<ranges.size();++k){
+                const auto& p=ranges[k];
                 if(p.variant && !(p.variant&view.variant))continue;
                 if(!materials->reflectable[p.material]||p.center.y+p.radius<y-.05f)continue;
                 if(p.drawDistance>0){
@@ -352,17 +551,18 @@ struct Renderer::Impl {
                     const auto d=p.center-eye;
                     if(glm::dot(d,d)>limit*limit)continue;
                 }
-                if(bound!=p.material){
-                    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline->layout,1,materials->sets[p.material],{});
-                    bound=p.material;
-                }
-                push.originHeight=p.originHeight;
-                push.screen.z=p.placement.x;push.screen.w=p.placement.y;
-                cmd.pushConstants(*pipeline->layout,vulkan::ShaderStages,0,sizeof(push),&push);
-                const auto& lod=p.lods[p.lods[1].indexCount?1:0];
-                if(lod.indexCount)cmd.drawIndexed(lod.indexCount,1,lodBase+lod.firstIndex,0,0);
-                else cmd.drawIndexed(p.indexCount,1,p.firstIndex,0,0);
+                const auto level=std::max<uint8_t>(chooseLod(p,reflected,int(height),0),p.lods[1].indexCount?2:p.lods[0].indexCount?1:0);
+                const auto d=p.center-eye;
+                mirrorDraws.push_back({glm::dot(d,d),k,level});
             }
+            // Nearest first, so depth testing rejects hidden pixels early.
+            std::ranges::sort(mirrorDraws,{},&MirrorDraw::distance);
+            for(const auto& m:mirrorDraws){
+                const auto& p=ranges[m.part];
+                if(m.level)add(p.lods[m.level-1].indexCount,lodBase+p.lods[m.level-1].firstIndex,m.part);
+                else add(p.indexCount,p.firstIndex,m.part);
+            }
+            flush(cmd);
         }
         cmd.endRendering();
         transition(cmd,z.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
@@ -377,6 +577,10 @@ struct Renderer::Impl {
         const float w = static_cast<float>(size.width);
         const float h = static_cast<float>(size.height);
         cmd.begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+        if(timers)cmd.resetQueryPool(*timers,current*Marks,Marks);
+        if(statistics)cmd.resetQueryPool(*statistics,current*Counted,Counted);
+        commands.clear();open=0;
+        mark(cmd,0);
         const vk::DeviceSize offset = 0;
         const auto buffer = geometry->handle();
         cmd.bindVertexBuffers(0, buffer, offset);
@@ -385,19 +589,29 @@ struct Renderer::Impl {
             {int(swap->size.width),int(swap->size.height)},ctx.presentation.active());
         if (materials) {
             materials->update(current,view,temporal,shadowRays,reflectionRays);
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline->layout,2,materials->skySets[current],{});
+            const std::array sets{materials->scene,materials->skySets[current]};
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline->layout,1,sets,{});
             const bool relight=!shadowReady || lastSunHour != materials->farHour;
             materials->atmosphere.record(cmd,view,*pipeline->atmosphere,relight);
+            mark(cmd,1);
             if (relight) recordSun(cmd,view,false);
-            if (materials->movingShadow && (materials->nearRadius>0 || relight || view.cameraCut || lastShadowTime!=view.seconds || lastSurface!=view.surfaceParams)) {
+            mark(cmd,2);
+            count(cmd,0,true);
+            if (materials->nearRadius>0) recordNear(cmd,view);
+            else if (materials->movingShadow && (relight || view.cameraCut || lastShadowTime!=view.seconds || lastSurface!=view.surfaceParams)) {
                 recordSun(cmd,view,true);
                 lastShadowTime=view.seconds;
                 lastSurface=view.surfaceParams;
             }
+            count(cmd,0,false);
+            mark(cmd,3);
             shadowReady=true;
             lastSunHour=materials->farHour;
+            count(cmd,1,true);
             if(pipeline->mirror)recordMirrors(cmd,view);
-        }
+            count(cmd,1,false);
+            mark(cmd,4);
+        } else for(uint32_t k=1;k<=4;++k)mark(cmd,k);
 
         // The frame fence protects this frame's depth/MSAA attachments. Discard old pixels.
         const auto toColor = [cmd](vk::Image dst) {
@@ -448,68 +662,147 @@ struct Renderer::Impl {
             rendering.setColorAttachments(attachments);
         } else rendering.setColorAttachments(color);
         rendering.setPDepthAttachment(&depth);
-        cmd.beginRendering(rendering);
-        cmd.setViewport(0, vk::Viewport(0, 0, w, h, 0, 1));
-        cmd.setScissor(0, rendering.renderArea);
         const bool srgb = swap->format == vk::Format::eB8G8R8A8Srgb || swap->format == vk::Format::eR8G8B8A8Srgb;
         vulkan::Push push{temporal.jitteredViewProjection, {}, glm::vec4(view.eye, view.seconds),
                           {w, h, srgb ? 0.0f : 1.0f, 0.0f}};
         push.rotation = view.surfaceParams;
-        vk::Pipeline bound{};
+        // Material scenes read placement from draw records, so one set of push
+        // constants serves every part. screen.zw: SDR encode, wireframe tint.
+        push.screen.w = view.wireframe && pipeline->lines ? 1.0f : 0.0f;
         lodStats={};
         const Visibility frustum(view.viewProjection);
-        const auto drawPart = [&](size_t i, AlphaMode mode) {
+        struct Draw { size_t part; uint32_t count, first; float distance; };
+        // One LOD decision per part and frame: its hysteresis lives in levels.
+        // Use output height even with DLSS. The static shadow map and BLAS
+        // keep LOD0 so camera movement never invalidates their geometry.
+        const auto choose = [&](size_t i) {
             const auto& part = ranges[i];
-            const bool wire = view.wireframe && pipeline->lines && !part.solidOnly;
-            const auto next=wire ? *pipeline->lines : mode==AlphaMode::Blend ? *pipeline->transparent :
-                mode==AlphaMode::Coverage ? *pipeline->coverage : *pipeline->solid;
-            if (bound != next) {
-                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, next);
-                bound = next;
-            }
-            if (materials) {
-                cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline->layout,1,
-                                       materials->sets[part.material],{});
-            } else {
-                const auto q = view.rotations[i];
-                push.rotation = {q.x, q.y, q.z, q.w};
-            }
-            push.screen.z = part.drawDistance>0 ? part.placement.x : (srgb ? 0.f : 1.f);
-            push.screen.w = part.drawDistance>0 ? part.placement.y : (view.wireframe && pipeline->lines ? 1.0f : 0.0f);
-            push.originHeight=part.originHeight;
-            cmd.pushConstants(*pipeline->layout, vulkan::ShaderStages, 0, sizeof(push), &push);
-            // Use output height even with DLSS. The static shadow map and BLAS
-            // keep LOD0 so camera movement never invalidates their geometry.
             const auto level=chooseLod(part,view,int(swap->size.height),levels[i]);
             levels[i]=level;
             const auto count=level ? part.lods[level-1].indexCount : part.indexCount;
-            const auto first=level ? lodBase+part.lods[level-1].firstIndex : part.firstIndex;
             ++lodStats.draws[level];
             lodStats.sourceTriangles+=part.indexCount/3;
             lodStats.submittedTriangles+=count/3;
-            cmd.drawIndexed(count, 1, first, 0, 0);
+            const auto d = part.center - view.eye;
+            return Draw{i,count,level ? lodBase+part.lods[level-1].firstIndex : part.firstIndex,glm::dot(d,d)};
         };
-        std::vector<std::pair<float,size_t>> coverage,transparent;
+        const auto pick = [&](const Draw& d, AlphaMode mode) {
+            const bool wire = view.wireframe && pipeline->lines && !ranges[d.part].solidOnly;
+            return wire ? *pipeline->lines : mode==AlphaMode::Blend ? *pipeline->transparent :
+                mode==AlphaMode::Coverage ? *pipeline->coverage : *pipeline->solid;
+        };
+        // Opaque depth goes first for every surface whose discards the project's
+        // depth shader reproduces, so the main shader runs about once per visible
+        // pixel. The prepass is sorted nearest first; the main pass keeps scene
+        // order. Coverage cutouts stay out: measured, a second run of their wind
+        // vertex shaders costs more than the blended pixels it would save.
+        const bool prepass = materials && !(view.wireframe && pipeline->lines);
+        std::vector<Draw> opaque,early,coverage,transparent;
         for (size_t i=0;i<ranges.size();++i) {
             if(ranges[i].variant && !(ranges[i].variant&view.variant))continue;
             if(ranges[i].drawDistance>0 && !frustum.visible(ranges[i],view.eye))continue;
             const auto mode=materials?materials->alpha[ranges[i].material]:AlphaMode::Opaque;
-            if (mode==AlphaMode::Blend||mode==AlphaMode::Coverage) {
-                const auto d = ranges[i].center - view.eye;
-                (mode==AlphaMode::Coverage?coverage:transparent).emplace_back(glm::dot(d,d),i);
-            } else drawPart(i,mode);
+            const auto d=choose(i);
+            if (mode==AlphaMode::Blend) transparent.push_back(d);
+            else if (mode==AlphaMode::Coverage) coverage.push_back(d);
+            else {
+                opaque.push_back(d);
+                if (prepass && materials->prepass[ranges[i].material]) early.push_back(d);
+            }
         }
-        std::sort(coverage.rbegin(),coverage.rend());
-        for (const auto& entry : coverage) drawPart(entry.second,AlphaMode::Coverage);
-        std::sort(transparent.rbegin(),transparent.rend());
-        for (const auto& entry : transparent) drawPart(entry.second,AlphaMode::Blend);
+        const auto farthest=[](const Draw& a,const Draw& b){return a.distance>b.distance||(a.distance==b.distance&&a.part>b.part);};
+        std::ranges::sort(coverage,farthest);
+        std::ranges::sort(transparent,farthest);
+        std::ranges::sort(early,[](const Draw& a,const Draw& b){return a.distance<b.distance;});
+        // Material scenes write every command first: the prepass, its second
+        // phase when culling, then the main pass in runs that share a pipeline.
+        const bool occlude = prepass && occlusion && view.occlusionCulling;
+        struct Run { vk::Pipeline pipeline; size_t first, count; };
+        std::vector<Run> runs;
+        const size_t firstPhase=commands.size();
+        if (prepass) for (const auto& d : early) add(d.count,d.first,d.part);
+        const size_t secondPhase=commands.size();
+        if (occlude) for (const auto& d : early) add(d.count,d.first,d.part);
+        const size_t shading=commands.size();
+        if (materials) {
+            const auto queue = [&](const Draw& d, AlphaMode mode) {
+                const auto next = pick(d,mode);
+                if (runs.empty() || runs.back().pipeline!=next) runs.push_back({next,commands.size(),0});
+                add(d.count,d.first,d.part);
+                ++runs.back().count;
+            };
+            for (const auto& d : opaque) queue(d,AlphaMode::Opaque);
+            for (const auto& d : coverage) queue(d,AlphaMode::Coverage);
+            for (const auto& d : transparent) queue(d,AlphaMode::Blend);
+        }
+        const size_t finished=commands.size();
+        open=finished;
+        cmd.setViewport(0, vk::Viewport(0, 0, w, h, 0, 1));
+        cmd.setScissor(0, rendering.renderArea);
+        if (prepass) {
+            // Depth-only passes. Compute work in between may disturb push
+            // constants, so each pass pushes them again.
+            vk::RenderingAttachmentInfo z = depth;
+            z.storeOp = vk::AttachmentStoreOp::eStore;
+            z.resolveMode = vk::ResolveModeFlagBits::eNone;
+            z.resolveImageView = nullptr;
+            vk::RenderingInfo depthPass;
+            depthPass.renderArea = rendering.renderArea;
+            depthPass.layerCount = 1;
+            depthPass.setPDepthAttachment(&z);
+            const auto depthPhase = [&](size_t first,size_t count,bool clear){
+                z.loadOp = clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad;
+                cmd.beginRendering(depthPass);
+                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline->depth);
+                cmd.pushConstants(*pipeline->layout, vulkan::ShaderStages, 0, sizeof(push), &push);
+                issue(cmd,first,count);
+                cmd.endRendering();
+            };
+            const auto& m = temporal.jitteredViewProjection;
+            using O = vulkan::Occlusion;
+            if (occlude) occlusion->cull(cmd,current,uint32_t(firstPhase),uint32_t(secondPhase-firstPhase),O::LastVisible,m);
+            depthPhase(firstPhase,secondPhase-firstPhase,true);
+            if (occlude) {
+                occlusion->build(cmd,current);
+                occlusion->cull(cmd,current,uint32_t(secondPhase),uint32_t(shading-secondPhase),O::Disoccluded,m);
+                // The final test reuses the first pyramid. Without the newly
+                // visible parts it is a little farther, so it can only keep more.
+                occlusion->cull(cmd,current,uint32_t(shading),uint32_t(finished-shading),O::Final,m);
+                depthPhase(secondPhase,shading-secondPhase,false);
+            }
+            depth.loadOp = vk::AttachmentLoadOp::eLoad;
+        }
+        mark(cmd,5);
+        cmd.beginRendering(rendering);
+        count(cmd,2,true);
+        if (materials) {
+            cmd.pushConstants(*pipeline->layout, vulkan::ShaderStages, 0, sizeof(push), &push);
+            for (const auto& r : runs) {
+                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, r.pipeline);
+                issue(cmd,r.first,r.count);
+            }
+        } else {
+            vk::Pipeline bound{};
+            for (const auto& d : opaque) {
+                const auto& part = ranges[d.part];
+                const auto next = pick(d,AlphaMode::Opaque);
+                if (bound != next) cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, bound=next);
+                const auto q = view.rotations[d.part];
+                push.rotation = {q.x, q.y, q.z, q.w};
+                push.screen.z = part.drawDistance>0 ? part.placement.x : (srgb ? 0.f : 1.f);
+                push.screen.w = part.drawDistance>0 ? part.placement.y : (view.wireframe && pipeline->lines ? 1.0f : 0.0f);
+                push.originHeight=part.originHeight;
+                cmd.pushConstants(*pipeline->layout, vulkan::ShaderStages, 0, sizeof(push), &push);
+                ++draws,++calls,triangles+=d.count/3;cmd.drawIndexed(d.count, 1, d.first, 0, 0);
+            }
+        }
         const auto& air=view.environment;
         const float rain=std::clamp(air.weather.state.rain*air.rainVisibility,0.f,1.f);
         if(materials&&air.enabled&&rain>.0001f){
             push.rotation.x=rain;
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline->rain);
             cmd.pushConstants(*pipeline->layout,vulkan::ShaderStages,0,sizeof(push),&push);
-            cmd.draw(6u*uint32_t(38500*rain),1,0,0);
+            ++draws,++calls;triangles+=2u*uint32_t(38500*rain);cmd.draw(6u*uint32_t(38500*rain),1,0,0);
         }
         if (!compositor && atlas && !view.overlay.empty()) {
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline->overlay);
@@ -517,11 +810,14 @@ struct Renderer::Impl {
             for (const auto& sprite : view.overlay) {
                 const std::array ui{sprite.rect, sprite.uv, push.screen,sprite.tint,sprite.effect,sprite.params};
                 cmd.pushConstants(*pipeline->layout, vulkan::ShaderStages, 0, sizeof(ui), ui.data());
-                cmd.draw(6,1,0,0);
+                ++draws,++calls;cmd.draw(6,1,0,0);
             }
         }
+        count(cmd,2,false);
         cmd.endRendering();
+        mark(cmd,6);
         if (compositor) compositor->finish(cmd,current,*swap,*image.view,view,temporal,*pipeline,atlas.get());
+        mark(cmd,7);
 
         if (!image.handle) { cmd.end();return; }
         if (frame.readback) {
@@ -542,6 +838,65 @@ struct Renderer::Impl {
         cmd.end();
     }
 
+    void timedRecord(Frame& frame,const vulkan::Swapchain::Image& image,const SceneView& view){
+        const auto start=std::chrono::steady_clock::now();
+        draws=calls=triangles=0;
+        record(frame,image,view);
+        if(!commands.empty())indirect[current]->write(commands.data(),commands.size()*sizeof(vk::DrawIndexedIndirectCommand));
+        recorded[current]=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-start).count();
+        drawn[current]=draws;issued[current]=calls;stamped[current]=true;
+    }
+
+    std::vector<uint8_t> decodeOnGpu(TextureFormat format,uint32_t width,uint32_t height,std::span<const uint8_t> blocks){
+        if(format==TextureFormat::RGBA8||!width||!height||blocks.size()!=size_t((width+3)/4)*((height+3)/4)*16)
+            throw std::invalid_argument("Expected one level of BC7 or BC5 blocks");
+        const auto fmt=format==TextureFormat::BC5?vk::Format::eBc5UnormBlock:vk::Format::eBc7UnormBlock;
+        using U=vk::ImageUsageFlagBits;
+        vulkan::ImageResource source(ctx,{width,height},fmt,U::eSampled|U::eTransferDst|U::eTransferSrc,vk::SampleCountFlagBits::e1);
+        vulkan::ImageResource target(ctx,{width,height},vk::Format::eR8G8B8A8Unorm,U::eSampled|U::eTransferDst|U::eTransferSrc,
+                                     vk::SampleCountFlagBits::e1);
+        vulkan::Buffer staging(ctx,blocks.size(),vk::BufferUsageFlagBits::eTransferSrc,vulkan::Access::Upload);
+        staging.write(blocks.data(),blocks.size());
+        const size_t bytes=size_t(width)*height*4;
+        vulkan::Buffer back(ctx,bytes,vk::BufferUsageFlagBits::eTransferDst,vulkan::Access::Readback);
+        vulkan::upload(ctx,[&](vk::CommandBuffer cmd){
+            transition(cmd,source.image(),Aspect::eColor,Layout::eUndefined,Stage::eNone,Mask::eNone,
+                       Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite);
+            transition(cmd,target.image(),Aspect::eColor,Layout::eUndefined,Stage::eNone,Mask::eNone,
+                       Layout::eTransferDstOptimal,Stage::eBlit,Mask::eTransferWrite);
+            cmd.copyBufferToImage(staging.handle(),source.image(),Layout::eTransferDstOptimal,
+                vk::BufferImageCopy(0,0,0,{vk::ImageAspectFlagBits::eColor,0,0,1},{},{width,height,1}));
+            transition(cmd,source.image(),Aspect::eColor,Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite,
+                       Layout::eTransferSrcOptimal,Stage::eBlit,Mask::eTransferRead);
+            vk::ImageBlit region;
+            region.srcSubresource=region.dstSubresource=vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor,0,0,1);
+            region.srcOffsets[1]=region.dstOffsets[1]=vk::Offset3D(int32_t(width),int32_t(height),1);
+            cmd.blitImage(source.image(),Layout::eTransferSrcOptimal,target.image(),Layout::eTransferDstOptimal,region,vk::Filter::eNearest);
+            transition(cmd,target.image(),Aspect::eColor,Layout::eTransferDstOptimal,Stage::eBlit,Mask::eTransferWrite,
+                       Layout::eTransferSrcOptimal,Stage::eCopy,Mask::eTransferRead);
+            cmd.copyImageToBuffer(target.image(),Layout::eTransferSrcOptimal,back.handle(),
+                vk::BufferImageCopy(0,0,0,{vk::ImageAspectFlagBits::eColor,0,0,1},{},{width,height,1}));
+            vk::MemoryBarrier2 host(Stage::eCopy,Mask::eTransferWrite,Stage::eHost,Mask::eHostRead);
+            cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(host));
+        });
+        std::vector<uint8_t> out(bytes);
+        back.read(out.data(),bytes);
+        return out;
+    }
+
+    MemoryUse memoryUse() const {
+        const VkPhysicalDeviceMemoryProperties* props{};
+        vmaGetMemoryProperties(ctx.allocator.get(),&props);
+        std::array<VmaBudget,VK_MAX_MEMORY_HEAPS> budgets{};
+        vmaGetHeapBudgets(ctx.allocator.get(),budgets.data());
+        MemoryUse use;
+        for(uint32_t h=0;h<props->memoryHeapCount;++h){
+            if(!(props->memoryHeaps[h].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))continue;
+            use.usedBytes+=budgets[h].usage;use.budgetBytes+=budgets[h].budget;
+        }
+        return use;
+    }
+
     bool draw(const SceneView& view, const char* capture) {
         if (!materials && view.rotations.size() != ranges.size()) {
             throw std::invalid_argument("Each mesh part requires one rotation");
@@ -550,10 +905,11 @@ struct Renderer::Impl {
         swap->setPeak(ctx,std::clamp(view.hdrPeakNits,400.f,4000.f));
         auto& frame = frames[current];
         frame.wait(*ctx.device);
+        collect();
         if (ctx.presentation.generationRequested()) {
             ctx.device->resetCommandPool(*frame.pool);
             ctx.presentation.beginRendering(view.interpolateScene);
-            record(frame,{},view);
+            timedRecord(frame,{},view);
             ctx.presentation.submit(current,frame.cmd,*frame.complete,capture);
             current=(current+1)%vulkan::FramesInFlight;
             history.presented(view);
@@ -579,7 +935,7 @@ struct Renderer::Impl {
         }
         ctx.device->resetCommandPool(*frame.pool);
         ctx.presentation.beginRendering(view.interpolateScene);
-        record(frame, image, view);
+        timedRecord(frame, image, view);
         const vk::SemaphoreSubmitInfo wait(*frame.acquired, 0, Stage::eColorAttachmentOutput);
         const vk::SemaphoreSubmitInfo signal(*image.rendered, 0, Stage::eAllCommands);
         const vk::CommandBufferSubmitInfo command(frame.cmd);
@@ -654,6 +1010,11 @@ void Renderer::beforeDisplayChange(){
 }
 void Renderer::beginInput() { impl_->ctx.presentation.beginInput(); }
 LodStats Renderer::lodStats() const { return impl_->lodStats; }
+FrameTimings Renderer::timings() const { return impl_->latest; }
+MemoryUse Renderer::memoryUse() const { return impl_->memoryUse(); }
+std::vector<uint8_t> Renderer::decodeOnGpu(TextureFormat format,uint32_t width,uint32_t height,std::span<const uint8_t> blocks){
+    return impl_->decodeOnGpu(format,width,height,blocks);
+}
 Extent Renderer::renderSize() const {
     if (!impl_->swap) return {};
     const auto s = impl_->swap->renderSize;

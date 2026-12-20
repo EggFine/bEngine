@@ -55,6 +55,7 @@ endif()
 target_sources(bEngine PRIVATE
     Assets/Gltf.cpp
     Assets/AutoLod.cpp
+    Assets/TextureCook.cpp
     Assets/Decoders.cpp
     Environment/Weather.cpp
     Environment/Climate.cpp
@@ -71,6 +72,7 @@ target_sources(bEngine PRIVATE
     RHI/Presentation/PresentationSession.cpp
     RHI/Vulkan/Memory.cpp
     RHI/Vulkan/Materials.cpp
+    RHI/Vulkan/Occlusion.cpp
     RHI/Vulkan/Atmosphere.cpp
     RHI/Vulkan/Pipeline.cpp
     RHI/Vulkan/VulkanRenderer.cpp

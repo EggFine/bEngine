@@ -3,6 +3,7 @@
 
 #include <SDL3/SDL.h>
 #include <glm/gtc/packing.hpp>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -37,6 +38,12 @@ void Buffer::write(const void* data, size_t bytes, size_t offset) {
         throw std::out_of_range("Mapped buffer write outside allocation");
     std::memcpy(static_cast<std::byte*>(mapped_) + offset, data, bytes);
     check(vmaFlushAllocation(allocator_, memory_, offset, bytes), "Flush staging buffer");
+}
+
+void Buffer::read(void* out, size_t bytes) const {
+    if (!mapped_ || bytes > capacity_) throw std::out_of_range("Mapped buffer read outside allocation");
+    check(vmaInvalidateAllocation(allocator_, memory_, 0, bytes), "Invalidate readback buffer");
+    std::memcpy(out, mapped_, bytes);
 }
 
 void Buffer::write(const Mesh& mesh) {
@@ -119,6 +126,20 @@ void upload(Context& ctx, const std::function<void(vk::CommandBuffer)>& record) 
     vk::CommandBufferSubmitInfo work(cmd);
     ctx.graphics.submit2(vk::SubmitInfo2{}.setCommandBufferInfos(work));
     ctx.graphics.waitIdle();
+}
+
+std::unique_ptr<Buffer> uploadBuffer(Context& ctx, const void* data, vk::DeviceSize bytes, vk::BufferUsageFlags usage) {
+    bytes=std::max<vk::DeviceSize>(bytes,16);
+    Buffer staging(ctx,bytes,vk::BufferUsageFlagBits::eTransferSrc,Access::Upload);
+    if(data)staging.write(data,size_t(bytes));
+    auto gpu=std::make_unique<Buffer>(ctx,bytes,usage|vk::BufferUsageFlagBits::eTransferDst,Access::Device);
+    upload(ctx,[&](vk::CommandBuffer cmd){
+        cmd.copyBuffer(staging.handle(),gpu->handle(),vk::BufferCopy(0,0,bytes));
+        vk::MemoryBarrier2 barrier(vk::PipelineStageFlagBits2::eCopy,vk::AccessFlagBits2::eTransferWrite,
+                                   vk::PipelineStageFlagBits2::eAllCommands,vk::AccessFlagBits2::eMemoryRead);
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(barrier));
+    });
+    return gpu;
 }
 
 std::unique_ptr<Buffer> uploadMesh(Context& ctx, const Mesh& mesh, bool rayCapable) {

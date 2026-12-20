@@ -59,7 +59,7 @@
 - 视觉小说运行时，含剧本格式、已读快进、历史回退、存读档和存档迁移，另有可直接接入的阅读界面。
 
 **玩法**
-- Jolt 角色运动，支持楼梯、斜坡、蹲下、跳跃和攀爬，配有环绕跟随相机。
+- Jolt 角色运动，支持楼梯、斜坡、蹲下、跳跃和攀爬，配有环绕跟随相机。同一场景可加入更多角色，碰撞可直接由关卡的三角面生成。
 - 用于服装的 XPBD 布料。
 - 背包模块，按格子存放物品。容器无论放到哪里都带着里面的东西。支持拖拽移动、世界中的物品堆和文本存档，不依赖渲染。
 
@@ -173,7 +173,7 @@ Windows 上也可以双击 `Run.cmd` 构建并打开 3D 沙盒，或双击 `RunN
 
 引擎读取默认场景，将节点变换应用到静态顶点。优先使用首个透视相机，没有相机时按几何包围球取景。支持索引及非索引三角形、三角带与扇形、顶点颜色、两套 UV、纹理变换，以及外部、内嵌或 Base64 编码的 PNG 和 JPEG。
 
-基础材质使用颜色、金属度与粗糙度、切线空间法线、环境遮蔽、自发光五个贴图槽。颜色和自发光使用 sRGB，其余按线性数据读取。显卡生成多级渐远纹理，支持时最多启用 8 倍各向异性过滤。半透明图元按中心距离排序，交叠时可能出现顺序误差。
+基础材质使用颜色、金属度与粗糙度、切线空间法线、环境遮蔽、自发光五个贴图槽。颜色和自发光使用 sRGB，其余按线性数据读取。没有设置贴图缓存时，由显卡生成多级渐远纹理；支持时最多启用 8 倍各向异性过滤。用 `setTextureCache(目录)` 设置缓存后，加载器会把每张贴图烹饪一次：在 CPU 上生成整条 mip 链（颜色在线性光下滤波，法线贴图逐级重新归一化），用 bEngine 自研的 BC7 编码器（模式 1、3、5、6）压缩，法线贴图压成 BC5，再按源图片的哈希存进缓存。以后加载直接读烹饪好的文件，连图片解码都省掉。测试会把 BC7 的结果和显卡自己的解码器逐字节比较。着色器用 X、Y 算出法线的 Z，所以两种法线贴图都能用。半透明图元按中心距离排序，交叠时可能出现顺序误差。
 
 当前导入范围为静态网格。骨骼动画、变形目标、Draco、Meshopt 和 KTX2 压缩资源尚未接入。示例采用动态日照、月光、八盏局部点光源和烘焙顶点遮蔽。天空在全景球上叠加昼夜渐变、日月和星光。回廊、日晷和旗帜为本项目制作，雕像、植被、贴图和全景素材见[场景来源清单](Samples/Sandbox/Assets/Attribution.md)。
 
@@ -183,6 +183,8 @@ Windows 上也可以双击 `Run.cmd` 构建并打开 3D 沙盒，或双击 `RunN
 <summary><b>光照与图形选项</b></summary>
 
 原生路径支持 MSAA。场景先写入线性 FP16 HDR 颜色缓冲，经过曝光、亮部扩散和色调映射，再合成显示分辨率的界面。沙盒默认使用 SDR。接入引擎的游戏可以通过 `RendererOptions::hdrOutput` 请求 HDR10 或 scRGB，使用 `Renderer::displayOutput()` 获取当前生效的格式。环境反射使用全景图的多级采样。沙盒未启用光追反射和全局光照。
+
+带材质的场景从间接缓冲绘制。每个物件在存储缓冲里有一条绘制记录（摆放和材质），所有材质都索引同一个场景贴图数组，所以一个通道的全部物件只需几条绘制命令。不透明和遮罩表面先在深度预通道里写深度，主画面每个像素大约只着色一层；半透明和覆盖表面照旧在后面画。深度是单采样时，主视图还会在 GPU 上分两阶段剔除摆放物件：先画上一帧可见物件的深度，建层级深度图，用它测试其余物件，再把新露出来的补画上，所以不会有物件晚一帧出现。`SceneView::occlusionCulling` 可以关掉它，用来排查问题或做前后对比。设置了近处阴影（`Mesh::nearShadowRadius`）时，静态投影者会被缓存：只在镜头移出一定范围或太阳走过一小步时，才分四帧重画进两张缓存图中的一张；每帧从就绪的那张复制一份，再叠画会动的投影者。阴影会变形的材质，不论是蒙皮还是随风摆动，都要设置 `Material::animatedCaster`。倒影从近到远绘制，并按倒影分辨率允许的误差选择 LOD。
 
 `--rt` 使用 Vulkan 光线查询计算不透明几何的日月阴影，植被仍使用裁剪阴影贴图。设备不支持时自动回退到阴影贴图。下列命令从程序目录运行。
 
@@ -290,7 +292,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::VisualNovel` | 按链接需求构建 | 无窗口的剧本、播放时钟、已读快进、历史回退、存读档和迁移。仅依赖 C++23 与 Files。 |
 | `bEngine::VisualNovel2D` | `BENGINE_2D` | [可直接接入的阅读器](Docs/VisualNovel.md#接入通用阅读器)，含舞台、对话框、快捷栏、分支、回看和存档界面。 |
 | `bEngine::Inventory` | 按链接需求构建 | 物品目录、带尺寸限制的格子、口袋和背包这类可嵌套的容器、拖拽移动、世界中的物品堆，以及文本存读档。放下的容器保留里面的东西。单件物品可带一个计数，比如枪里装了几发子弹。不依赖渲染，仅依赖 C++23。 |
-| `bEngine::Character` | `BENGINE_CHARACTER` | Jolt 角色运动、跟随相机和 [XPBD 布料求解器](Engine/Modules/Character/Cloth.hpp)，可在关闭两种渲染器时使用。`Drive::jump` 兼作攀爬，每次按下只判断一次：面前有可达的平顶时攀上，否则起跳。空中再按一次可攀上面前的平顶，可达高度与站立时相同。`Drive::face` 让身体转向指定方向（比如瞄准时），`OrbitCamera::aim` 让镜头平滑拉近到肩后。 |
+| `bEngine::Character` | `BENGINE_CHARACTER` | Jolt 角色运动、跟随相机和 [XPBD 布料求解器](Engine/Modules/Character/Cloth.hpp)，可在关闭两种渲染器时使用。`Drive::jump` 兼作攀爬，每次按下只判断一次：面前有可达的顶面时攀上（包括车顶这类圆角边缘），否则起跳。空中再按一次可攀上面前的平顶，可达高度与站立时相同。`Drive::face` 让身体转向指定方向（比如瞄准时），`OrbitCamera::aim` 让镜头平滑拉近到肩后。`Motor::loadModels` 直接用渲染模型生成静态碰撞：每个模型只焊接、简化一次，误差不超过设定值（默认 1.5 厘米）。这个误差是简化后双向实测的，不采用简化器自己的估算，达不到的模型会少简化一些或保留原样。各模型并行处理，所有摆放共用所属模型的形状，相邻的摆放按格子合成一个物体，不需要另做碰撞模型，也不用挑选 LOD。`Motor::loadMesh` 接收世界坐标下的三角面，按格子拆分。`Motor::addAgent` 在同一场景里加入更多角色，比如人群或由游戏操控的生物，它们会和场景、玩家以及彼此发生碰撞。 |
 
 `BENGINE_2D`、`BENGINE_AUDIO`、`BENGINE_CHARACTER` 默认关闭。默认 3D 项目沿用 `bEngine::Engine`。若只需 2D，请显式关闭 `BENGINE_3D`。启用角色模块会引入 GLM 和 Jolt。仅靠手柄输入与菜单导航无需启用它。
 
@@ -302,8 +304,8 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | [Core](Engine/Core) | `readFile` 限制文件长度，`writeFileReplacing` 在同目录写完临时文件再替换原文件。每个路径使用一个写入者。错误由调用方处理。`Utf8.hpp` 负责严格解码与按码点截取。 |
 | [Platform](Engine/Platform) | `basePath` 与 `prefPath` 提供程序和用户目录。每帧使用 `Window::pollEvent` 逐条分发，或用 `Window::events` 汇总。两者共享同一队列。`Gamepad` 管理单个活动手柄，`MenuStick` 支持连发和回中两种导航方式。`ActionLatch` 让蹲下等动作在按住和切换之间切换。 |
 | [UI](Engine/UI) | Navigation 提供命中、焦点循环、滑块步进和计时。MenuInput 统一处理键鼠、手柄和窗口焦点，Drawing2D 提供对齐排版和纸飞机标记。 |
-| [Scene](Engine/Scene) 与 [Assets](Engine/Assets) | 前者定义 `Mesh`、`StaticScene` 等数据，后者负责 glTF 解析、变换、解码和 LOD 生成。 |
-| [Renderer](Engine/Renderer) | `SceneView` 是每帧的数据入口。`perspectiveView` 接收弧度制垂直视场角。`LodSelection` 负责运行时选级，`TemporalHistory` 和 `Daylight` 各自管理帧历史和光照。给 `PointLight` 设置 `spot` 方向和锥角后，它只照亮锥形范围内，所有着色器和全局光照烘焙都遵守这一点。 |
+| [Scene](Engine/Scene) 与 [Assets](Engine/Assets) | 前者定义 `Mesh`、`StaticScene` 等数据，后者负责 glTF 解析、变换、解码、LOD 生成和贴图烹饪（[TextureCook](Engine/Assets/TextureCook.hpp)），并提供跑在常驻线程池上的 `parallelFor`。 |
+| [Renderer](Engine/Renderer) | `SceneView` 是每帧的数据入口。`perspectiveView` 接收弧度制垂直视场角。`LodSelection` 负责运行时选级，`TemporalHistory` 和 `Daylight` 各自管理帧历史和光照。`Renderer::timings` 用时间戳查询给出最近一帧每个阶段的 GPU 时间，以及 CPU 录制时间、画到的物件数和实际提交的绘制命令数；每个阶段还有提交的三角形数，以及管线统计查询数出的顶点、图元和片元数；`Renderer::memoryUse` 给出已用显存和驱动报告的预算。给 `PointLight` 设置 `spot` 方向和锥角后，它只照亮锥形范围内，所有着色器和全局光照烘焙都遵守这一点。一帧里可以画多个蒙皮角色：材质的 `palette` 指定使用 `SceneView::actorPoses` 中的哪一套骨骼矩阵，最多 `MaxActors` 套，每套 64 个关节。 |
 | [RHI/Vulkan](Engine/RHI/Vulkan) | `VulkanRenderer.cpp` 实现 `be::Renderer`，设备、交换链、资源、绘制与读回保留在后端。每张交换链图像单独持有呈现信号量，参见 [Vulkan 同步指南](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html)。 |
 | [RHI/Presentation](Engine/RHI/Presentation) | `PresentationSession` 协调 Vulkan 原生呈现、Streamline 与 FidelityFX，`Windows` 子目录包含 DXGI 互操作和 D3D12 相关实现。 |
 | [Modules](Engine/Modules) | `be::character::Motor`、`OrbitCamera`、`be::inventory::Item`、`Ground` 与 `be::vn::Story`、`Playback` 互相独立。物品只记录 id、数量和内含物品，名称、图标、装备规则和效果由游戏提供。 |
@@ -315,6 +317,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 ### 自定义
 
 - 窗口层只报告关闭、重绘和全屏事件，按键做什么由应用决定。[Sandbox/Controls.cpp](Samples/Sandbox/Controls.cpp) 演示了沙盒如何解释 Esc、W、线框和日照等动作。`FreeCamera::update` 接收 `CameraInput` 和 `Movement`。
+- 项目可以用 `BENGINE_SHADER_Model`、`BENGINE_SHADER_Sun` 和 `BENGINE_SHADER_Mirror` 替换场景着色器。每个顶点入口用 `uint id : SV_VulkanInstanceID` 调用 `useDraw(id)`，再通过 `nointerpolation` 的插值量把 `id` 传给片元着色器，片元着色器里同样先调用 `useDraw`。之后 `material`、`part`（绘制记录，含 `originHeight` 和 `placement`）和各个贴图名的用法不变。Model 着色器还要提供深度预通道用的 `depthMain`，它必须丢弃 `fragmentMain` 会丢弃的每一个像素；它预测不了的材质，把 `Material::depthPrepass` 设为 false。带材质的场景要求显卡支持描述符索引（可部分绑定的采样图像数组）。
 - `RendererOptions::applicationName` 指定 Vulkan 应用名。自定义后处理设置 `BENGINE_SHADER_Post`，SPIR-V 与 DXIL 使用同一个源文件。材质运动矢量由 `BENGINE_SURFACE_VELOCITY` 同时控制 C++ 和 Slang。浮点 UI 目标由 `BENGINE_FLOAT_UI` 控制。
 - 3D 应用可复用[天气、体积云和全局光照接口](Docs/Environment.md)。天气序列、场景边界、灯光和美术参数由应用提供。`Environment/Climate.hpp` 根据 `Calendar` 和当前天气算出季节和气温。
 - 构建脚本或共享头变化后重新运行 CMake 配置并重建项目。游戏若把部分代码编成热重载模块，模块和主程序需要一同重建。

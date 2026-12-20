@@ -14,7 +14,7 @@ bEngine 自身采用 [Apache License 2.0](LICENSE)。下列第三方组件和素
 | [GLM](https://github.com/g-truc/glm) | 1.0.3 | MIT 或 Happy Bunny | 3D 或角色模块 |
 | [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | 3.5.0 | MIT | 3D |
 | [cgltf](https://github.com/jkuhlmann/cgltf) | 提交 `85cd6238` | MIT | 3D |
-| [meshoptimizer](https://github.com/zeux/meshoptimizer) | 1.3 | MIT | 3D |
+| [meshoptimizer](https://github.com/zeux/meshoptimizer) | 1.3 | MIT | 3D 或角色模块 |
 | [Jolt Physics](https://github.com/jrouwe/JoltPhysics) | 5.7.0 | MIT | 角色模块 |
 | [NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline) | 2.14.16 | MIT | Windows x64 的 3D 构建 |
 | Streamline 附带的 DLSS 与 Reflex 运行库 | 随 Streamline | NVIDIA RTX SDKs License、NVIDIA SDK License | Windows x64 的 3D 构建 |

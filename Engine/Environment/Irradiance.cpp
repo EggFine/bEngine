@@ -1,4 +1,5 @@
 #include "Environment/Irradiance.hpp"
+#include "Assets/TextureCook.hpp"
 #include "Scene/Mesh.hpp"
 #include "Renderer/SceneView.hpp"
 #include <algorithm>
@@ -75,12 +76,12 @@ vec3 representative(const Material& m,const Mesh& mesh){
     vec3 color(m.base);
     if(m.textures[0]<0)return color;
     const auto& tex=mesh.textures.at(m.textures[0]);
-    if(!tex.width||!tex.height||tex.rgba.size()!=size_t(tex.width)*tex.height*4)
+    if(!tex.width||!tex.height||(tex.format==TextureFormat::RGBA8&&tex.rgba.size()!=size_t(tex.width)*tex.height*4))
         throw std::invalid_argument("Invalid indirect-light texture");
     vec3 sum{};
     for(uint32_t v=0;v<16;++v)for(uint32_t u=0;u<16;++u){
         const auto x=(2*u+1)*tex.width/32,y=(2*v+1)*tex.height/32;
-        const auto* p=tex.rgba.data()+4*(x+size_t(tex.width)*y);
+        const auto p=texel(tex,x,y);
         const vec3 srgb=vec3(p[0],p[1],p[2])/255.f;
         sum+=tex.srgb?glm::pow(srgb,vec3(2.2f)):srgb;
     }

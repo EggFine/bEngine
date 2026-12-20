@@ -24,6 +24,10 @@ struct Pipeline final {
     bool writesMotion{};
     vk::UniquePipelineLayout layout;
     vk::UniquePipeline solid;
+    // Depth prepass, without colour attachments, biased slightly away from the camera. The main pass then
+    // tests and writes depth as before, so a vertex shader compiled differently
+    // for the two pipelines can never hide the surface the prepass came from.
+    vk::UniquePipeline depth;
     vk::UniquePipeline coverage;
     vk::UniquePipeline lines;
     vk::UniquePipeline transparent;

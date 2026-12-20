@@ -1,12 +1,16 @@
 #include "Assets/Gltf.hpp"
 #include "Core/File.hpp"
 #include "Assets/AutoLod.hpp"
+#include "Assets/TextureCook.hpp"
 
 #include <cgltf.h>
 #include <stb_image.h>
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <mutex>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -94,9 +98,20 @@ Wrap wrap(cgltf_wrap_mode mode) {
     return Wrap::Repeat;
 }
 
-Texture decode(const fs::path& root, const cgltf_texture& texture, bool color) {
+// Sampler state comes from the glTF each load, whether the pixels are cached or not.
+Texture placeholder(const cgltf_texture& texture, bool color) {
     if (!texture.image) throw std::runtime_error("Expected a PNG or JPEG texture");
-    auto bytes = imageBytes(root,*texture.image);
+    Texture result;
+    result.srgb = color;
+    if (texture.sampler) {
+        result.u = wrap(texture.sampler->wrap_s);
+        result.v = wrap(texture.sampler->wrap_t);
+        result.nearest = texture.sampler->mag_filter == cgltf_filter_type_nearest;
+    }
+    return result;
+}
+
+void decodePixels(const std::vector<uint8_t>& bytes, Texture& result) {
     int width{},height{},channels{};
     if (bytes.size() > INT_MAX ||
         !stbi_info_from_memory(bytes.data(), int(bytes.size()), &width, &height, &channels) ||
@@ -104,17 +119,9 @@ Texture decode(const fs::path& root, const cgltf_texture& texture, bool color) {
     std::unique_ptr<stbi_uc,decltype(&stbi_image_free)> pixels(
         stbi_load_from_memory(bytes.data(),int(bytes.size()),&width,&height,&channels,4), stbi_image_free);
     if (!pixels) throw std::runtime_error("glTF texture decode failed");
-    Texture result;
     result.width = uint32_t(width);
     result.height = uint32_t(height);
-    result.srgb = color;
     result.rgba.assign(pixels.get(), pixels.get()+size_t(width)*height*4);
-    if (texture.sampler) {
-        result.u = wrap(texture.sampler->wrap_s);
-        result.v = wrap(texture.sampler->wrap_t);
-        result.nearest = texture.sampler->mag_filter == cgltf_filter_type_nearest;
-    }
-    return result;
 }
 
 vec3 unit(vec3 v, vec3 fallback) {
@@ -127,11 +134,16 @@ struct Loader {
     const cgltf_skin* skin{};
     std::vector<SkinTarget>* targets{};
     fs::path root;
-    std::map<std::pair<const cgltf_texture*,bool>,int> textures;
+    std::map<std::pair<const cgltf_texture*,TextureUse>,int> textures;
+    struct Job {
+        const cgltf_texture* texture;
+        TextureUse use;
+        int index;
+    };
+    std::vector<Job> jobs;
     std::map<const cgltf_material*,uint32_t> materials;
     std::map<const cgltf_primitive*,LodChain> lodCache;
     TextureProgress progress;
-    size_t imageCount{};
     bool boundsSet{};
 
     uint32_t material(const cgltf_material* src) {
@@ -169,14 +181,58 @@ struct Loader {
             if (uv < 0 || uv > 1) throw std::runtime_error("Only TEXCOORD_0 and TEXCOORD_1 are supported");
             if (uv == 1) m.uv1Mask |= 1u << slot;
             const bool srgb = slot == 0 || slot == 4;
-            const auto [key,fresh] = textures.emplace(std::make_pair(view.texture,srgb), int(mesh.textures.size()));
+            const auto use = slot == 2 ? TextureUse::Normal : srgb ? TextureUse::Color : TextureUse::Data;
+            const auto [key,fresh] = textures.emplace(std::make_pair(view.texture,use), int(mesh.textures.size()));
             if (fresh) {
-                mesh.textures.push_back(decode(root,*view.texture,srgb));
-                if(progress)progress(mesh.textures.size(),imageCount);
+                mesh.textures.push_back(placeholder(*view.texture,srgb));
+                jobs.push_back({view.texture,use,key->second});
             }
             m.textures[slot] = key->second;
         }
         return it->second;
+    }
+
+    // Decodes or loads every texture across the hardware threads. With a texture
+    // cache set, misses are compressed one at a time, each across all threads.
+    void resolveTextures() {
+        auto& list = scene.mesh.textures;
+        const bool cook = !textureCache().empty();
+        std::vector<uint64_t> keys(jobs.size());
+        std::vector<uint8_t> pending(jobs.size());
+        std::mutex reporting;
+        size_t done = 0;
+        const auto report = [&] {
+            std::lock_guard lock(reporting);
+            ++done;
+            if (progress) progress(done, jobs.size());
+        };
+        parallelFor(jobs.size(), [&](size_t i) {
+            const auto& job = jobs[i];
+            auto& t = list[size_t(job.index)];
+            const auto bytes = imageBytes(root, *job.texture->image);
+            if (cook) {
+                keys[i] = hashBytes(bytes, uint64_t(job.use) * 2 + uint64_t(t.srgb));
+                if (auto cached = loadCooked(keys[i])) {
+                    cached->u = t.u; cached->v = t.v; cached->nearest = t.nearest; cached->srgb = t.srgb;
+                    t = std::move(*cached);
+                    noteCooked(true, 0, 99.f);
+                    report();
+                    return;
+                }
+            }
+            decodePixels(bytes, t);
+            pending[i] = cook;
+            if (!cook) report();
+        });
+        for (size_t i = 0; i < jobs.size(); ++i) {
+            if (!pending[i]) continue;
+            auto& t = list[size_t(jobs[i].index)];
+            const auto start = std::chrono::steady_clock::now();
+            const float quality = cookTexture(t, jobs[i].use);
+            storeCooked(keys[i], t);
+            noteCooked(false, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), quality);
+            report();
+        }
     }
 
     void primitive(const cgltf_primitive& p, const mat4& world) {
@@ -391,7 +447,6 @@ static StaticScene loadScene(const fs::path& path,TextureProgress progress,SkinB
     check(cgltf_parse(&options,bytes.data(),bytes.size(),&data),"parse");
     const std::unique_ptr<cgltf_data,decltype(&cgltf_free)> owner(data,cgltf_free);
     loader.progress=std::move(progress);
-    loader.imageCount=data->textures_count;
     for (size_t i=0;i<data->extensions_required_count;++i) {
         const std::string_view name(data->extensions_required[i]);
         if (name != "KHR_materials_unlit" && name != "KHR_texture_transform" &&
@@ -427,6 +482,7 @@ static StaticScene loadScene(const fs::path& path,TextureProgress progress,SkinB
             if (!data->nodes[i].parent) loader.visit(data->nodes[i],mat4(1),0);
         }
     }
+    loader.resolveTextures();
     auto& mesh = loader.scene.mesh;
     if (mesh.parts.empty()) throw std::runtime_error("No drawable glTF triangles");
     if (!loader.boundsSet) {

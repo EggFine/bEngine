@@ -9,13 +9,40 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace be {
 
 struct LodStats {
     std::array<uint32_t,4> draws{};
     uint64_t sourceTriangles{}, submittedTriangles{};
+};
+
+// GPU work in one pass, counted by pipeline statistics queries.
+struct PassWork {
+    uint64_t vertices{},primitives{},fragments{}; // Vertex shader invocations, primitives clipped, fragment shader invocations.
+};
+// The latest finished frame, in milliseconds. GPU passes stay zero on devices
+// without timestamp queries. `record` is the CPU time spent recording it.
+// `draws` counts drawn parts; `calls` counts the draw commands that carried them.
+struct FrameTimings {
+    enum Pass {Atmosphere,SunShadow,MovingShadow,Mirrors,Prepass,Scene,Post,Passes};
+    static constexpr std::array<const char*,Passes> names{"Atmosphere","Sun shadow","Moving shadow","Mirrors","Depth prepass","Scene","Post"};
+    std::array<float,Passes> gpu{};
+    float gpuTotal{},record{};
+    uint32_t draws{},calls{};
+    std::array<uint32_t,Passes> passDraws{},passTriangles{}; // Submitted per pass, before GPU culling.
+    // Counted where pipeline statistics are available: the moving shadow and
+    // mirror passes whole, the scene pass after its depth prepass. Scene
+    // fragments over rendered pixels is the overdraw.
+    std::array<PassWork,Passes> work{};
+    bool timed{}; // GPU times are measured.
+};
+// Device-local memory the engine has allocated, and the budget the driver reports.
+struct MemoryUse {
+    uint64_t usedBytes{},budgetBytes{};
 };
 
 struct ValidationLog {
@@ -63,6 +90,12 @@ public:
     void displayChanged();
     [[nodiscard]] Extent renderSize() const;
     [[nodiscard]] LodStats lodStats() const;
+    [[nodiscard]] FrameTimings timings() const;
+    [[nodiscard]] MemoryUse memoryUse() const;
+    // Diagnostic: decodes block-compressed level data with the GPU's own decoder,
+    // through a blit to RGBA8, so tests can compare an encoder against hardware.
+    [[nodiscard]] std::vector<uint8_t> decodeOnGpu(TextureFormat, uint32_t width, uint32_t height,
+                                                   std::span<const uint8_t> blocks);
     // Change presentation/scaling without destroying the device or SDK session.
     // The caller supplies the original CPU mesh for optional ray scene construction.
     bool reconfigure(const RendererOptions&, const Mesh&);

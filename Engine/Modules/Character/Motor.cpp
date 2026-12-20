@@ -8,14 +8,25 @@
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/CollisionDispatch.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <meshoptimizer.h>
 #include <algorithm>
+#include <thread>
+#include <exception>
+#include <atomic>
+#include <map>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -65,6 +76,9 @@ struct Motor::Impl {
     RefConst<Shape> high=capsule(1.78f),low=capsule(1.13f);
     float stature=1.f;
     Ref<CharacterVirtual> pawn;
+    CharacterVsCharacterCollisionSimple crowd;
+    struct Agent {Ref<CharacterVirtual> pawn;Motion state;glm::vec2 horizontal{};float stature=1;double accumulator{};};
+    std::vector<std::unique_ptr<Agent>> agents;
     std::unordered_map<uint32_t,std::vector<Piece>> regions;
     Motion state;
     glm::vec2 horizontal{};
@@ -80,7 +94,7 @@ struct Motor::Impl {
         RShapeCast cast(&shape,Vec3::sReplicate(1.f),
             RMat44::sTranslation(j(from)+Vec3(0,half+.017f,0)),j(to-from));
         ClosestHitCollisionCollector<CastShapeCollector> hit;
-        scene.GetNarrowPhaseQuery().CastShape(cast,ShapeCastSettings{},RVec3::sZero(),hit);
+        scene.GetNarrowPhaseQuery().CastShape(cast,castSettings(),RVec3::sZero(),hit);
         return !hit.HadHit();
     }
     Sweep sweep(glm::vec3 from,glm::vec3 to,float r) const {
@@ -91,7 +105,7 @@ struct Motor::Impl {
         sphere.SetEmbedded();
         RShapeCast cast(&sphere,Vec3::sReplicate(1.f),RMat44::sTranslation(j(from)),j(delta));
         ClosestHitCollisionCollector<CastShapeCollector> hit;
-        scene.GetNarrowPhaseQuery().CastShape(cast,ShapeCastSettings{},RVec3::sZero(),hit);
+        scene.GetNarrowPhaseQuery().CastShape(cast,castSettings(),RVec3::sZero(),hit);
         if(!hit.HadHit())return {1,to};
         const auto n=-hit.mHit.mPenetrationAxis.NormalizedOr(Vec3(0,-1,0));
         return {std::max(0.f,hit.mHit.mFraction-.025f/length),g(hit.mHit.mContactPointOn2),g(n)};
@@ -114,14 +128,23 @@ struct Motor::Impl {
             at.y=ceiling+.12f;
             return sweep(at,{at.x,bottom,at.z},.045f);
         };
-        const auto lip=support(wall.point+inward*.10f);
-        if(lip.fraction>=1||lip.normal.y<.85f||lip.point.y>ceiling||lip.point.y<lowest)return false;
-        const auto goal=support(wall.point+inward*(radius+.105f));
-        if(goal.fraction>=1||goal.normal.y<.85f||std::abs(goal.point.y-lip.point.y)>.09f)return false;
+        // The edge of the top is the first surface to stand on inward from the wall.
+        // Rounded tops such as a covered car slope away from the wall before they level out.
+        const auto standable=[&](const Sweep& h){
+            return h.fraction<1&&h.normal.y>=.7f&&h.point.y<=ceiling&&h.point.y>=lowest;
+        };
+        Sweep lip{};float depth=-1;
+        for(float d:{.10f,.18f,.26f,.34f,.42f}){
+            const auto hit=support(wall.point+inward*d);
+            if(standable(hit)){lip=hit;depth=d;break;}
+        }
+        if(depth<0)return false;
+        const auto goal=support(wall.point+inward*(depth+radius+.005f));
+        if(!standable(goal)||std::abs(goal.point.y-lip.point.y)>.16f)return false;
         const auto lateral=glm::cross(inward,up);
         for(float k:{-.18f,.18f}){
             auto side=support(goal.point+lateral*k);
-            if(side.fraction>=1||std::abs(side.point.y-goal.point.y)>.096f)return false;
+            if(side.fraction>=1||std::abs(side.point.y-goal.point.y)>.16f)return false;
         }
         const auto dest=goal.point+up*.008f;
         auto start=wall.point-inward*(radius+.045f);
@@ -142,15 +165,32 @@ struct Motor::Impl {
     Impl(){scene.Init(16384,0,32768,16384,layers,layers,layers);}
     ~Impl(){
         pawn=nullptr;
+        for(auto& a:agents)if(a)crowd.Remove(a->pawn);
+        if(pawn)crowd.Remove(pawn);
+        agents.clear();
         while(!regions.empty())remove(regions.begin()->first);
+        while(!surfaces.empty())remove(surfaces.begin()->first);
     }
+    // Authored meshes are often single planes such as fences and shutters, and
+    // their winding is not reliable. Queries hit both sides of a triangle.
+    static ShapeCastSettings castSettings(){
+        ShapeCastSettings s;
+        s.mBackFaceModeTriangles=EBackFaceMode::CollideWithBackFaces;
+        return s;
+    }
+    std::unordered_map<uint32_t,std::vector<BodyID>> surfaces;
     bool remove(uint32_t key){
-        const auto it=regions.find(key);
-        if(it==regions.end())return false;
         auto& api=scene.GetBodyInterface();
-        for(auto& part:it->second){api.RemoveBody(part.id);api.DestroyBody(part.id);}
-        regions.erase(it);
-        return true;
+        bool found=false;
+        if(const auto it=regions.find(key);it!=regions.end()){
+            for(auto& part:it->second){api.RemoveBody(part.id);api.DestroyBody(part.id);}
+            regions.erase(it);found=true;
+        }
+        if(const auto it=surfaces.find(key);it!=surfaces.end()){
+            for(auto id:it->second){api.RemoveBody(id);api.DestroyBody(id);}
+            surfaces.erase(it);found=true;
+        }
+        return found;
     }
     void step(const Drive& drive){
         constexpr float dt=float(tick);
@@ -281,6 +321,223 @@ void Motor::load(uint32_t key,std::span<const Box> boxes){
         }
     } catch(...){x.remove(key);throw;}
 }
+size_t Motor::loadMesh(uint32_t key,std::span<const glm::vec3> positions,std::span<const uint32_t> triangles,float cell){
+    auto& x=*impl;
+    if(x.regions.contains(key)||x.surfaces.contains(key))throw std::logic_error("Duplicate physics region");
+    if(triangles.size()%3)throw std::invalid_argument("Triangle list length is not a multiple of three");
+    if(!(cell>0))throw std::invalid_argument("Invalid mesh cell size");
+    // Split by triangle centre into square cells so the broad phase can skip
+    // most of a large level. Each cell becomes one static mesh body.
+    std::unordered_map<uint64_t,std::vector<uint32_t>> cells;
+    for(size_t t=0;t<triangles.size();t+=3){
+        const auto a=triangles[t],b=triangles[t+1],c=triangles[t+2];
+        if(a>=positions.size()||b>=positions.size()||c>=positions.size())throw std::out_of_range("Triangle index out of range");
+        const auto& pa=positions[a];const auto& pb=positions[b];const auto& pc=positions[c];
+        if(glm::length(glm::cross(pb-pa,pc-pa))<1e-9f)continue; // Degenerate.
+        const glm::vec3 centre=(pa+pb+pc)/3.f;
+        const auto ix=uint64_t(uint32_t(int32_t(std::floor(centre.x/cell)))),iz=uint64_t(uint32_t(int32_t(std::floor(centre.z/cell))));
+        auto& list=cells[ix<<32|iz];
+        list.insert(list.end(),{a,b,c});
+    }
+    auto& bodies=x.surfaces[key];
+    try{
+        auto& api=x.scene.GetBodyInterface();
+        size_t total=0;
+        for(const auto& [id,list]:cells){
+            // Compact the vertices this cell uses.
+            std::unordered_map<uint32_t,uint32_t> remap;
+            VertexList vertices;IndexedTriangleList faces;
+            const auto local=[&](uint32_t i){
+                const auto [it,added]=remap.try_emplace(i,uint32_t(vertices.size()));
+                if(added)vertices.push_back(Float3(positions[i].x,positions[i].y,positions[i].z));
+                return it->second;
+            };
+            for(size_t t=0;t<list.size();t+=3)faces.push_back(IndexedTriangle(local(list[t]),local(list[t+1]),local(list[t+2])));
+            MeshShapeSettings settings(std::move(vertices),std::move(faces));
+            settings.mActiveEdgeCosThresholdAngle=std::cos(glm::radians(8.f));
+            auto shape=settings.Create();
+            if(shape.HasError())continue; // A cell that collapsed to nothing.
+            BodyCreationSettings cfg(shape.Get(),RVec3::sZero(),Quat::sIdentity(),EMotionType::Static,structure);
+            cfg.mFriction=.72f;
+            const auto body=api.CreateAndAddBody(cfg,EActivation::DontActivate);
+            if(body.IsInvalid())throw std::runtime_error("Out of physics bodies");
+            bodies.push_back(body);total+=list.size()/3;
+        }
+        x.scene.OptimizeBroadPhase();
+        return total;
+    }catch(...){x.remove(key);throw;}
+}
+namespace {
+// A model's collision shape, simplified as far as it stays within `limit` of the
+// render surface, measured both ways rather than taken from the simplifier's estimate.
+struct Cooked {
+    RefConst<Shape> shape;
+    size_t source{},kept{};
+    float error{};   // Largest deviation allowed by the accepted pass, in model units.
+    int passes{};
+    bool exact{};    // Kept the render triangles as they are.
+};
+RefConst<Shape> meshShape(const std::vector<glm::vec3>& points,std::span<const unsigned> indices,size_t& kept){
+    VertexList vertices;
+    vertices.reserve(points.size());
+    for(const auto& p:points)vertices.push_back(Float3(p.x,p.y,p.z));
+    IndexedTriangleList faces;
+    for(size_t t=0;t+2<indices.size();t+=3){
+        const auto &a=points[indices[t]],&b=points[indices[t+1]],&c=points[indices[t+2]];
+        if(glm::length(glm::cross(b-a,c-a))<1e-10f)continue;
+        faces.push_back(IndexedTriangle(indices[t],indices[t+1],indices[t+2]));
+    }
+    kept=faces.size();
+    if(faces.empty())return nullptr;
+    MeshShapeSettings settings(std::move(vertices),std::move(faces));
+    settings.mActiveEdgeCosThresholdAngle=std::cos(glm::radians(8.f));
+    auto shape=settings.Create();
+    kept=settings.mIndexedTriangles.size();
+    return shape.HasError()?nullptr:shape.Get();
+}
+// True when every point lies within `limit` of the shape's surface, from either side.
+bool within(const Shape& shape,const std::vector<glm::vec3>& points,float limit){
+    SphereShape probe(std::max(limit*1e-3f,1e-6f));
+    probe.SetEmbedded();
+    CollideShapeSettings settings;
+    settings.mMaxSeparationDistance=limit;
+    settings.mBackFaceMode=EBackFaceMode::CollideWithBackFaces;
+    settings.mActiveEdgeMode=EActiveEdgeMode::CollideWithAll;
+    for(const auto& p:points){
+        AnyHitCollisionCollector<CollideShapeCollector> hit;
+        CollisionDispatch::sCollideShapeVsShape(&probe,&shape,Vec3::sReplicate(1),Vec3::sReplicate(1),
+            Mat44::sTranslation(Vec3(p.x,p.y,p.z)),Mat44::sIdentity(),SubShapeIDCreator(),SubShapeIDCreator(),settings,hit);
+        if(!hit.HadHit())return false;
+    }
+    return true;
+}
+std::vector<glm::vec3> centres(const std::vector<glm::vec3>& points,std::span<const unsigned> indices,bool edges){
+    std::vector<glm::vec3> out;
+    out.reserve(indices.size()/3*(edges?4:1));
+    for(size_t t=0;t+2<indices.size();t+=3){
+        const auto &a=points[indices[t]],&b=points[indices[t+1]],&c=points[indices[t+2]];
+        out.push_back((a+b+c)/3.f);
+        if(edges)out.insert(out.end(),{(a+b)*.5f,(b+c)*.5f,(c+a)*.5f});
+    }
+    return out;
+}
+Cooked cook(const CollisionModel& model,float limit){
+    Cooked out;
+    out.source=model.triangles.size()/3;
+    // Weld by position: render meshes split vertices at UV and normal seams.
+    std::vector<unsigned> remap(model.positions.size());
+    const size_t unique=meshopt_generateVertexRemap(remap.data(),model.triangles.data(),model.triangles.size(),
+                                                    model.positions.data(),model.positions.size(),sizeof(glm::vec3));
+    std::vector<glm::vec3> points(unique);
+    meshopt_remapVertexBuffer(points.data(),model.positions.data(),model.positions.size(),sizeof(glm::vec3),remap.data());
+    std::vector<unsigned> welded(model.triangles.size());
+    meshopt_remapIndexBuffer(welded.data(),model.triangles.data(),model.triangles.size(),remap.data());
+    size_t whole=0;
+    const auto exact=meshShape(points,welded,whole);
+    if(!exact)return out;
+    out.shape=exact;out.kept=whole;out.exact=true;
+    if(limit<=0)return out;
+    // Original vertices, triangle centres and edge midpoints must lie on the
+    // simplified surface, and the simplified triangles' on the original one.
+    auto source=points;
+    {
+        auto middle=centres(points,welded,true);
+        source.insert(source.end(),middle.begin(),middle.end());
+    }
+    const float extent=std::max(1e-6f,meshopt_simplifyScale(&points[0].x,points.size(),sizeof(glm::vec3)));
+    float target=limit/extent;
+    for(int pass=1;pass<=3;++pass,target/=3){
+        out.passes=pass;
+        std::vector<unsigned> kept(welded.size());
+        float error=0;
+        kept.resize(meshopt_simplify(kept.data(),welded.data(),welded.size(),&points[0].x,points.size(),sizeof(glm::vec3),
+                                     0,target,meshopt_SimplifyLockBorder,&error));
+        if(kept.size()*10>welded.size()*9)break; // Barely smaller: keep the render triangles.
+        size_t count=0;
+        const auto shape=meshShape(points,kept,count);
+        if(!shape||!within(*shape,source,limit)||!within(*exact,centres(points,kept,true),limit))continue;
+        out.shape=shape;out.kept=count;out.exact=false;out.error=limit;
+        return out;
+    }
+    out.passes=std::max(out.passes,1);
+    return out;
+}
+} // namespace
+CookReport Motor::loadModels(uint32_t key,std::span<const CollisionModel> models,std::span<const Placement> placements,
+                             float tolerance,float cell){
+    auto& x=*impl;
+    if(x.regions.contains(key)||x.surfaces.contains(key))throw std::logic_error("Duplicate physics region");
+    if(!(tolerance>=0))throw std::invalid_argument("Invalid collision tolerance");
+    if(!(cell>0))throw std::invalid_argument("Invalid collision cell size");
+    std::vector<float> largest(models.size(),0.f);
+    for(const auto& p:placements){
+        if(p.model>=models.size())throw std::out_of_range("Placement names a missing model");
+        if(!(p.scale>0)||!std::isfinite(p.scale))throw std::invalid_argument("Invalid placement scale");
+        largest[p.model]=std::max(largest[p.model],p.scale);
+    }
+    for(size_t i=0;i<models.size();++i){
+        const auto& model=models[i];
+        if(model.triangles.size()%3)throw std::invalid_argument("Triangle list length is not a multiple of three");
+        for(auto t:model.triangles)if(t>=model.positions.size())throw std::out_of_range("Triangle index out of range");
+    }
+    // Models are independent, so they cook in parallel.
+    std::vector<Cooked> cooked(models.size());
+    std::vector<std::exception_ptr> failures(models.size());
+    std::atomic<size_t> next{0};
+    const auto work=[&]{
+        for(size_t i;(i=next++)<models.size();){
+            if(largest[i]==0||models[i].triangles.size()<3)continue; // Not placed, or empty.
+            try{cooked[i]=cook(models[i],tolerance/largest[i]);}catch(...){failures[i]=std::current_exception();}
+        }
+    };
+    {
+        std::vector<std::jthread> pool;
+        const unsigned threads=std::clamp(std::thread::hardware_concurrency(),1u,16u);
+        for(unsigned t=1;t<threads&&t<models.size();++t)pool.emplace_back(work);
+        work();
+    }
+    for(auto& f:failures)if(f)std::rethrow_exception(f);
+    CookReport report;
+    std::vector<RefConst<Shape>> shapes(models.size());
+    for(size_t i=0;i<models.size();++i){
+        auto& c=cooked[i];
+        if(!c.shape)continue;
+        shapes[i]=c.shape;
+        ++report.models;
+        report.sourceTriangles+=c.source;
+        report.cookedTriangles+=c.kept;
+        report.worstError=std::max(report.worstError,c.error*largest[i]);
+        report.tightened+=c.passes>1&&!c.exact;
+        report.exact+=c.exact&&tolerance>0;
+    }
+    // Every placement references its model's shape. Placements near each other
+    // share one compound body, so the broad phase sees cells, not props.
+    std::map<std::pair<int,int>,Ref<StaticCompoundShapeSettings>> groups;
+    for(const auto& p:placements){
+        RefConst<Shape> shape=shapes[p.model];
+        if(!shape)continue;
+        if(std::abs(p.scale-1)>1e-5f)shape=new ScaledShape(shape,Vec3::sReplicate(p.scale));
+        auto& group=groups[{int(std::floor(p.position.x/cell)),int(std::floor(p.position.z/cell))}];
+        if(!group)group=new StaticCompoundShapeSettings;
+        group->AddShape(j(p.position),j(glm::angleAxis(p.yaw,glm::vec3(0,1,0))),shape);
+    }
+    auto& bodies=x.surfaces[key];
+    try{
+        auto& api=x.scene.GetBodyInterface();
+        for(const auto& [at,group]:groups){
+            auto shape=group->Create();
+            if(shape.HasError())throw std::runtime_error("Collision cell failed: "+std::string(shape.GetError().c_str()));
+            BodyCreationSettings cfg(shape.Get(),RVec3::sZero(),Quat::sIdentity(),EMotionType::Static,structure);
+            cfg.mFriction=.72f;
+            const auto body=api.CreateAndAddBody(cfg,EActivation::DontActivate);
+            if(body.IsInvalid())throw std::runtime_error("Out of physics bodies");
+            bodies.push_back(body);
+        }
+        report.bodies=bodies.size();
+        x.scene.OptimizeBroadPhase();
+        return report;
+    }catch(...){x.remove(key);throw;}
+}
 bool Motor::unload(uint32_t key){return impl->remove(key);}
 void Motor::reset(glm::vec3 feet,float facing){
     auto& x=*impl;
@@ -291,7 +548,10 @@ void Motor::reset(glm::vec3 feet,float facing){
     settings.mMaxSlopeAngle=glm::radians(44.f);
     settings.mSupportingVolume=Plane(Vec3::sAxisY(),-radius);
     settings.mEnhancedInternalEdgeRemoval=true;
+    if(x.pawn)x.crowd.Remove(x.pawn);
     x.pawn=new CharacterVirtual(&settings,j(feet),Quat::sIdentity(),&x.scene);
+    x.pawn->SetCharacterVsCharacterCollision(&x.crowd);
+    x.crowd.Add(x.pawn);
     x.pawn->RefreshContacts(x.scene.GetDefaultBroadPhaseLayerFilter(movable),x.scene.GetDefaultLayerFilter(movable),{},{},x.temp);
     x.state.grounded=x.pawn->GetGroundState()==CharacterBase::EGroundState::OnGround;
 }
@@ -332,6 +592,60 @@ void Motor::update(double dt,const Drive& drive){
     }
 }
 const Motion& Motor::state() const{return impl->state;}
+int Motor::addAgent(glm::vec3 feet,float facing,float stature){
+    if(!(stature>=.65f&&stature<=1.4f))throw std::invalid_argument("Agent stature outside supported range");
+    auto& x=*impl;
+    auto a=std::make_unique<Impl::Agent>();
+    CharacterVirtualSettings settings;
+    settings.mShape=capsule(1.78f*stature);
+    settings.mMaxSlopeAngle=glm::radians(44.f);
+    settings.mSupportingVolume=Plane(Vec3::sAxisY(),-radius);
+    settings.mEnhancedInternalEdgeRemoval=true;
+    a->pawn=new CharacterVirtual(&settings,j(feet),Quat::sIdentity(),&x.scene);
+    a->pawn->SetCharacterVsCharacterCollision(&x.crowd);
+    a->stature=stature;a->state.feet=feet;a->state.facing=facing;
+    a->pawn->RefreshContacts(x.scene.GetDefaultBroadPhaseLayerFilter(movable),x.scene.GetDefaultLayerFilter(movable),{},{},x.temp);
+    a->state.grounded=a->pawn->GetGroundState()==CharacterBase::EGroundState::OnGround;
+    x.crowd.Add(a->pawn);
+    for(size_t i=0;i<x.agents.size();++i)if(!x.agents[i]){x.agents[i]=std::move(a);return int(i);}
+    x.agents.push_back(std::move(a));
+    return int(x.agents.size()-1);
+}
+void Motor::removeAgent(int id){
+    auto& x=*impl;
+    if(id<0||size_t(id)>=x.agents.size()||!x.agents[size_t(id)])return;
+    x.crowd.Remove(x.agents[size_t(id)]->pawn);
+    x.agents[size_t(id)].reset();
+}
+void Motor::moveAgent(int id,double dt,glm::vec2 wanted,float facing){
+    auto& x=*impl;
+    auto& a=*x.agents.at(size_t(id));
+    auto& p=a.state;
+    const auto broad=x.scene.GetDefaultBroadPhaseLayerFilter(movable);
+    const auto filter=x.scene.GetDefaultLayerFilter(movable);
+    a.accumulator+=std::clamp(dt,0.,.1);
+    while(a.accumulator+1e-10>=tick){
+        a.accumulator-=tick;
+        constexpr float step=float(tick);
+        const auto delta=wanted-a.horizontal;
+        const float accel=p.grounded?9.f:2.f;
+        a.horizontal+=delta*std::min(1.f,accel*step/std::max(.0001f,glm::length(delta)));
+        p.facing+=std::clamp(std::remainder(facing-p.facing,6.2831853f),-step*6.f,step*6.f);
+        const float vy=p.grounded?0.f:std::max(-45.f,a.pawn->GetLinearVelocity().GetY());
+        a.pawn->SetLinearVelocity(Vec3(a.horizontal.x,vy+x.scene.GetGravity().GetY()*step,a.horizontal.y));
+        CharacterVirtual::ExtendedUpdateSettings stairs;
+        stairs.mWalkStairsStepUp=Vec3(0,.325f,0);
+        stairs.mStickToFloorStepDown=Vec3(0,-.345f,0);
+        a.pawn->ExtendedUpdate(step,x.scene.GetGravity(),stairs,broad,filter,{},{},x.temp);
+        const auto next=g(a.pawn->GetPosition());
+        p.velocity=(next-p.feet)/step;
+        p.feet=next;
+        p.grounded=a.pawn->GetGroundState()==CharacterBase::EGroundState::OnGround;
+        p.speed=glm::length(glm::vec2(p.velocity.x,p.velocity.z));
+        p.distance+=p.speed*step;
+    }
+}
+const Motion& Motor::agent(int id) const {return impl->agents.at(size_t(id))->state;}
 Sweep Motor::sweep(glm::vec3 from,glm::vec3 to,float r) const {return impl->sweep(from,to,r);}
 unsigned Motor::impact(uint32_t key,glm::vec3 point,glm::vec3 direction,float reach,float energy){
     if(reach<=0||energy<=0||glm::length(direction)<1e-5f)return 0;

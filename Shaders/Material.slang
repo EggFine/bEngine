@@ -55,6 +55,8 @@ struct Lighting
 };
 [[vk::binding(0,2)]] ConstantBuffer<Lighting> lighting;
 [[vk::binding(1,2)]] Sampler2D environmentMap;
+// Extra character palettes: per actor 64 current transforms, then 64 previous ones.
+[[vk::binding(16,2)]] StructuredBuffer<float4x4> actorPalettes;
 
 struct Surface
 {
@@ -63,15 +65,41 @@ struct Surface
     float4 factors;     // metallic, roughness, normal scale, occlusion strength
     float4 flags;       // unlit, double-sided, UV1 mask, alpha mode
     UVTransform transform[5];
+    uint4 maps;         // sceneTextures index: base color, metallic-roughness, normal, occlusion
+    uint4 moreMaps;     // emission
 };
-[[vk::binding(0,1)]] Sampler2D baseMap;
-[[vk::binding(1,1)]] Sampler2D metalRoughMap;
-[[vk::binding(2,1)]] Sampler2D normalMap;
-[[vk::binding(3,1)]] Sampler2D aoMap;
-[[vk::binding(4,1)]] Sampler2D emissionMap;
-[[vk::binding(5,1)]] ConstantBuffer<Surface> material;
-[[vk::binding(6,1)]] Sampler2D shadowMap;
-[[vk::binding(7,1)]] Sampler2D movingShadowMap;
+// One record per scene part. Indirect draws pass its index as the first
+// instance, so each vertex shader receives it through SV_VulkanInstanceID.
+struct DrawRecord
+{
+    float4 originHeight; // glTF node origin and vertical span. Negative span marks placed geometry.
+    float2 placement;    // Placed geometry: scale*(cos yaw, sin yaw).
+    uint material;
+    uint flags;          // Bit 0: sphere bounds the part, so occlusion culling may skip it.
+    float4 sphere;       // World centre and radius, with a margin for wind and jitter.
+};
+[[vk::binding(0,1)]] StructuredBuffer<DrawRecord> drawRecords;
+[[vk::binding(1,1)]] StructuredBuffer<Surface> surfaces;
+[[vk::binding(2,1)]] Sampler2D shadowMap;
+[[vk::binding(3,1)]] Sampler2D movingShadowMap;
+[[vk::binding(4,1)]] Sampler2D sceneTextures[];
+
+// Every entry point that draws scene parts calls useDraw first: vertex shaders
+// with SV_VulkanInstanceID, fragment shaders with the flat index they were given.
+static uint drawIndex;
+static uint surfaceIndex;
+void useDraw(uint id)
+{
+    drawIndex=id;
+    surfaceIndex=drawRecords[id].material;
+}
+#define part drawRecords[drawIndex]
+#define material surfaces[surfaceIndex]
+#define baseMap sceneTextures[NonUniformResourceIndex(material.maps.x)]
+#define metalRoughMap sceneTextures[NonUniformResourceIndex(material.maps.y)]
+#define normalMap sceneTextures[NonUniformResourceIndex(material.maps.z)]
+#define aoMap sceneTextures[NonUniformResourceIndex(material.maps.w)]
+#define emissionMap sceneTextures[NonUniformResourceIndex(material.moreMaps.x)]
 
 float2 texCoords(float4 st, uint slot)
 {

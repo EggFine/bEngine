@@ -18,6 +18,7 @@ public:
     vk::Buffer handle() const { return buffer_; }
     void write(const Mesh& mesh);
     void write(const void* data, size_t bytes, size_t offset = 0);
+    void read(void* out, size_t bytes) const; // Readback buffers, after the GPU has finished.
     float savePng(vk::Extent2D size, vk::Format format, const char* path) const;
 
 private:
@@ -30,6 +31,8 @@ private:
 
 std::unique_ptr<Buffer> uploadMesh(Context&, const Mesh&, bool rayCapable);
 void upload(Context&, const std::function<void(vk::CommandBuffer)>&);
+// Device-local copy of immutable data, read by shaders after the upload returns.
+std::unique_ptr<Buffer> uploadBuffer(Context&, const void* data, vk::DeviceSize bytes, vk::BufferUsageFlags);
 vk::UniqueImageView makeView(vk::Device, vk::Image, vk::Format, vk::ImageAspectFlags, uint32_t levels = 1);
 
 class ImageResource final {
