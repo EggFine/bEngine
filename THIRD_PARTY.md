@@ -34,3 +34,4 @@ NVIDIA 与 AMD 的运行库只在构建时取得，不进入版本库。随程�
 | `Samples/Tide/Assets/Tide.ttf` | Noto Sans SC 的子集，采用 SIL Open Font License 1.1，许可文本见 [Noto-OFL.txt](Samples/Tide/Assets/Noto-OFL.txt)。 |
 | `Samples/Tide/Assets/*.png` | 使用图像生成工具制作，完整提示词见 [Assets.md](Samples/Tide/Assets.md)。 |
 | `Samples/Tide/Assets/*.wav` 与 `Tide.vn` | 为本示例原创。 |
+| `Docs/Images` | README 用图。标志由 Wordmark.png 裁切而来。截图来自本仓库的示例，以及作者开发中的游戏 Project Ember 和 Project Iris，均为本项目原创。 |

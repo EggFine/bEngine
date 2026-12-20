@@ -1,32 +1,144 @@
-# bEngine
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Docs/Images/logo-dark.png">
+    <img alt="bEngine" src="Docs/Images/logo-light.png" width="380">
+  </picture>
+</p>
 
-English | [简体中文](README.zh-CN.md)
+<p align="center">
+  <b>A modular game engine written in C++23</b><br>
+  Vulkan 3D rendering · SDL3 2D and visual novels · Jolt character movement · Inventory
+</p>
 
-bEngine is a small game engine written in C++23. Each part builds as its own module:
+<p align="center">
+  <a href="https://github.com/EggFine/bEngine/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/EggFine/bEngine/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <img alt="C++23" src="https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus">
+  <img alt="Vulkan 1.3" src="https://img.shields.io/badge/Vulkan-1.3-AC162C?logo=vulkan">
+  <img alt="Platform: Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-0078D6">
+</p>
 
-- 3D: Vulkan 1.3 and Slang. Renders static glTF scenes with dynamic weather, volumetric clouds, global illumination, and ray-traced shadows and reflections. On Windows x64 it integrates DLSS, FSR and frame generation.
-- 2D: an SDL3 canvas and a visual novel reader you can drop into a game.
-- Gameplay: Jolt character movement with a follow camera, XPBD cloth, and an item and inventory module with no rendering dependency.
+<p align="center">
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-The project is at an early stage (0.1.0) and its interfaces may still change. It is developed and tested mainly on Windows x64. Linux has not yet been verified on a graphical desktop. The detailed guides in [Docs](Docs) are in Simplified Chinese. To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md). Third-party components, assets and their licenses are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+<p align="center">
+  <img alt="The Sun Court sandbox at dusk with ray-traced sun shadows" src="Docs/Images/sandbox-dusk.jpg" width="100%">
+  <br><sub>The sandbox at dusk with ray-traced sun shadows: <code>bEngineSandbox --rt --hour 17.75 --ev -0.25</code></sub>
+</p>
 
-## 2D visual novel
+> [!NOTE]
+> bEngine is at an early stage (0.1.0) and its interfaces may still change. It is developed and tested mainly on Windows x64. Linux has not been verified on a graphical desktop yet.
 
-Double-click `RunNovel.cmd` to build and run the short Chinese story *Letters on the Tide*. Edit and save [Tide.vn](Samples/Tide/Assets/Tide.vn) and the running development build tries to reload the script. Click to advance, press A for auto-play, S to skip, H for history, and F5 and F9 to quick save and load.
+## Contents
 
-The separate `novel` preset uses only SDL3 and C++23. It needs no Vulkan SDK, Slang or RTX runtime. The Vulkan requirements below apply to the 3D sandbox. See the [build, integration and script guide](Docs/VisualNovel.md).
+- [Features](#features)
+- [Gallery](#gallery)
+- [Built with bEngine](#built-with-bengine)
+- [Quick start](#quick-start)
+- [Samples](#samples)
+- [Build and test](#build-and-test)
+- [Using bEngine in a project](#using-bengine-in-a-project)
+- [Documentation](#documentation)
+- [Contributing and license](#contributing-and-license)
 
-## 3D sandbox
+## Features
 
-3D applications can reuse the [weather, volumetric cloud and global illumination interfaces](Docs/Environment.md). The application supplies the weather sequence, scene bounds, lights and art parameters.
+Each part builds as its own module, so a 2D game never pulls in Vulkan and a headless tool never opens a window.
 
-The sandbox (milestone P3) uses C++23, SDL3, Vulkan 1.3 and Slang to render static glTF 2.0 scenes. It opens the "Sun Court" by default. Walk into the cloister or fly up to look at sunlight, materials and shadows. The free camera has no collision or gravity yet.
+**3D rendering**
+- Vulkan 1.3 and Slang. Static glTF 2.0 scenes with metallic-roughness materials, normal, occlusion and emissive maps, and automatic LOD.
+- Linear FP16 HDR pipeline with bloom and tone mapping. HDR10 and scRGB output.
+- Dynamic sun and moon, weather cycles, volumetric clouds and probe-based global illumination.
+- Ray-traced shadows and reflections through Vulkan ray queries, with shadow-map and planar fallbacks.
+- On Windows x64: DLSS, DLAA, FSR, DLSS and FSR frame generation, and NVIDIA Reflex.
 
-## Running on Windows
+**2D and visual novels**
+- SDL3 canvas with images, text and audio.
+- A visual novel runtime with a script format, skip-read, history rewind, saves and save migration, plus a ready-made reader UI.
 
-Open `out/bEngine-P3/bEngineSandbox.exe`. The Windows x64 build always includes both native rendering and the DLSS runtime and needs a Vulkan 1.3 driver. When you move the program, keep the `Assets`, `Shaders`, `Licenses`, `Streamline` and `FidelityFX` folders beside it. The sandbox renders natively by default. Pass `--dlss quality` for DLSS Quality mode.
+**Gameplay**
+- Jolt character movement with stairs, slopes, crouching, jumping and ledge climbing, and an orbiting follow camera.
+- XPBD cloth for garments.
+- An inventory module with an item catalog, weight-limited bags, item piles in the world and text saves. It has no rendering dependency.
 
-To start from source, double-click `Run.cmd`, which builds Debug. For an optimized build, run `.\Run.cmd release`.
+**Tooling**
+- Dependencies are pinned and verified by SHA-256 at configure time. Nothing third-party is committed.
+- Automated tests run without a GPU, and optional GPU tests run with Vulkan validation.
+
+## Gallery
+
+<table>
+  <tr>
+    <td width="50%"><img width="350" alt="The Sun Court at midday" src="Docs/Images/sandbox-day.jpg"><br><sub>The Sun Court at midday, with eight local lights and baked occlusion</sub></td>
+    <td width="50%"><img width="350" alt="The Sun Court at night" src="Docs/Images/sandbox-night.jpg"><br><sub>Night, with moonlight, stars and warm point lights</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img width="350" alt="Mechanical gyroscope sample" src="Docs/Images/sandbox-gyroscope.jpg"><br><sub>The mechanical gyroscope sample: <code>bEngineSandbox --p1</code></sub></td>
+    <td width="50%"><img width="350" alt="Letters on the Tide visual novel sample" src="Docs/Images/tide.jpg"><br><sub><i>Letters on the Tide</i>, the 2D visual novel sample</sub></td>
+  </tr>
+</table>
+
+## Built with bEngine
+
+Two games in development drive the engine's features. Neither is part of this repository. These frames come from their automated tests.
+
+### Project Ember
+
+A third-person exploration game set in an old town with changing weather, built on the 3D renderer and the character and inventory modules.
+
+<table>
+  <tr>
+    <td width="33%"><img width="225" alt="Real-time 3D main menu" src="Docs/Images/ember-menu.jpg"><br><sub>Real-time 3D main menu with depth of field</sub></td>
+    <td width="33%"><img width="225" alt="Canal bridge under volumetric clouds" src="Docs/Images/ember-canal.jpg"><br><sub>Volumetric clouds and the third-person character</sub></td>
+    <td width="33%"><img width="225" alt="Park after rain" src="Docs/Images/ember-park.jpg"><br><sub>Wet ground and planar reflections after rain</sub></td>
+  </tr>
+  <tr>
+    <td width="33%"><img width="225" alt="River with ray-traced reflections" src="Docs/Images/ember-river-rtx.jpg"><br><sub>Ray-traced reflections on the river</sub></td>
+    <td width="33%"><img width="225" alt="Street puddles with ray-traced reflections" src="Docs/Images/ember-road-rtx.jpg"><br><sub>Ray-traced reflections in street puddles</sub></td>
+    <td width="33%"><img width="225" alt="Shop interior" src="Docs/Images/ember-interior.jpg"><br><sub>Interiors lit by global illumination probes</sub></td>
+  </tr>
+</table>
+
+### Project Iris
+
+*Tomorrow Is Tuesday*, a romance visual novel built on the 2D renderer and the visual novel modules.
+
+<table>
+  <tr>
+    <td width="33%"><img width="225" alt="Title menu of Tomorrow Is Tuesday" src="Docs/Images/iris-menu.jpg"><br><sub>Title menu</sub></td>
+    <td width="33%"><img width="225" alt="Two characters talking on the riverbank" src="Docs/Images/iris-riverbank.jpg"><br><sub>Immersive reading mode, with dialogue over the scene</sub></td>
+    <td width="33%"><img width="225" alt="A branching choice" src="Docs/Images/iris-choices.jpg"><br><sub>Branching choices</sub></td>
+  </tr>
+</table>
+
+## Quick start
+
+You need CMake 3.28 or later, Ninja and a C++23 compiler. On Windows, use an MSVC x64 developer environment with the Windows SDK. The 3D modules also need a Vulkan SDK that includes `slangc`, `spirv-val` and the validation layers.
+
+```sh
+git clone https://github.com/EggFine/bEngine.git
+cd bEngine
+
+# No GPU or Vulkan SDK needed: 2D, audio, visual novel, character and inventory
+cmake --workflow --preset ci
+
+# Everything, including the 3D sandbox
+cmake --workflow --preset release
+```
+
+On Windows you can also double-click `Run.cmd` to build and open the 3D sandbox, or `RunNovel.cmd` for the visual novel.
+
+## Samples
+
+### 3D sandbox
+
+The sandbox (milestone P3) renders static glTF 2.0 scenes with SDL3, Vulkan 1.3 and Slang. It opens the "Sun Court" by default. Walk into the cloister or fly up to look at sunlight, materials and shadows. The free camera has no collision or gravity yet.
+
+Run `out/bEngine-P3/bEngineSandbox.exe` after installing, or `.\Run.cmd` from source, which builds Debug. Use `.\Run.cmd release` for an optimized build. The Windows x64 build always includes native rendering and the DLSS runtime and needs a Vulkan 1.3 driver. When you move the program, keep the `Assets`, `Shaders`, `Licenses`, `Streamline` and `FidelityFX` folders beside it.
+
+<details>
+<summary><b>Controls</b></summary>
 
 | Input | Action |
 | --- | --- |
@@ -46,9 +158,10 @@ To start from source, double-click `Run.cmd`, which builds Debug. For an optimiz
 | Drag a window edge | Resize. The title bar shows the actual pixel size |
 | Esc or the close button | Quit and flush the log |
 
-On Windows the log is `%APPDATA%\bEngine\Sandbox\Logs\bEngine.log`. Each file is capped at 2 MiB and 3 older files are kept. If the file can't be written, the log still goes to standard error and the Windows debugger.
+</details>
 
-## Opening other scenes
+<details>
+<summary><b>Opening other scenes</b></summary>
 
 Drag a local `.glb` or `.gltf` file onto `bEngineSandbox.exe`, or name it on the command line. External buffers and textures resolve relative to the model file, so keep its folder layout.
 
@@ -63,7 +176,10 @@ Materials use five texture slots: base color, metallic-roughness, tangent-space 
 
 Only static meshes are imported for now. Skinning, morph targets, Draco, Meshopt and KTX2 compression are not supported yet. The sample uses dynamic sunlight and moonlight, eight local point lights and baked vertex occlusion. The sky layers a day-night gradient, sun, moon and stars over a panorama sphere. The cloister, sundial and pennants were made for this project. The statue, plants, textures and panorama are listed in the [scene attribution](Samples/Sandbox/Assets/Attribution.md).
 
-## Lighting and graphics options
+</details>
+
+<details>
+<summary><b>Lighting and graphics options</b></summary>
 
 The native path supports MSAA. The scene renders into a linear FP16 HDR color buffer, then goes through exposure, bloom and tone mapping before the UI is composited at display resolution. The sandbox outputs SDR. Games built on the engine can request HDR10 or scRGB with `RendererOptions::hdrOutput` and read the active format from `Renderer::displayOutput()`. Environment reflections sample the panorama's mip chain. Ray-traced reflections and global illumination are not enabled in the sandbox.
 
@@ -86,7 +202,10 @@ On Windows x64, use these commands to query driver support, run DLSS or turn on 
 .\bEngineSandbox.exe --rt --dlss quality --fg 2
 ```
 
-## Command-line options
+</details>
+
+<details>
+<summary><b>Command-line options</b></summary>
 
 Run these from the folder that contains the program. The GPU name is matched as a case-sensitive substring. By default a suitable discrete GPU is preferred. Debug builds enable the Khronos validation layer. Release builds enable it with `--validate`.
 
@@ -104,26 +223,27 @@ Run these from the folder that contains the program. The GPU name is matched as 
 
 `--p1` opens the mechanical gyroscope, with Space to pause and W to toggle wireframe. `--p0` opens the static launch screen. Both support `--smoke-test`.
 
-## Build and test
+</details>
 
-You need CMake 3.28 or later, Ninja, a C and C++23 compiler, and a Vulkan SDK that includes `slangc`, `spirv-val` and the validation layers. On Windows you also need an MSVC x64 environment and the Windows SDK.
+On Windows the log is `%APPDATA%\bEngine\Sandbox\Logs\bEngine.log`. Each file is capped at 2 MiB and 3 older files are kept. If the file can't be written, the log still goes to standard error and the Windows debugger.
+
+### 2D visual novel
+
+Double-click `RunNovel.cmd` to build and run the short Chinese story *Letters on the Tide*. Edit and save [Tide.vn](Samples/Tide/Assets/Tide.vn) and the running development build tries to reload the script. Click to advance, press A for auto-play, S to skip, H for history, and F5 and F9 to quick save and load.
+
+The separate `novel` preset uses only SDL3 and C++23. It needs no Vulkan SDK, Slang or RTX runtime. See the [build, integration and script guide](Docs/VisualNovel.md).
+
+## Build and test
 
 The first configure downloads [SDL 3.4.22](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22), [spdlog 1.17.0](https://github.com/gabime/spdlog/releases/tag/v1.17.0), [GLM 1.0.3](https://github.com/g-truc/glm), [VMA 3.5.0](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator), [cgltf](https://github.com/jkuhlmann/cgltf) and [stb_image](https://github.com/nothings/stb), verifies their SHA-256 and keeps them in `out/downloads`. All build configurations share that cache. Their build outputs stay separate.
 
-From the repository root, either workflow configures, builds and tests.
+| Preset | Builds | Needs |
+| --- | --- | --- |
+| `ci` | 2D, audio, visual novel, character and inventory modules with their tests. Continuous integration uses it. | No GPU or Vulkan SDK |
+| `novel` | The visual novel sample and its tests | No GPU or Vulkan SDK |
+| `debug`, `release` | Everything, including the 3D sandbox | Vulkan SDK |
 
-```sh
-cmake --workflow --preset debug
-cmake --workflow --preset release
-```
-
-The `ci` preset builds the 2D, audio, visual novel, character and inventory modules and runs their tests. It needs no Vulkan SDK or GPU, and continuous integration uses it.
-
-```sh
-cmake --workflow --preset ci
-```
-
-Build outputs go to `out/build/<preset>/bin`. After a Release build you can install a self-contained folder.
+Each preset has a workflow that configures, builds and tests, for example `cmake --workflow --preset release`. Build outputs go to `out/build/<preset>/bin`. After a Release build you can install a self-contained folder.
 
 ```sh
 cmake --install out/build/release --prefix out/bEngine-P3
@@ -161,11 +281,11 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 ```
 
 | Target | Build option | Contents |
-|---|---|---|
+| --- | --- | --- |
 | `bEngine::Engine` | Always. `BENGINE_3D` is on by default | Files, logging, windows and input. With 3D it also includes scene import and Vulkan rendering. |
+| `bEngine::Files` | Always | C++23 file I/O and UTF-8 paths. Usable without a window. |
 | `bEngine::Audio` | `BENGINE_AUDIO` or `BENGINE_2D` | `AudioDevice` manages the SDL device and `AudioPlayer` plays WAV files. Usable on its own. |
 | `bEngine::Renderer2D` | `BENGINE_2D` | SDL canvas, images and text. Still pulls in audio for existing projects. |
-| `bEngine::Files` | Always | C++23 file I/O and UTF-8 paths. Usable without a window. |
 | `bEngine::VisualNovel` | Built when linked | Windowless scripts, playback clock, skip-read, history rewind, saves and migration. Depends only on C++23 and Files. |
 | `bEngine::VisualNovel2D` | `BENGINE_2D` | A [ready-made reader](Docs/VisualNovel.md#接入通用阅读器) with stage, dialogue box, quick menu, choices, history and save screens. |
 | `bEngine::Inventory` | Built when linked | Item catalog, weight-limited bags, item piles in the world and text saves. No rendering dependency. Depends only on C++23. |
@@ -173,8 +293,11 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 
 `BENGINE_2D`, `BENGINE_AUDIO` and `BENGINE_CHARACTER` are off by default. A default 3D project keeps using `bEngine::Engine`. For 2D only, turn `BENGINE_3D` off explicitly. The character module brings in GLM and Jolt. Gamepad input and menu navigation don't need it.
 
+<details>
+<summary><b>Source layout</b></summary>
+
 | Folder | Main entry points and conventions |
-|---|---|
+| --- | --- |
 | [Core](Engine/Core) | `readFile` limits file length. `writeFileReplacing` writes a temporary file in the same folder, then replaces the original. Use one writer per path. Callers handle errors. `Utf8.hpp` decodes strictly and slices by code point. |
 | [Platform](Engine/Platform) | `basePath` and `prefPath` give the program and user folders. Each frame, dispatch with `Window::pollEvent` or collect with `Window::events`. Both share one queue. `Gamepad` manages a single active controller. `MenuStick` supports repeat and return-to-center navigation. `ActionLatch` switches actions such as crouch between hold and toggle. |
 | [UI](Engine/UI) | Navigation provides hit testing, focus wrapping, slider steps and timers. MenuInput unifies keyboard, mouse, gamepad and window focus. Drawing2D provides aligned layout and the paper plane marker. |
@@ -186,12 +309,28 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | [Samples](Samples) and [Tests](Tests) | Sandbox owns the sandbox shortcuts. Tide shows the visual novel flow. The window tests and sandbox shortcut tests run separately. |
 | [Tools](Tools) and [Resources](Resources) | Project font scripts reuse `SubsetFont.py`. The shared wordmark path is in the CMake variable `BENGINE_WORDMARK`. The runtime file is still named `Wordmark.png`. |
 
+</details>
+
 ### Customization
 
 - The window layer only reports close, redraw and fullscreen events. The application decides what keys do. [Sandbox/Controls.cpp](Samples/Sandbox/Controls.cpp) shows how the sandbox maps Esc, W, wireframe, time of day and similar actions. `FreeCamera::update` takes a `CameraInput` and a `Movement`.
 - `RendererOptions::applicationName` sets the Vulkan application name. For custom post-processing, set `BENGINE_SHADER_Post`. SPIR-V and DXIL compile from the same source file. `BENGINE_SURFACE_VELOCITY` turns on material motion vectors in both C++ and Slang. `BENGINE_FLOAT_UI` selects floating-point UI targets.
+- 3D applications can reuse the [weather, volumetric cloud and global illumination interfaces](Docs/Environment.md). The application supplies the weather sequence, scene bounds, lights and art parameters.
 - After changes to build scripts or shared headers, reconfigure CMake and rebuild. If a game builds part of its code as a hot-reload module, rebuild the module and the executable together.
 
-## License
+## Documentation
+
+The detailed guides are in Simplified Chinese.
+
+| Guide | Covers |
+| --- | --- |
+| [Environment](Docs/Environment.md) | Weather cycles, volumetric clouds, rain and global illumination |
+| [RTX](Docs/RTX.md) | DLSS, FSR, frame generation, Reflex and ray-traced reflections |
+| [Automatic LOD](Docs/AutoLOD.md) | How LOD levels are generated and chosen |
+| [Visual novel](Docs/VisualNovel.md) | Building, integrating the reader and writing scripts |
+
+## Contributing and license
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 bEngine is licensed under the [Apache License 2.0](LICENSE). When you distribute bEngine or a program built with it, include `LICENSE` and [NOTICE](NOTICE). `cmake --install` copies them into the `Licenses` folder as `bEngine.txt` and `bEngine-NOTICE.txt`. Third-party components and sample assets keep their own licenses, listed in [THIRD_PARTY.md](THIRD_PARTY.md).
