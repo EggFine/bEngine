@@ -167,7 +167,7 @@ float3 lightSurface(Varying input, float3 base, float3 n, float3 eye, float faci
         PointLight light = lighting.lights[j];
         float3 L = light.positionRadius.xyz-input.world;
         float d2 = max(dot(L,L),0.001);
-        float falloff = saturate(1-d2/(light.positionRadius.w*light.positionRadius.w));
+        float falloff = saturate(1-d2/(light.positionRadius.w*light.positionRadius.w))*spotCone(light.spot,L);
         float3 l = L*rsqrt(d2);
         float nlLocal = saturate(dot(n,l));
         float nhLocal = saturate(dot(n,normalize(view+l)));

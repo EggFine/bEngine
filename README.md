@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>A modular game engine written in C++23</b><br>
-  Vulkan 3D rendering · SDL3 2D and visual novels · Jolt character movement · Inventory
+  Vulkan 3D rendering | SDL3 2D and visual novels | Jolt character movement | Inventory
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
+  <b>English</b> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -49,7 +49,8 @@ Each part builds as its own module, so a 2D game never pulls in Vulkan and a hea
 **3D rendering**
 - Vulkan 1.3 and Slang. Static glTF 2.0 scenes with metallic-roughness materials, normal, occlusion and emissive maps, and automatic LOD.
 - Linear FP16 HDR pipeline with bloom and tone mapping. HDR10 and scRGB output.
-- Dynamic sun and moon, weather cycles, volumetric clouds and probe-based global illumination.
+- Dynamic sun and moon, weather cycles, volumetric clouds and probe-based global illumination. Local lights can be point lights or spot lights.
+- A simple calendar with seasons, air temperature through the day and weather, and a felt temperature for wind, wet clothes and warmth.
 - Ray-traced shadows and reflections through Vulkan ray queries, with shadow-map and planar fallbacks.
 - On Windows x64: DLSS, DLAA, FSR, DLSS and FSR frame generation, and NVIDIA Reflex.
 
@@ -60,7 +61,7 @@ Each part builds as its own module, so a 2D game never pulls in Vulkan and a hea
 **Gameplay**
 - Jolt character movement with stairs, slopes, crouching, jumping and ledge climbing, and an orbiting follow camera.
 - XPBD cloth for garments.
-- An inventory module with an item catalog, weight-limited bags, item piles in the world and text saves. It has no rendering dependency.
+- An inventory module with slot-based storage, containers that keep their contents wherever they go, drag-and-drop moves, item piles in the world and text saves. It has no rendering dependency.
 
 **Tooling**
 - Dependencies are pinned and verified by SHA-256 at configure time. Nothing third-party is committed.
@@ -288,8 +289,8 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::Renderer2D` | `BENGINE_2D` | SDL canvas, images and text. Still pulls in audio for existing projects. |
 | `bEngine::VisualNovel` | Built when linked | Windowless scripts, playback clock, skip-read, history rewind, saves and migration. Depends only on C++23 and Files. |
 | `bEngine::VisualNovel2D` | `BENGINE_2D` | A [ready-made reader](Docs/VisualNovel.md#接入通用阅读器) with stage, dialogue box, quick menu, choices, history and save screens. |
-| `bEngine::Inventory` | Built when linked | Item catalog, weight-limited bags, item piles in the world and text saves. No rendering dependency. Depends only on C++23. |
-| `bEngine::Character` | `BENGINE_CHARACTER` | Jolt character movement, follow camera and an [XPBD cloth solver](Engine/Modules/Character/Cloth.hpp). Works with both renderers turned off. `Drive::jump` doubles as climb and checks once per press: it mounts a reachable flat top ahead, or jumps. Pressing it again in the air mounts a top within standing reach. |
+| `bEngine::Inventory` | Built when linked | Item catalog, slot runs with size limits, nested containers such as pockets and backpacks, drag-and-drop moves, item piles in the world and text saves. A dropped container keeps its contents. Single items carry a counter, such as rounds loaded. No rendering dependency. Depends only on C++23. |
+| `bEngine::Character` | `BENGINE_CHARACTER` | Jolt character movement, follow camera and an [XPBD cloth solver](Engine/Modules/Character/Cloth.hpp). Works with both renderers turned off. `Drive::jump` doubles as climb and checks once per press: it mounts a reachable flat top ahead, or jumps. Pressing it again in the air mounts a top within standing reach. `Drive::face` turns the body to the heading, for example while aiming, and `OrbitCamera::aim` eases the camera in over the shoulder. |
 
 `BENGINE_2D`, `BENGINE_AUDIO` and `BENGINE_CHARACTER` are off by default. A default 3D project keeps using `bEngine::Engine`. For 2D only, turn `BENGINE_3D` off explicitly. The character module brings in GLM and Jolt. Gamepad input and menu navigation don't need it.
 
@@ -302,10 +303,10 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | [Platform](Engine/Platform) | `basePath` and `prefPath` give the program and user folders. Each frame, dispatch with `Window::pollEvent` or collect with `Window::events`. Both share one queue. `Gamepad` manages a single active controller. `MenuStick` supports repeat and return-to-center navigation. `ActionLatch` switches actions such as crouch between hold and toggle. |
 | [UI](Engine/UI) | Navigation provides hit testing, focus wrapping, slider steps and timers. MenuInput unifies keyboard, mouse, gamepad and window focus. Drawing2D provides aligned layout and the paper plane marker. |
 | [Scene](Engine/Scene) and [Assets](Engine/Assets) | Scene defines data such as `Mesh` and `StaticScene`. Assets handles glTF parsing, transforms, decoding and LOD generation. |
-| [Renderer](Engine/Renderer) | `SceneView` is the per-frame input. `perspectiveView` takes a vertical field of view in radians. `LodSelection` picks LOD levels at runtime. `TemporalHistory` and `Daylight` manage frame history and lighting. |
+| [Renderer](Engine/Renderer) | `SceneView` is the per-frame input. `perspectiveView` takes a vertical field of view in radians. `LodSelection` picks LOD levels at runtime. `TemporalHistory` and `Daylight` manage frame history and lighting. A `PointLight` with a `spot` direction and cone lights only inside the cone, in every shader and in the global illumination bake. |
 | [RHI/Vulkan](Engine/RHI/Vulkan) | `VulkanRenderer.cpp` implements `be::Renderer`. Devices, swapchains, resources, drawing and readback stay in the backend. Each swapchain image owns its own present semaphore. See the [Vulkan synchronization guide](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html). |
 | [RHI/Presentation](Engine/RHI/Presentation) | `PresentationSession` coordinates native Vulkan presentation, Streamline and FidelityFX. The `Windows` folder holds the DXGI interop and D3D12 code. |
-| [Modules](Engine/Modules) | `be::character::Motor` and `OrbitCamera`, `be::inventory::Bag` and `Ground`, and `be::vn::Story` and `Playback` are independent of each other. Items store only ids and counts. Names, icons and effects come from the game. |
+| [Modules](Engine/Modules) | `be::character::Motor` and `OrbitCamera`, `be::inventory::Item` and `Ground`, and `be::vn::Story` and `Playback` are independent of each other. Items store ids, counts and nested contents. Names, icons, equipment rules and effects come from the game. |
 | [Samples](Samples) and [Tests](Tests) | Sandbox owns the sandbox shortcuts. Tide shows the visual novel flow. The window tests and sandbox shortcut tests run separately. |
 | [Tools](Tools) and [Resources](Resources) | Project font scripts reuse `SubsetFont.py`. The shared wordmark path is in the CMake variable `BENGINE_WORDMARK`. The runtime file is still named `Wordmark.png`. |
 
@@ -315,7 +316,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 
 - The window layer only reports close, redraw and fullscreen events. The application decides what keys do. [Sandbox/Controls.cpp](Samples/Sandbox/Controls.cpp) shows how the sandbox maps Esc, W, wireframe, time of day and similar actions. `FreeCamera::update` takes a `CameraInput` and a `Movement`.
 - `RendererOptions::applicationName` sets the Vulkan application name. For custom post-processing, set `BENGINE_SHADER_Post`. SPIR-V and DXIL compile from the same source file. `BENGINE_SURFACE_VELOCITY` turns on material motion vectors in both C++ and Slang. `BENGINE_FLOAT_UI` selects floating-point UI targets.
-- 3D applications can reuse the [weather, volumetric cloud and global illumination interfaces](Docs/Environment.md). The application supplies the weather sequence, scene bounds, lights and art parameters.
+- 3D applications can reuse the [weather, volumetric cloud and global illumination interfaces](Docs/Environment.md). The application supplies the weather sequence, scene bounds, lights and art parameters. `Environment/Climate.hpp` turns a `Calendar` and the current weather into a season and air temperature.
 - After changes to build scripts or shared headers, reconfigure CMake and rebuild. If a game builds part of its code as a hot-reload module, rebuild the module and the executable together.
 
 ## Documentation

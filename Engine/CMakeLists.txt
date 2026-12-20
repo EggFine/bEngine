@@ -57,6 +57,7 @@ target_sources(bEngine PRIVATE
     Assets/AutoLod.cpp
     Assets/Decoders.cpp
     Environment/Weather.cpp
+    Environment/Climate.cpp
     Environment/CloudField.cpp
     Environment/Irradiance.cpp
     Renderer/FreeCamera.cpp

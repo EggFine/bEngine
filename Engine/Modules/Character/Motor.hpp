@@ -22,6 +22,7 @@ struct Drive {
     // Pressed again in the air, it mounts a ledge within the standing reach.
     // Climb only mounts.
     bool jump{},climb{};
+    bool face{}; // Turn to the heading, also when standing or moving sideways, for example to aim.
 };
 struct Motion {
     glm::vec3 feet{}, velocity{};

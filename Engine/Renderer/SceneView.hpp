@@ -21,6 +21,9 @@ struct Sprite {
 struct PointLight {
     glm::vec4 positionRadius;
     glm::vec4 colorIntensity;
+    // A spot light: the unit direction it faces and the cosine of the outer half
+    // angle of its cone. Zero W, the default, lights in every direction.
+    glm::vec4 spot{};
 };
 
 struct SceneView {

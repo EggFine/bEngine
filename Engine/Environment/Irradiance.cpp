@@ -142,7 +142,14 @@ struct LightBins {
             const float cosine=glm::dot(hit.n,dir);
             if(cosine<=0||grid.trace(hit.air,dir,dist-.56f).albedo)continue;
             const float edge=1.f-d2/(radius*radius);
-            const float falloff=cosine*edge*edge/(.39f+d2/(scale*scale));
+            float cone=1;
+            if(light.spot.w>0){
+                // Matches spotCone in Material.slang.
+                const float inner=glm::mix(light.spot.w,1.f,.45f);
+                const float t=glm::clamp((glm::dot(-dir,vec3(light.spot))-light.spot.w)/std::max(inner-light.spot.w,1e-4f),0.f,1.f);
+                cone=t*t*(3-2*t);
+            }
+            const float falloff=cone*cosine*edge*edge/(.39f+d2/(scale*scale));
             sum+=vec3(light.colorIntensity)*(light.colorIntensity.w*falloff);
         }
         return sum;

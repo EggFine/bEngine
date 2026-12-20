@@ -8,7 +8,17 @@ struct PointLight
 {
     float4 positionRadius;
     float4 colorIntensity;
+    float4 spot; // Direction the light faces, and the cosine of the outer half angle. Zero W lights all around.
 };
+// 0 outside a spot light's cone, 1 inside its inner 45 percent, smooth between.
+float spotCone(float4 spot,float3 toLight)
+{
+    if(spot.w<=0)return 1;
+    float c=dot(-normalize(toLight),spot.xyz);
+    float inner=lerp(spot.w,1.,.45);
+    float t=saturate((c-spot.w)/max(inner-spot.w,1e-4));
+    return t*t*(3-2*t);
+}
 
 struct Lighting
 {

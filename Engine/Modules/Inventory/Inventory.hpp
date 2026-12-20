@@ -7,14 +7,27 @@
 #include <unordered_map>
 #include <vector>
 
-// Headless item containers for games. Depends only on C++23. Display names,
-// icons and effects stay in the game; the engine only stores ids and counts.
+// Headless item storage for games. Depends only on C++23. Display names,
+// icons, equipment rules and effects stay in the game. The engine stores ids,
+// counts and nested contents, and moves items between slots.
 namespace be::inventory {
 // Ids are lowercase ASCII words, digits and underscores so saves stay readable.
 struct ItemType {
     std::string id;
-    int stack=1;  // Most items in one stack.
-    int weight=1; // Capacity units per item. Zero-weight items always fit.
+    int stack=1; // Most items in one slot.
+    int size=1;  // Bulk class. A slot takes items up to its own size limit.
+    int slots=0; // Slots the item carries, such as pockets or a backpack. Zero for plain items.
+    int holds=1; // Largest size those slots accept.
+};
+
+// A stack in one slot. An item with slots keeps its contents wherever it goes:
+// in another slot, on the ground or in a save.
+struct Item {
+    int type=-1,count=0;
+    int state=0; // Per-item counter for single items, such as rounds loaded or charge left.
+    std::vector<Item> contents; // One entry per slot of the type. Empty slots have count 0.
+    bool empty() const {return count<=0;}
+    bool holding() const; // True when any slot of the contents is filled.
 };
 
 class Catalog {
@@ -23,54 +36,56 @@ public:
     int find(std::string_view id) const; // -1 when unknown.
     const ItemType& operator[](int index) const {return types_.at(size_t(index));}
     int size() const {return int(types_.size());}
+    Item make(int type,int count=1) const; // Containers get their empty slots. Clamped to the stack.
+    // A slot with this size limit can take the item. Items holding others never fit in a slot.
+    bool fits(const Item&,int limit) const;
 private:
     std::vector<ItemType> types_;
     std::unordered_map<std::string,int> index_;
 };
 
-struct Stack {int type=-1,count=0;};
-
-// Ordered stacks limited by total weight, such as pockets plus a backpack.
-class Bag {
-public:
-    explicit Bag(const Catalog& catalog,int capacity=0);
-    int capacity() const {return capacity_;}
-    void setCapacity(int units); // Contents stay when the capacity drops.
-    int load() const;
-    bool overloaded() const {return load()>capacity_;}
-    int room(int type) const; // How many more items of the type fit.
-    int add(int type,int count); // Tops up stacks of the type first. Returns the number added.
-    int take(size_t stack,int count); // Returns the number removed. Empty stacks are erased.
-    int count(int type) const;
-    std::span<const Stack> stacks() const {return stacks_;}
-    void sort(); // Catalog order. Partial stacks of one type merge.
-    void clear() {stacks_.clear();}
-    // "<n> <id> <count>...". Reading replaces the contents and ignores capacity.
-    // Unknown ids are skipped. Malformed input leaves the bag unchanged.
-    void write(std::ostream&) const;
-    bool read(std::istream&);
-private:
-    const Catalog* catalog_;
-    int capacity_;
-    std::vector<Stack> stacks_;
+// A run of slots that share one size limit, such as both hands or a backpack.
+struct Slots {
+    std::span<Item> items;
+    int limit=1;
 };
 
-struct Place {float x{},y{},z{};};
-struct Pile {int type=-1,count=0;Place at{};};
+// How many of the item the runs could take, topping up stacks first.
+int room(const Catalog&,std::span<const Slots>,const Item&);
+// Moves as much of the item as fits: first onto stacks of the same type in
+// run order, then into empty slots. Returns the number moved. The rest stays in `item`.
+int store(const Catalog&,std::span<const Slots>,Item& item);
+// Drag and drop between two slots. Merges a stack of the same type, moves into
+// an empty slot, or swaps when each item fits the other slot. Returns true on change.
+bool move(const Catalog&,Item& from,int fromLimit,Item& to,int toLimit);
+int count(std::span<const Slots>,int type);
+// Merges partial stacks and orders each run by catalog order, empty slots last.
+void sort(const Catalog&,std::span<const Slots>);
 
-// Items lying in the world, such as authored pickups and dropped items.
+// "<id>[@<state>] <count> <slots> <item or ->...". Unknown ids read as empty slots.
+// Malformed input returns false and leaves the item unchanged.
+void write(const Catalog&,std::ostream&,const Item&);
+bool read(const Catalog&,std::istream&,Item&);
+
+struct Place {float x{},y{},z{};};
+struct Pile {Item item;Place at{};};
+
+// Items lying in the world, such as authored pickups, dropped items and a
+// dropped backpack with everything still inside.
 class Ground {
 public:
     explicit Ground(const Catalog& catalog):catalog_(&catalog){}
-    // Joins a pile of the same type within `merge` metres.
-    void place(int type,int count,Place at,float merge=.45f);
+    // Plain stacks join a pile of the same type within `merge` metres. Containers never merge.
+    void place(Item item,Place at,float merge=.45f);
     // Piles within `reach` metres horizontally and `height` vertically, nearest first.
     std::vector<size_t> nearby(Place from,float reach,float height) const;
-    int pickUp(size_t pile,Bag&); // Moves what fits. Returns the number moved.
-    int drop(Bag&,size_t stack,int count,Place at);
+    int pickUp(size_t pile,std::span<const Slots>); // Moves what fits. Returns the number moved.
+    Item take(size_t pile); // Removes the whole pile.
+    Item& item(size_t pile) {return piles_.at(pile).item;}
+    void erase(size_t pile); // Removes the pile, for example after it was emptied in place.
     std::span<const Pile> piles() const {return piles_;}
     void clear() {piles_.clear();}
-    // "<n> <id> <count> <x> <y> <z>...", with the same rules as Bag.
+    // "<n> (<item> <x> <y> <z>)...", with the same rules as Item.
     void write(std::ostream&) const;
     bool read(std::istream&);
 private:

@@ -89,7 +89,7 @@ RainOutput fragmentMain(Streak i){
         float4 lamp=lighting.lights[j].positionRadius;
         float3 delta=lamp.xyz-i.world;
         float d2=dot(delta,delta);
-        float f=saturate(1.-d2/(lamp.w*lamp.w));
+        float f=saturate(1.-d2/(lamp.w*lamp.w))*spotCone(lighting.lights[j].spot,delta);
         light+=lighting.lights[j].colorIntensity.rgb*(lighting.lights[j].colorIntensity.w*f*f/(.62+d2));
     }
     o.color=float4(light,a*core*(tail+glint*.45*i.optics.z));

@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>用 C++23 编写的模块化游戏引擎</b><br>
-  Vulkan 3D 渲染 · SDL3 2D 与视觉小说 · Jolt 角色运动 · 背包系统
+  Vulkan 3D 渲染 | SDL3 2D 与视觉小说 | Jolt 角色运动 | 背包系统
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <b>简体中文</b>
+  <a href="README.md">English</a> | <b>简体中文</b>
 </p>
 
 <p align="center">
@@ -49,7 +49,8 @@
 **3D 渲染**
 - Vulkan 1.3 与 Slang。支持 glTF 2.0 静态场景，金属度与粗糙度材质，法线、环境遮蔽和自发光贴图，以及自动 LOD。
 - 线性 FP16 HDR 管线，带亮部扩散和色调映射，可输出 HDR10 与 scRGB。
-- 动态日月、天气循环、体积云和基于探针的全局光照。
+- 动态日月、天气循环、体积云和基于探针的全局光照。局部光源可以是点光源，也可以是聚光灯。
+- 简单的日历和季节，气温随昼夜和天气变化，还能算出考虑风、湿衣服和保暖的体感温度。
 - 基于 Vulkan 光线查询的光追阴影与反射，设备不支持时回退到阴影贴图和平面倒影。
 - Windows x64 上支持 DLSS、DLAA、FSR、DLSS 与 FSR 帧生成，以及 NVIDIA Reflex。
 
@@ -60,7 +61,7 @@
 **玩法**
 - Jolt 角色运动，支持楼梯、斜坡、蹲下、跳跃和攀爬，配有环绕跟随相机。
 - 用于服装的 XPBD 布料。
-- 背包模块，含物品目录、按负重限制的背包、世界中的物品堆和文本存档，不依赖渲染。
+- 背包模块，按格子存放物品。容器无论放到哪里都带着里面的东西。支持拖拽移动、世界中的物品堆和文本存档，不依赖渲染。
 
 **工程**
 - 依赖固定版本，配置时按 SHA-256 校验，第三方内容不进版本库。
@@ -288,8 +289,8 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::Renderer2D` | `BENGINE_2D` | SDL 画布、图像和文字。为兼容已有项目继续传递音频依赖。 |
 | `bEngine::VisualNovel` | 按链接需求构建 | 无窗口的剧本、播放时钟、已读快进、历史回退、存读档和迁移。仅依赖 C++23 与 Files。 |
 | `bEngine::VisualNovel2D` | `BENGINE_2D` | [可直接接入的阅读器](Docs/VisualNovel.md#接入通用阅读器)，含舞台、对话框、快捷栏、分支、回看和存档界面。 |
-| `bEngine::Inventory` | 按链接需求构建 | 无渲染依赖的物品目录、按负重限制的背包、世界中的物品堆，以及文本存读档。仅依赖 C++23。 |
-| `bEngine::Character` | `BENGINE_CHARACTER` | Jolt 角色运动、跟随相机和 [XPBD 布料求解器](Engine/Modules/Character/Cloth.hpp)，可在关闭两种渲染器时使用。`Drive::jump` 兼作攀爬，每次按下只判断一次：面前有可达的平顶时攀上，否则起跳。空中再按一次可攀上面前的平顶，可达高度与站立时相同。 |
+| `bEngine::Inventory` | 按链接需求构建 | 物品目录、带尺寸限制的格子、口袋和背包这类可嵌套的容器、拖拽移动、世界中的物品堆，以及文本存读档。放下的容器保留里面的东西。单件物品可带一个计数，比如枪里装了几发子弹。不依赖渲染，仅依赖 C++23。 |
+| `bEngine::Character` | `BENGINE_CHARACTER` | Jolt 角色运动、跟随相机和 [XPBD 布料求解器](Engine/Modules/Character/Cloth.hpp)，可在关闭两种渲染器时使用。`Drive::jump` 兼作攀爬，每次按下只判断一次：面前有可达的平顶时攀上，否则起跳。空中再按一次可攀上面前的平顶，可达高度与站立时相同。`Drive::face` 让身体转向指定方向（比如瞄准时），`OrbitCamera::aim` 让镜头平滑拉近到肩后。 |
 
 `BENGINE_2D`、`BENGINE_AUDIO`、`BENGINE_CHARACTER` 默认关闭。默认 3D 项目沿用 `bEngine::Engine`。若只需 2D，请显式关闭 `BENGINE_3D`。启用角色模块会引入 GLM 和 Jolt。仅靠手柄输入与菜单导航无需启用它。
 
@@ -302,10 +303,10 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | [Platform](Engine/Platform) | `basePath` 与 `prefPath` 提供程序和用户目录。每帧使用 `Window::pollEvent` 逐条分发，或用 `Window::events` 汇总。两者共享同一队列。`Gamepad` 管理单个活动手柄，`MenuStick` 支持连发和回中两种导航方式。`ActionLatch` 让蹲下等动作在按住和切换之间切换。 |
 | [UI](Engine/UI) | Navigation 提供命中、焦点循环、滑块步进和计时。MenuInput 统一处理键鼠、手柄和窗口焦点，Drawing2D 提供对齐排版和纸飞机标记。 |
 | [Scene](Engine/Scene) 与 [Assets](Engine/Assets) | 前者定义 `Mesh`、`StaticScene` 等数据，后者负责 glTF 解析、变换、解码和 LOD 生成。 |
-| [Renderer](Engine/Renderer) | `SceneView` 是每帧的数据入口。`perspectiveView` 接收弧度制垂直视场角。`LodSelection` 负责运行时选级，`TemporalHistory` 和 `Daylight` 各自管理帧历史和光照。 |
+| [Renderer](Engine/Renderer) | `SceneView` 是每帧的数据入口。`perspectiveView` 接收弧度制垂直视场角。`LodSelection` 负责运行时选级，`TemporalHistory` 和 `Daylight` 各自管理帧历史和光照。给 `PointLight` 设置 `spot` 方向和锥角后，它只照亮锥形范围内，所有着色器和全局光照烘焙都遵守这一点。 |
 | [RHI/Vulkan](Engine/RHI/Vulkan) | `VulkanRenderer.cpp` 实现 `be::Renderer`，设备、交换链、资源、绘制与读回保留在后端。每张交换链图像单独持有呈现信号量，参见 [Vulkan 同步指南](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html)。 |
 | [RHI/Presentation](Engine/RHI/Presentation) | `PresentationSession` 协调 Vulkan 原生呈现、Streamline 与 FidelityFX，`Windows` 子目录包含 DXGI 互操作和 D3D12 相关实现。 |
-| [Modules](Engine/Modules) | `be::character::Motor`、`OrbitCamera`、`be::inventory::Bag`、`Ground` 与 `be::vn::Story`、`Playback` 互相独立。物品只记录 id 和数量，名称、图标和效果由游戏提供。 |
+| [Modules](Engine/Modules) | `be::character::Motor`、`OrbitCamera`、`be::inventory::Item`、`Ground` 与 `be::vn::Story`、`Playback` 互相独立。物品只记录 id、数量和内含物品，名称、图标、装备规则和效果由游戏提供。 |
 | [Samples](Samples) 与 [Tests](Tests) | Sandbox 管理沙盒快捷键，Tide 展示视觉小说流程。窗口测试和沙盒快捷键测试单独运行。 |
 | [Tools](Tools) 与 [Resources](Resources) | `SubsetFont.py` 供项目字体脚本复用。共用标志通过 CMake 变量 `BENGINE_WORDMARK` 取路径，运行文件仍名为 `Wordmark.png`。 |
 
@@ -315,7 +316,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 
 - 窗口层只报告关闭、重绘和全屏事件，按键做什么由应用决定。[Sandbox/Controls.cpp](Samples/Sandbox/Controls.cpp) 演示了沙盒如何解释 Esc、W、线框和日照等动作。`FreeCamera::update` 接收 `CameraInput` 和 `Movement`。
 - `RendererOptions::applicationName` 指定 Vulkan 应用名。自定义后处理设置 `BENGINE_SHADER_Post`，SPIR-V 与 DXIL 使用同一个源文件。材质运动矢量由 `BENGINE_SURFACE_VELOCITY` 同时控制 C++ 和 Slang。浮点 UI 目标由 `BENGINE_FLOAT_UI` 控制。
-- 3D 应用可复用[天气、体积云和全局光照接口](Docs/Environment.md)。天气序列、场景边界、灯光和美术参数由应用提供。
+- 3D 应用可复用[天气、体积云和全局光照接口](Docs/Environment.md)。天气序列、场景边界、灯光和美术参数由应用提供。`Environment/Climate.hpp` 根据 `Calendar` 和当前天气算出季节和气温。
 - 构建脚本或共享头变化后重新运行 CMake 配置并重建项目。游戏若把部分代码编成热重载模块，模块和主程序需要一同重建。
 
 ## 文档

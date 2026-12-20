@@ -13,13 +13,14 @@ void OrbitCamera::update(const Motor& world,glm::vec2 radians,float dt,bool cut)
     ready=true;
     const auto damp=[&](float a,float b,float k){return snap?b:b+(a-b)*std::exp(-k*dt);};
     shoulder=damp(shoulder,side,12.f);
-    const float aim=p.feet.y+(1.52f-.61f*p.stance)*stature;
-    height=std::clamp(damp(height,aim,p.grounded?15.f:25.f),aim-.18f,aim+.14f);
+    closeness=damp(closeness,std::clamp(aim,0.f,1.f),10.f);
+    const float level=p.feet.y+(1.52f-.61f*p.stance)*stature;
+    height=std::clamp(damp(height,level,p.grounded?15.f:25.f),level-.18f,level+.14f);
     const glm::vec3 center{p.feet.x,height,p.feet.z};
-    const glm::vec3 offset=glm::vec3(std::cos(yaw),0,std::sin(yaw))*(.54f*shoulder);
+    const glm::vec3 offset=glm::vec3(std::cos(yaw),0,std::sin(yaw))*((.54f+.1f*closeness)*shoulder);
     constexpr float r=.135f;
     const auto anchor=center+offset*world.sweep(center,center+offset,r).fraction;
-    const float desired=(3.04f-.75f*p.stance)*(.4f+.6f*stature);
+    const float desired=(3.04f-.75f*p.stance)*(.4f+.6f*stature)*(1.f-.5f*closeness);
     const glm::vec3 back=-forward();
     const float limit=desired*world.sweep(anchor,anchor+back*desired,r).fraction;
     boom=std::min(limit,damp(boom,limit,6.3f));

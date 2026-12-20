@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
             static_cast<spdlog::logger*>(ptr)->info("{}", msg);
         }, log.get());
         struct ResetLog { ~ResetLog() { SDL_SetLogOutputFunction(nullptr, nullptr); } } reset;
-        be::Window window("海风来信  ·  bEngine", smoke ? canvas : initialSize());
+        be::Window window("海风来信  |  bEngine", smoke ? canvas : initialSize());
         be::Renderer2D renderer(window, canvas);
         Game game(renderer, assets, source.empty() ? assets / "Tide.vn" : source, profile, !source.empty());
         if (smoke) {

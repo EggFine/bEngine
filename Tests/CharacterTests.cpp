@@ -161,6 +161,17 @@ int main(){
     m.reset({});walk(m,{{1,1},0,true});
     check(s.speed>5&&s.speed<5.24f,"normalized sprint",s.speed);
     check(stick({.02f,.03f})==glm::vec2{}&&glm::length(stick({1,1}))<=1.001f,"stick deadzone");
+    // Facing the heading: strafing to the right keeps the character turned to 1.2 rad.
+    m.reset({});walk(m,{{1,0},1.2f,false,false,false,false,true},1);
+    check(std::abs(std::remainder(s.facing-1.2f,6.2831853f))<.01f&&s.speed>2,"face the heading while strafing",s.facing);
+    {
+        // Aiming eases the follow camera in over the shoulder.
+        OrbitCamera wide,close;close.aim=1;
+        m.reset({});
+        for(int i=0;i<60;++i){wide.update(m,{},1.f/60);close.update(m,{},1.f/60);}
+        const auto head=s.feet+glm::vec3(0,1.5f,0);
+        check(glm::distance(close.eye,head)<glm::distance(wide.eye,head)*.7f,"aim pulls the camera in",close.boom);
+    }
     m.load(1,std::array{Box{{0,1,-1},{8,1,.1f}}});
     m.reset({});walk(m,{{1,1}},2);
     check(s.feet.z>-.64f&&s.feet.x>2.85f,"wall slide",s.feet.x);

@@ -193,7 +193,8 @@ struct Motor::Impl {
         const auto delta=dir*speed-horizontal;
         const float accel=!p.grounded?4.8f:(glm::dot(dir,horizontal)<=0?18.5f:12.6f);
         horizontal+=delta*std::min(1.f,accel*dt/std::max(.0001f,glm::length(delta)));
-        if(glm::length(dir)>.05f){
+        if(drive.face)p.facing+=glm::clamp(std::remainder(drive.heading-p.facing,6.2831853f),-dt*14.f,dt*14.f);
+        else if(glm::length(dir)>.05f){
             const float angle=std::atan2(dir.x,-dir.y);
             p.facing+=glm::clamp(std::remainder(angle-p.facing,6.2831853f),-dt*9.6f,dt*9.6f);
         }

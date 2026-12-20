@@ -1,3 +1,4 @@
+#include "Environment/Climate.hpp"
 #include "Environment/Irradiance.hpp"
 #include "Environment/Weather.hpp"
 #include "Scene/Mesh.hpp"
@@ -20,6 +21,19 @@ void slab(Mesh& mesh,float y,glm::vec3 tint){
 }
 }
 int main()try{
+    {
+        // Seasons, the daily curve and weather.
+        Calendar cal;
+        const Weather clear{0,.8f,0,.003f,{0,0}},storm{1,1.2f,1,.01f,{12,4}};
+        const auto d=date(cal,9.25);
+        check(d.day==9&&d.season==Season::Winter&&d.dayOfSeason==1&&std::abs(d.progress-.3125f)<1e-4f,"Calendar date");
+        check(date(cal,16.).season==Season::Summer&&date(cal,12.5).season==Season::Spring&&date(cal,5).season==Season::Autumn,"Seasons wrap after a year");
+        check(airTemperature(cal,2,15,clear)>airTemperature(cal,2,4,clear)+8,"Afternoon is warmer than dawn");
+        check(airTemperature(cal,2,15,clear)>30&&airTemperature(cal,10,15,clear)<12,"Summer is warm, winter cold");
+        check(std::abs(airTemperature(cal,3.999,12,clear)-airTemperature(cal,4.001,12,clear))<.05f,"Seasons blend at the boundary");
+        check(airTemperature(cal,2,15,storm)<airTemperature(cal,2,15,clear)-4,"Rain and wind cool the afternoon");
+        check(feelsLike(5,10,1,0)<feelsLike(5,0,0,0)-6&&feelsLike(5,0,0,6)==11.f,"Wind chill, wet clothes and warmth");
+    }
     Weather clear{.14f,.5f,0,.002f,{3,1}},storm{1,1.2f,1,.018f,{7,4}};
     WeatherCycle cycle({{clear,14,4},{storm,8,4}},10);
     check(cycle.duration()==30,"cycle duration");
