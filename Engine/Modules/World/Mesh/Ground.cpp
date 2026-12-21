@@ -75,10 +75,13 @@ Patch patch(Generator& world, Tile tile) {
     const int64_t span = p.step * Patch::Cells;
     p.features = gather(world, p.ox, p.oz, p.ox + span, p.oz + span, tile.level);
     p.heights.resize(size_t(Patch::Stride * Patch::Stride));
+    p.still.resize(p.heights.size());
     for (int j = -1; j <= Patch::Points; ++j)
         for (int i = -1; i <= Patch::Points; ++i) {
             const int64_t x = p.ox + i * p.step, z = p.oz + j * p.step;
-            int32_t h = world.sample(x, z).height;
+            const Sample s = world.sample(x, z);
+            int32_t h = s.height;
+            p.still[Patch::index(i, j)] = s.still ? s.level : INT32_MIN;
             for (const auto& road : p.features.corridors) h = shaped(h, road, x, z);
             p.heights[Patch::index(i, j)] = h;
         }

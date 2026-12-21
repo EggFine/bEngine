@@ -88,8 +88,8 @@ struct Range {
 // Texture coordinates are metres from the tile's origin, `uv` = (x, z), so a
 // texture runs on across tiles when its repeat divides 64 m. On Asphalt, Lane
 // and Ballast `uv1` holds metres to the right of the centre line and metres
-// along the road, for lane markings and tracks. Tangents point east. Vertex
-// colour is white.
+// along the road, for lane markings and tracks; on rivers the same downstream,
+// and zero on lakes and the sea. Tangents point east. Vertex colour is white.
 struct TileMesh {
     Tile tile;
     std::vector<Vertex> vertices;

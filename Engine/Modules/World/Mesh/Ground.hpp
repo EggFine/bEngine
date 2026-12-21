@@ -16,6 +16,7 @@ struct Patch {
     int64_t ox = 0, oz = 0; // South-west corner, decimetres.
     int64_t step = 0;       // Between points, decimetres.
     std::vector<int32_t> heights; // Centimetres.
+    std::vector<int32_t> still;   // Level of the lake or sea at a point, centimetres, or INT32_MIN.
     Features features;
     std::vector<std::vector<uint16_t>> over; // Areas that cover part of a cell, in order.
 

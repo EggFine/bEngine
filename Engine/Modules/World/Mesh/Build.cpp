@@ -2,6 +2,7 @@
 #include "Modules/World/Mesh/Ground.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 
 namespace be::world::mesh {
@@ -52,19 +53,20 @@ bool alongGrid(const Patch& p, glm::dvec2 a, glm::dvec2 b) {
 // grid. Where it stands above what lies beyond an edge, a kerb closes the step.
 void piece(const Patch& p, Assembler& parts, const Polygon& ring, const Area* on, Surface bare) {
     const Surface s = on ? on->surface : bare;
+    const bool solid = s != Surface::Water;
     const uint64_t salt = on ? uint64_t(on - p.features.areas.data()) + 1 : 0;
     const auto vertex = [&](glm::dvec2 q) {
         Vertex v = dressed(lifted(q, p.lie(on, q)), p.slope(q));
         if (on && on->road) v.uv1 = {float(cross(q - on->origin, on->along)), float(on->start + glm::dot(q - on->origin, on->along))};
         // Shared between the pieces of one area, by position to the millimetre.
         const uint64_t key = (uint64_t(1) << 63) ^ (salt << 46) ^ (uint64_t(std::llround(q.x * 1000)) << 23) ^ uint64_t(std::llround(q.y * 1000));
-        return parts.shared(s, true, key, v);
+        return parts.shared(s, solid, key, v);
     };
     const uint32_t first = vertex(ring[0]);
     uint32_t last = vertex(ring[1]);
     for (size_t k = 2; k < ring.size(); ++k) {
         const uint32_t next = vertex(ring[k]);
-        parts.triangle(s, true, first, last, next);
+        parts.triangle(s, solid, first, last, next);
         last = next;
     }
     if (p.level > 0) return;
@@ -124,6 +126,43 @@ void bridge(const Patch& p, Assembler& parts, const Deck& deck) {
     box(deck.half - Wall, deck.half, 0, Tall, Surface::Concrete);
 }
 
+// The surface of a river, cut at the rim of the tile. A finger's breadth
+// under its level, so that it does not flicker where it runs into a lake.
+void river(const Patch& p, Assembler& parts, const Stream& w) {
+    const double size = p.metres() * Patch::Cells;
+    const Polygon tile = {{0, 0}, {size, 0}, {size, size}, {0, size}};
+    Polygon q = w.ring;
+    for (size_t k = 0; k < 4 && !q.empty(); ++k) q = leftOf(q, tile[k], tile[(k + 1) % 4]);
+    if (q.empty()) return;
+    const glm::dvec2 along = glm::normalize(w.b - w.a);
+    uint32_t first = 0;
+    for (size_t k = 0; k < q.size(); ++k) {
+        Vertex v = dressed(lifted(q[k], w.height(q[k]) - 0.01), {0, 1, 0});
+        v.uv1 = {float(cross(q[k] - w.a, along)), float(w.start + glm::dot(q[k] - w.a, along))};
+        const uint32_t n = parts.loose(Surface::Water, false, v);
+        if (k == 0) first = n;
+        if (k >= 2) parts.triangle(Surface::Water, false, first, n - 1, n);
+    }
+}
+
+// Lakes and the sea lie level over every cell that has a wet corner; the
+// shore is where the ground comes up through them.
+void lakes(const Patch& p, Assembler& parts) {
+    for (int j = 0; j < Patch::Cells; ++j)
+        for (int i = 0; i < Patch::Cells; ++i) {
+            const int32_t level = std::max({p.still[Patch::index(i, j)], p.still[Patch::index(i + 1, j)], p.still[Patch::index(i, j + 1)], p.still[Patch::index(i + 1, j + 1)]});
+            if (level == INT32_MIN) continue;
+            const auto corner = [&](int a, int b) {
+                glm::vec3 at = p.position(a, b);
+                at.y = float(level) / 100.0f;
+                return parts.shared(Surface::Water, false, (uint64_t(uint32_t(level)) << 32) | Patch::index(a, b), dressed(at, {0, 1, 0}));
+            };
+            const uint32_t sw = corner(i, j), se = corner(i + 1, j), ne = corner(i + 1, j + 1), nw = corner(i, j + 1);
+            parts.triangle(Surface::Water, false, sw, se, ne);
+            parts.triangle(Surface::Water, false, sw, ne, nw);
+        }
+}
+
 } // namespace
 
 TileMesh Mesher::build(Tile tile) {
@@ -159,6 +198,8 @@ TileMesh Mesher::build(Tile tile) {
             }
         }
     for (const Deck& d : p.features.decks) bridge(p, parts, d);
+    for (const Stream& w : p.features.streams) river(p, parts, w);
+    lakes(p, parts);
 
     // Skirts hang from the rim, facing out, in the colour of the cell inside.
     const auto skirt = [&](int ai, int aj, int bi, int bj, int ci, int cj) {

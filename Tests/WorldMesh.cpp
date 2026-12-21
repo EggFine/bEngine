@@ -207,6 +207,67 @@ void roads(Generator& g) {
     check(sunk < 0, "A bridge lies under water");
 }
 
+// The water surface over a point of a level 0 tile; the highest if several.
+bool afloat(const TileMesh& t, float x, float z, float& y) {
+    bool found = false;
+    for (const Range& r : t.ranges) {
+        if (r.surface != Surface::Water) continue;
+        for (uint32_t k = r.firstIndex; k < r.firstIndex + r.indexCount; k += 3) {
+            const glm::vec3 &a = t.vertices[t.indices[k]].position, &b = t.vertices[t.indices[k + 1]].position, &c = t.vertices[t.indices[k + 2]].position;
+            const float den = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
+            if (std::abs(den) < 1e-7f) continue;
+            const float u = ((x - a.x) * (c.z - a.z) - (c.x - a.x) * (z - a.z)) / den, w = ((b.x - a.x) * (z - a.z) - (x - a.x) * (b.z - a.z)) / den;
+            if (u < -1e-4f || w < -1e-4f || u + w > 1.0001f) continue;
+            const float h = a.y + (b.y - a.y) * u + (c.y - a.y) * w;
+            y = found ? std::max(y, h) : h;
+            found = true;
+        }
+    }
+    return found;
+}
+
+// Where the layout has water there is a surface at its level with the bed
+// under it, and just outside the banks stand above it.
+void water(Generator& g) {
+    Mesher m(g);
+    int64_t wet = 0, shores = 0, high = 0, lakes = 0;
+    double worst = 0;
+    const auto look = [&](int64_t gx, int64_t gz) {
+        const WorldPos centre = WorldPos::at(gx, gz);
+        const TileMesh t = m.build(centre.chunk);
+        be::det::Rng rng(be::det::child(uint64_t(gx), uint64_t(gz)));
+        for (int k = 0; k < 40; ++k) {
+            const WorldPos p{centre.chunk, rng.range(0, ChunkSize - 1), rng.range(0, ChunkSize - 1)};
+            const Sample s = g.sample(p);
+            float y;
+            const bool over = afloat(t, float(p.x) / 10, -float(p.z) / 10, y);
+            const float ground = m.height(p);
+            if (s.water) {
+                ++wet, lakes += s.still;
+                check(over, "Water without a surface");
+                worst = std::max(worst, double(std::abs(y - float(s.level) / 100)));
+            } else if (over) {
+                ++shores;
+                high += y > ground + 0.05f; // Water over ground the layout calls dry.
+            }
+        }
+    };
+    const auto segments = g.rivers(-20, -20, 20, 20);
+    for (size_t k = 0; k < segments.size(); k += std::max<size_t>(1, segments.size() / 40)) {
+        int64_t x[5], z[5];
+        g.riverLine(segments[k], x, z);
+        look(x[2], z[2]);
+    }
+    for (int64_t z = -20, found = 0; z <= 20 && found < 20; ++z)
+        for (int64_t x = -20; x <= 20 && found < 20; ++x)
+            if (g.sample(x * 12000, z * 12000).still) ++found, look(x * 12000, z * 12000);
+    std::printf("Water: %lld points in rivers and lakes (%lld in lakes), the surface at most %.2f m off its level; %lld of %lld shore points flooded\n",
+                (long long)wet, (long long)lakes, worst, (long long)high, (long long)shores);
+    check(wet > 100 && lakes > 20, "Too little water to tell");
+    check(worst < 0.4, "Water stands at the wrong level");
+    check(high * 5 < std::max<int64_t>(shores, 5), "Water spills over its banks");
+}
+
 void timing(Generator& g) {
     Mesher m(g);
     const Settlement town = place(g, Region::OldCity, SettlementKind::City);
@@ -250,12 +311,27 @@ int main(int argc, char** argv) {
             obj(g, argv[2], "new_city", place(g, Region::NewCity, SettlementKind::City));
             obj(g, argv[2], "town", place(g, Region::Town, SettlementKind::Town));
             obj(g, argv[2], "village", place(g, Region::Jungle, SettlementKind::Village));
+            // Where a road bridges a river, and a lake shore.
+            Settlement at;
+            for (int64_t k = 0; k < 400 && !at.gx; ++k)
+                for (const Link* l : g.links(k % 20 - 10, k / 20 - 10))
+                    for (size_t i = 1; i + 1 < l->points.size(); ++i)
+                        if ((l->points[i].flags & Bridge) && g.sample((l->points[i].gx + l->points[i + 1].gx) / 2, (l->points[i].gz + l->points[i + 1].gz) / 2).stream > 12)
+                            at.gx = l->points[i].gx, at.gz = l->points[i].gz;
+            obj(g, argv[2], "bridge", at);
+            at = {};
+            for (int64_t k = 0; k < 40000 && !at.gx; ++k) {
+                const int64_t x = (k % 200 - 100) * 3000, z = (k / 200 - 100) * 3000;
+                if (g.sample(x, z).still && !g.sample(x + 1500, z).water) at.gx = x + 700, at.gz = z;
+            }
+            obj(g, argv[2], "lake", at);
             return 0;
         }
         shape(g);
         seams(g);
         heights(g);
         roads(g);
+        water(g);
         timing(g);
         std::printf("World mesh tests passed.\n");
         return 0;

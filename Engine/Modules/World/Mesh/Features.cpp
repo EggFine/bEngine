@@ -1,6 +1,7 @@
 #include "Modules/World/Mesh/Features.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <tuple>
 #include <utility>
 
@@ -108,7 +109,50 @@ std::vector<std::pair<double, double>> crossings(Generator& world, const Box& bo
     return spans;
 }
 
+// Rivers near the rectangle. Close by they are surfaces of their own that
+// tuck into the banks; further off the grid is too coarse to show a bed, so
+// they are painted on the ground.
+void addRivers(Generator& world, const Box& box, int level, Features& out, std::vector<Area>& painted) {
+    const auto node = [](int64_t v) { return floorDiv(v, RiverCell); };
+    for (const RiverSegment& r : world.rivers(node(box.x0) - 2, node(box.z0) - 2, node(box.x1) + 2, node(box.z1) + 2)) {
+        if (level == 2 && r.flow < RoadCulvertFlow) continue; // Creeks.
+        int64_t x[5], z[5];
+        world.riverLine(r, x, z);
+        const double half = double(r.width) / 20 + (level == 0 ? 0.3 : 0);
+        double run = 0;
+        for (int i = 0; i < 4; ++i) {
+            const glm::dvec2 a = box.at(x[i], z[i]), b = box.at(x[i + 1], z[i + 1]);
+            const double length = glm::length(b - a), start = run;
+            run += length;
+            if (length < 0.05 || !box.near(x[i], z[i], x[i + 1], z[i + 1], r.width)) continue;
+            // Streams under a city run in pipes.
+            if (!world.sample((x[i] + x[i + 1]) / 2, (z[i] + z[i + 1]) / 2).water) continue;
+            const glm::dvec2 d = (b - a) / length;
+            // Rounded at its ends, which closes the bends and the confluences.
+            Polygon ring;
+            for (int k = 0; k < 10; ++k) {
+                const double turn = 3.14159265358979 * (k < 5 ? double(k) / 4 - 0.5 : double(k - 5) / 4 + 0.5);
+                ring.push_back((k < 5 ? b : a) + (d * std::cos(turn) + left(d) * std::sin(turn)) * half);
+            }
+            if (level > 0) {
+                Area w;
+                w.ring = std::move(ring), w.surface = Surface::Water;
+                w.road = true, w.origin = a, w.along = d, w.start = start;
+                painted.push_back(std::move(w));
+                continue;
+            }
+            const auto height = [&](int k) { return double(r.levelA + int64_t(r.levelB - r.levelA) * k / 4) / 100; };
+            out.streams.push_back({std::move(ring), a, b, height(i), height(i + 1), start});
+        }
+    }
+}
+
 } // namespace
+
+double Stream::height(glm::dvec2 p) const {
+    const glm::dvec2 d = b - a;
+    return ha + (hb - ha) * std::clamp(glm::dot(p - a, d) / glm::dot(d, d), 0.0, 1.0);
+}
 
 Polygon Deck::ring() const {
     const glm::dvec2 side = left(glm::normalize(b - a)) * half;
@@ -130,7 +174,8 @@ Features gather(Generator& world, int64_t x0, int64_t z0, int64_t x1, int64_t z1
     std::vector<const Link*> links = world.linksNear(x0 - reach - 100, z0 - reach - 100, x1 + reach + 100, z1 + reach + 100);
     constexpr int Rank[LinkKindCount] = {2, 0, 1};
     std::ranges::sort(links, {}, [&](const Link* l) { return std::tuple(Rank[int(l->kind)], l->from, l->to); });
-    std::vector<Area> roads, carriageways, lanes, pavements;
+    std::vector<Area> roads, carriageways, lanes, pavements, water;
+    addRivers(world, box, level, out, water);
     for (const Link* l : links) addLink(box, *l, out, roads);
 
     // Streets of towns and villages.
@@ -178,7 +223,7 @@ Features gather(Generator& world, int64_t x0, int64_t z0, int64_t x1, int64_t z1
         }
     // Carriageways cross everything, and alleys cross pavements.
     const glm::dvec2 size = box.at(x1, z1);
-    for (auto* group : {&roads, &carriageways, &lanes, &pavements})
+    for (auto* group : {&roads, &carriageways, &lanes, &pavements, &water})
         for (Area& r : *group) {
             r.low = r.high = r.ring.front();
             for (const glm::dvec2& p : r.ring) r.low = glm::min(r.low, p), r.high = glm::max(r.high, p);

@@ -40,12 +40,22 @@ struct Deck {
     double height(glm::dvec2 p) const;
 };
 
+// A stretch of river surface, falling from a to b.
+struct Stream {
+    Polygon ring;
+    glm::dvec2 a{}, b{};
+    double ha = 0, hb = 0; // Metres above sea level.
+    double start = 0;      // Metres from the head of its segment.
+    double height(glm::dvec2 p) const;
+};
+
 struct Features {
     // Grouped by road, so that each road shapes the ground once, by its
     // nearest stretch.
     std::vector<std::vector<Corridor>> corridors;
     std::vector<Area> areas;
     std::vector<Deck> decks;
+    std::vector<Stream> streams; // At level 0; further off rivers are areas.
 };
 
 // The features that matter to a rectangle of decimetres at a level of detail.
