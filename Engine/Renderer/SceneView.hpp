@@ -54,6 +54,9 @@ struct SceneView {
     std::span<const glm::mat4> previousPose{};
     uint32_t diagnostic{}; // Application-defined debug visualization, zero for normal rendering.
     bool occlusionCulling = true; // GPU occlusion culling of placed parts. Off for diagnostics and A/B timing.
+    // Per-part culling, level of detail and draw commands on the GPU, where the
+    // device allows it. Off records them on the CPU, for diagnostics and A/B timing.
+    bool gpuDriven = true;
     // Further skinned characters. Each holds ActorJoints transforms, current and
     // previous frame, read by materials whose `palette` names it.
     static constexpr size_t ActorJoints=64,MaxActors=8;

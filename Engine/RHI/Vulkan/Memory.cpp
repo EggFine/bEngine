@@ -142,6 +142,87 @@ std::unique_ptr<Buffer> uploadBuffer(Context& ctx, const void* data, vk::DeviceS
     return gpu;
 }
 
+namespace {
+// Frames that may still read a buffer replaced now: the frames in flight,
+// and one more for the copy recorded at the next flush.
+constexpr uint64_t RetireFrames = 3;
+}
+
+DeviceTable::DeviceTable(Context& ctx, vk::BufferUsageFlags usage, vk::DeviceSize bytes)
+    : ctx_(ctx), usage_(usage|vk::BufferUsageFlagBits::eTransferDst|vk::BufferUsageFlagBits::eTransferSrc),
+      size_(std::max<vk::DeviceSize>(bytes,256)) {
+    buffer_=std::make_unique<Buffer>(ctx_,size_,usage_,Access::Device);
+}
+
+DeviceTable::~DeviceTable() = default;
+
+void DeviceTable::reserve(vk::DeviceSize bytes) {
+    if (bytes<=size_) return;
+    const auto grown=std::max(bytes,size_+size_/2);
+    auto next=std::make_unique<Buffer>(ctx_,grown,usage_,Access::Device);
+    // Two growths before a flush copy straight from the oldest contents. The
+    // buffer in between was never used by the GPU.
+    if (!source_) { source_=std::move(buffer_); sourceSize_=size_; }
+    buffer_=std::move(next);
+    size_=grown;
+}
+
+void DeviceTable::write(vk::DeviceSize offset, const void* data, vk::DeviceSize bytes) {
+    if (!bytes) return;
+    if (offset+bytes>size_) throw std::out_of_range("Device table write outside allocation");
+    const auto from=vk::DeviceSize(bytes_.size());
+    bytes_.resize(bytes_.size()+size_t(bytes));
+    std::memcpy(bytes_.data()+from,data,size_t(bytes));
+    // Consecutive slots written in order become one copy.
+    if (!ops_.empty()) {
+        auto& last=ops_.back();
+        if (!last.fill && last.offset+last.bytes==offset && last.from+last.bytes==from) { last.bytes+=bytes; return; }
+    }
+    ops_.push_back({offset,bytes,from,0,false});
+}
+
+void DeviceTable::fill(vk::DeviceSize offset, vk::DeviceSize bytes, uint32_t value) {
+    if (!bytes) return;
+    if (offset%4 || bytes%4 || offset+bytes>size_) throw std::out_of_range("Device table fill outside allocation");
+    if (!ops_.empty()) {
+        auto& last=ops_.back();
+        if (last.fill && last.value==value && last.offset+last.bytes==offset) { last.bytes+=bytes; return; }
+    }
+    ops_.push_back({offset,bytes,0,value,true});
+}
+
+void DeviceTable::flush(vk::CommandBuffer cmd, Buffer& staging, vk::DeviceSize& at, uint64_t frame) {
+    using Stage=vk::PipelineStageFlagBits2;
+    using Mask=vk::AccessFlagBits2;
+    if (source_) {
+        // The previous frame may still write the old contents from shaders.
+        const vk::MemoryBarrier2 written(Stage::eComputeShader|Stage::eCopy|Stage::eClear,Mask::eShaderStorageWrite|Mask::eTransferWrite,
+                                         Stage::eCopy,Mask::eTransferRead);
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(written));
+        cmd.copyBuffer(source_->handle(),buffer_->handle(),vk::BufferCopy(0,0,sourceSize_));
+        retired_.push_back({frame,std::move(source_)});
+        if (!ops_.empty()) {
+            const vk::MemoryBarrier2 copied(Stage::eCopy,Mask::eTransferWrite,Stage::eCopy|Stage::eClear,Mask::eTransferWrite);
+            cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(copied));
+        }
+    }
+    if (!bytes_.empty()) staging.write(bytes_.data(),bytes_.size(),size_t(at));
+    std::vector<vk::BufferCopy> copies;
+    for (const auto& op : ops_) {
+        if (op.fill) cmd.fillBuffer(buffer_->handle(),op.offset,op.bytes,op.value);
+        else copies.emplace_back(at+op.from,op.offset,op.bytes);
+    }
+    if (!copies.empty()) cmd.copyBuffer(staging.handle(),buffer_->handle(),copies);
+    at+=vk::DeviceSize(bytes_.size());
+    at=(at+15)&~vk::DeviceSize(15);
+    ops_.clear();
+    bytes_.clear();
+}
+
+void DeviceTable::release(uint64_t frame) {
+    std::erase_if(retired_,[&](const Old& o){return o.frame+RetireFrames<=frame;});
+}
+
 std::unique_ptr<Buffer> uploadMesh(Context& ctx, const Mesh& mesh, bool rayCapable) {
     const vk::DeviceSize bytes = mesh.vertices.size() * sizeof(Vertex) +
         (mesh.indices.size() + mesh.lodIndices.size()) * sizeof(uint32_t);

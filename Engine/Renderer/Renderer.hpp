@@ -27,13 +27,16 @@ struct PassWork {
 // The latest finished frame, in milliseconds. GPU passes stay zero on devices
 // without timestamp queries. `record` is the CPU time spent recording it.
 // `draws` counts drawn parts; `calls` counts the draw commands that carried them.
+// Culling is the GPU's per-part culling and command generation, with the
+// part store's updates; it stays zero where the CPU records the commands.
 struct FrameTimings {
-    enum Pass {Atmosphere,SunShadow,MovingShadow,Mirrors,Prepass,Scene,Post,Passes};
-    static constexpr std::array<const char*,Passes> names{"Atmosphere","Sun shadow","Moving shadow","Mirrors","Depth prepass","Scene","Post"};
+    enum Pass {Culling,Atmosphere,SunShadow,MovingShadow,Mirrors,Prepass,Scene,Post,Passes};
+    static constexpr std::array<const char*,Passes> names{"Culling","Atmosphere","Sun shadow","Moving shadow","Mirrors","Depth prepass","Scene","Post"};
     std::array<float,Passes> gpu{};
     float gpuTotal{},record{};
     uint32_t draws{},calls{};
-    std::array<uint32_t,Passes> passDraws{},passTriangles{}; // Submitted per pass, before GPU culling.
+    std::array<uint32_t,Passes> passDraws{},passTriangles{}; // Submitted per pass, before GPU occlusion culling.
+    bool gpuDriven{}; // The GPU chose the parts and wrote the commands.
     // Counted where pipeline statistics are available: the moving shadow and
     // mirror passes whole, the scene pass after its depth prepass. Scene
     // fragments over rendered pixels is the overdraw.
@@ -70,7 +73,7 @@ struct RendererOptions {
     bool rayReflections=false;
     std::string applicationName = "bEngine";
     bool reverseDepth=false; // Pair with the same option on perspectiveView.
-    uint32_t streamedParts=0; // Room for parts added with Renderer::addChunk.
+    uint32_t streamedParts=0; // Room reserved for parts added with Renderer::addChunk. Zero: no streaming.
     bool externalPresentation() const {return multiplier>1 || fsrGeneration || fsr!=FsrMode::Off || reflex!=LatencyMode::Off;}
     bool needsNvidia() const {return multiplier>1 || reflex!=LatencyMode::Off || upscaling!=DlssMode::Native;}
 };
@@ -105,13 +108,17 @@ public:
     void reloadScene(const Mesh&);
     void reloadAtlas(const std::filesystem::path& image);
     // Streaming. A chunk is a set of parts added and removed while the scene
-    // runs, up to RendererOptions::streamedParts at a time. Its parts use the
-    // scene mesh's geometry and materials, like the mesh's own parts; placed
-    // ones (positive drawDistance) need world bounds and are culled. Changes
-    // never wait for the GPU: a removed part's slot is reused once no frame in
-    // flight can read it. Call between frames. reloadScene removes every chunk.
-    // Not yet streamed: ray query scenes and irradiance. Set
-    // Mesh::farShadowRadius for a distant shadow map that follows the camera.
+    // runs. Room grows past RendererOptions::streamedParts as needed, which
+    // must be positive to stream at all. Its parts use the scene mesh's
+    // geometry and materials, like the mesh's own parts; placed ones (positive
+    // drawDistance) need world bounds and are culled. Changes never wait for
+    // the GPU: they reach it at the start of the next frame, and a removed
+    // part's slot is reused once no frame in flight can read it. Where the
+    // device allows, the GPU culls the parts and writes their draw commands,
+    // so the CPU's work per frame follows the number of chunks, not parts.
+    // Call between frames. reloadScene removes every chunk. Not yet streamed:
+    // ray query scenes and irradiance. Set Mesh::farShadowRadius for a
+    // distant shadow map that follows the camera.
     uint32_t addChunk(std::span<const DrawRange> parts);
     void removeChunk(uint32_t chunk);
     [[nodiscard]] size_t streamedParts() const; // Parts in chunks now.

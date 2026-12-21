@@ -50,13 +50,6 @@ struct Parameters {
     std::array<uint32_t,8> maps; // Texture array indices: base, metallic-roughness, normal, occlusion, emission.
 };
 static_assert(sizeof(Parameters) == 256 && offsetof(Parameters, mapping) == 64 && offsetof(Parameters, maps) == 224);
-struct DrawRecord {
-    glm::vec4 originHeight;
-    glm::vec2 placement;
-    uint32_t material, flags;
-    glm::vec4 sphere;
-};
-static_assert(sizeof(DrawRecord) == 48);
 
 vk::SamplerAddressMode address(Wrap w) {
     if (w == Wrap::Mirror) return vk::SamplerAddressMode::eMirroredRepeat;
@@ -233,17 +226,10 @@ void Materials::filterMirrors(vk::CommandBuffer cmd,uint32_t layers) const {
                  Layout::eColorAttachmentOptimal,Stage::eColorAttachmentOutput,AccessMask::eColorAttachmentWrite);
 }
 
-namespace {
-// Only placed parts have world bounds that hold every frame; the margin
-// matches the CPU frustum test's allowance for wind and jitter.
-DrawRecord recordOf(const DrawRange& p) {
-    return {p.originHeight,p.placement,p.material,p.drawDistance>0?1u:0u,glm::vec4(p.center,p.radius+.38f)};
-}
-} // namespace
-
-void Materials::writeRecord(uint32_t slot, const DrawRange& part) {
-    const auto record = recordOf(part);
-    records->write(&record,sizeof(record),size_t(slot)*sizeof(DrawRecord));
+void Materials::bindRecords(uint32_t frame, vk::Buffer records) {
+    const vk::DescriptorBufferInfo info(records,0,VK_WHOLE_SIZE);
+    const vk::WriteDescriptorSet write(scenes[frame],0,0,1,vk::DescriptorType::eStorageBuffer,nullptr,&info);
+    device.updateDescriptorSets(write,{});
 }
 
 void Materials::invalidateNear() {
@@ -252,7 +238,7 @@ void Materials::invalidateNear() {
     nearStep=nearChunks=0;
 }
 
-Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKHR acceleration, uint32_t streamed):atmosphere(ctx,mesh) {
+Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKHR acceleration):atmosphere(ctx,mesh) {
     if (!ctx.bindless) throw std::runtime_error("Scene materials need descriptor indexing (partially bound sampled image arrays)");
     const auto limits = ctx.gpu.getProperties().limits;
     // Leave room for the frame and UI sets, which share the per-stage sampler limit.
@@ -262,7 +248,7 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
     uploadTextures(ctx,*this,mesh);
     if (images.size()>textureLimit) throw std::runtime_error("Scene has more textures than the device can bind");
     const auto count = uint32_t(mesh.materials.size());
-    const auto device = *ctx.device;
+    device = *ctx.device;
     std::vector<Parameters> uniforms(count);
 
     shadow = std::make_unique<ImageResource>(ctx,vk::Extent2D(shadowSize,shadowSize),ctx.depthFormat,
@@ -306,23 +292,20 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
     vk::DescriptorSetLayoutBindingFlagsCreateInfo flagInfo(bindingFlags);
     layout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{}.setBindings(bindings).setPNext(&flagInfo));
     const auto textures = uint32_t(images.size());
-    const std::array sizes{vk::DescriptorPoolSize(Type::eStorageBuffer,2),
-                           vk::DescriptorPoolSize(Type::eCombinedImageSampler,2+textures)};
-    pool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo({},1,sizes));
+    const std::array sizes{vk::DescriptorPoolSize(Type::eStorageBuffer,2*FramesInFlight),
+                           vk::DescriptorPoolSize(Type::eCombinedImageSampler,(2+textures)*FramesInFlight)};
+    pool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo({},FramesInFlight,sizes));
+    const std::array<uint32_t,FramesInFlight> variableCounts=[&]{std::array<uint32_t,FramesInFlight> a{};a.fill(textures);return a;}();
     vk::DescriptorSetVariableDescriptorCountAllocateInfo variable;
-    variable.descriptorSetCount = 1;
-    variable.pDescriptorCounts = &textures;
-    scene = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(*pool,*layout).setPNext(&variable)).front();
+    variable.setDescriptorCounts(variableCounts);
+    const std::vector<vk::DescriptorSetLayout> sceneLayouts(FramesInFlight,*layout);
+    const auto allocated = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(*pool,sceneLayouts).setPNext(&variable));
+    std::copy(allocated.begin(),allocated.end(),scenes.begin());
 
     size_t environment = mesh.textures.size();
 
     for (uint32_t i=0;i<count;++i) {
         const Material& m = mesh.materials[i];
-        alpha.push_back(m.alpha);
-        unlit.push_back(m.unlit);
-        animated.push_back(m.animatedCaster);
-        prepass.push_back(m.depthPrepass && (m.alpha==AlphaMode::Opaque || m.alpha==AlphaMode::Mask));
-        reflectable.push_back(!m.waterSurface&&!m.unlit&&m.alpha!=AlphaMode::Blend);
         if (m.environment && m.textures[0]>=0) {
             environment = size_t(m.textures[0]);
             panorama = true;
@@ -336,19 +319,10 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
         for (uint32_t j=0;j<5;++j)
             params.maps[j] = m.textures[j]<0 ? uint32_t(mesh.textures.size())+(j==2?1u:0u) : uint32_t(m.textures[j]);
     }
-    std::vector<DrawRecord> draws;
-    draws.reserve(mesh.parts.size()+streamed);
-    for (const auto& p : mesh.parts) draws.push_back(recordOf(p));
-    draws.resize(mesh.parts.size()+streamed);
     using BufferUse = vk::BufferUsageFlagBits;
     parameters = uploadBuffer(ctx,uniforms.data(),uniforms.size()*sizeof(Parameters),BufferUse::eStorageBuffer);
-    // Streamed slots are written in place, so the table lives in memory the CPU can map.
-    if (streamed) {
-        records = std::make_unique<Buffer>(ctx,draws.size()*sizeof(DrawRecord),BufferUse::eStorageBuffer,Access::Stream);
-        records->write(draws.data(),draws.size()*sizeof(DrawRecord));
-    } else records = uploadBuffer(ctx,draws.data(),draws.size()*sizeof(DrawRecord),BufferUse::eStorageBuffer);
-    {
-        const vk::DescriptorBufferInfo recordInfo(records->handle(),0,VK_WHOLE_SIZE);
+    // Binding 0, the draw records, is written by bindRecords.
+    for (const auto scene : scenes) {
         const vk::DescriptorBufferInfo surfaceInfo(parameters->handle(),0,VK_WHOLE_SIZE);
         const vk::DescriptorImageInfo sun(*shadowSampler,shadow->view(),Layout::eDepthStencilReadOnlyOptimal);
         const vk::DescriptorImageInfo moving(*shadowSampler,movingShadow?movingShadow->view():shadow->view(),
@@ -356,8 +330,7 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
         std::vector<vk::DescriptorImageInfo> maps;
         for (uint32_t t=0;t<textures;++t)
             maps.emplace_back(*samplers[t],images[t]->view(),Layout::eShaderReadOnlyOptimal);
-        const std::array writes{vk::WriteDescriptorSet(scene,0,0,1,Type::eStorageBuffer,nullptr,&recordInfo),
-                                vk::WriteDescriptorSet(scene,1,0,1,Type::eStorageBuffer,nullptr,&surfaceInfo),
+        const std::array writes{vk::WriteDescriptorSet(scene,1,0,1,Type::eStorageBuffer,nullptr,&surfaceInfo),
                                 vk::WriteDescriptorSet(scene,2,0,1,Type::eCombinedImageSampler,&sun),
                                 vk::WriteDescriptorSet(scene,3,0,1,Type::eCombinedImageSampler,&moving),
                                 vk::WriteDescriptorSet(scene,4,0,textures,Type::eCombinedImageSampler,maps.data())};

@@ -31,6 +31,46 @@ private:
     vk::DeviceSize capacity_{};
 };
 
+// A device-local buffer that grows and takes CPU updates in command order.
+// Writes and fills are staged, then recorded by flush at the start of the
+// next frame, after the copy that carries the old contents into a grown
+// buffer. Callers only update ranges no frame in flight reads, so updates
+// never wait for the GPU. A replaced buffer lives until the frames that may
+// read it have finished; descriptors that name the table are written again
+// each frame.
+class DeviceTable final {
+public:
+    DeviceTable(Context&, vk::BufferUsageFlags, vk::DeviceSize bytes);
+    ~DeviceTable();
+    DeviceTable(const DeviceTable&) = delete;
+    DeviceTable& operator=(const DeviceTable&) = delete;
+
+    vk::Buffer handle() const { return buffer_->handle(); }
+    vk::DeviceSize size() const { return size_; }
+    // Grows to at least `bytes`, by at least half again, keeping the contents.
+    void reserve(vk::DeviceSize bytes);
+    void write(vk::DeviceSize offset, const void* data, vk::DeviceSize bytes);
+    void fill(vk::DeviceSize offset, vk::DeviceSize bytes, uint32_t value); // Multiples of four bytes.
+    [[nodiscard]] vk::DeviceSize staged() const { return bytes_.size(); }
+    [[nodiscard]] bool pending() const { return source_ || !ops_.empty(); }
+    // Records the growth copy, a transfer barrier, then the staged updates,
+    // whose bytes go into `staging` from `at`. The caller makes the transfer
+    // writes visible to their readers.
+    void flush(vk::CommandBuffer, Buffer& staging, vk::DeviceSize& at, uint64_t frame);
+    void release(uint64_t frame); // Frees replaced buffers no frame in flight can read.
+
+private:
+    Context& ctx_;
+    vk::BufferUsageFlags usage_;
+    std::unique_ptr<Buffer> buffer_, source_; // `source_`: the previous buffer while its copy is pending.
+    vk::DeviceSize size_{}, sourceSize_{};
+    struct Op { vk::DeviceSize offset, bytes, from; uint32_t value; bool fill; };
+    std::vector<Op> ops_;
+    std::vector<std::byte> bytes_;
+    struct Old { uint64_t frame; std::unique_ptr<Buffer> buffer; };
+    std::vector<Old> retired_;
+};
+
 std::unique_ptr<Buffer> uploadMesh(Context&, const Mesh&, bool rayCapable);
 void upload(Context&, const std::function<void(vk::CommandBuffer)>&);
 // Device-local copy of immutable data, read by shaders after the upload returns.

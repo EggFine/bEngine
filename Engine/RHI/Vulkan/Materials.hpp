@@ -5,14 +5,14 @@
 
 namespace be::vulkan {
 
-// Immutable descriptor sets are shared by both in-flight frames. One scene set
-// holds every part's draw record, every material and every texture, so scene
-// draws need no per-draw bindings and can come from indirect buffers.
+// One scene set per frame in flight holds every part's draw record, every
+// material and every texture, so scene draws need no per-draw bindings and
+// can come from indirect buffers. The draw records belong to the renderer's
+// part store, whose table grows: each frame binds the table it reads.
 struct Materials final {
-    // `streamed` reserves draw record slots after the mesh's own parts.
-    Materials(Context&, const Mesh&, vk::AccelerationStructureKHR, uint32_t streamed = 0);
-    // A draw record for one slot. Only for slots no frame in flight reads.
-    void writeRecord(uint32_t slot, const DrawRange&);
+    Materials(Context&, const Mesh&, vk::AccelerationStructureKHR);
+    // Each frame, before its draws: only for a frame whose earlier work has finished.
+    void bindRecords(uint32_t frame, vk::Buffer records);
     // Static casters changed: rebuild the near cache over the next frames,
     // keeping the ready slot until then.
     void invalidateNear();
@@ -24,7 +24,6 @@ struct Materials final {
     vk::UniqueImageView mirrorAttachment;
     void filterMirrors(vk::CommandBuffer cmd,uint32_t layers) const;
     vk::UniqueSampler mirrorSampler;
-    std::vector<bool> reflectable;
     glm::vec3 center{};
     float radius{};
     bool panorama{};
@@ -73,15 +72,14 @@ struct Materials final {
     float farHour{};
     std::unique_ptr<ImageResource> shadow, movingShadow;
     vk::UniqueSampler shadowSampler;
-    std::unique_ptr<Buffer> parameters, records;
+    std::unique_ptr<Buffer> parameters;
     std::vector<std::unique_ptr<ImageResource>> images;
     std::vector<vk::UniqueSampler> samplers;
     uint32_t textureLimit{}; // Upper bound of the texture array. Fixed per device, so reloaded scenes keep the layout.
     vk::UniqueDescriptorSetLayout layout;
     vk::UniqueDescriptorPool pool;
-    vk::DescriptorSet scene;
-    std::vector<AlphaMode> alpha;
-    std::vector<bool> unlit, animated, prepass;
+    vk::Device device;
+    std::array<vk::DescriptorSet,FramesInFlight> scenes{};
     std::array<std::unique_ptr<Buffer>,FramesInFlight> skyBuffers,actorBuffers;
     vk::UniqueDescriptorSetLayout skyLayout;
     vk::UniqueDescriptorPool skyPool;

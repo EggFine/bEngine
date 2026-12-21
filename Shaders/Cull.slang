@@ -1,8 +1,9 @@
-// GPU culling of indirect draw commands the CPU has already chosen. Each
-// command's first instance is its part. A command is either a whole part,
-// bounded by the sphere in its draw record, or one cluster of up to 128 of its
-// triangles, bounded by the cluster's sphere in vertex space. Culling only sets
-// instanceCount, so order, pipelines and LOD choices stay as recorded.
+// GPU culling of indirect draw commands already chosen, by the CPU or by the
+// scene culling kernels. Each command's first instance is its part. A command
+// is either a whole part, bounded by the sphere in its draw record, or one
+// cluster of up to 128 of its triangles, bounded by the cluster's sphere in
+// vertex space. Culling only sets instanceCount, so order, pipelines and LOD
+// choices stay as recorded.
 struct Command
 {
     uint indexCount;
@@ -10,6 +11,7 @@ struct Command
     uint firstIndex;
     int vertexOffset;
     uint firstInstance;
+    uint cluster; // ~0 for a whole part.
 };
 // Matches DrawRecord in Material.slang.
 struct DrawRecord
@@ -30,7 +32,7 @@ struct Cluster
     uint firstIndex, indexCount, pad0, pad1;
 };
 [[vk::binding(4,0)]] StructuredBuffer<Cluster> clusters;
-[[vk::binding(5,0)]] StructuredBuffer<uint> clusterOf; // Per command: its cluster, or ~0 for a whole part.
+[[vk::binding(5,0)]] StructuredBuffer<uint4> draws; // Commands the culling kernels wrote, per output.
 
 struct Cull
 {
@@ -41,7 +43,7 @@ struct Cull
     uint reverse;  // Reverse depth.
     float2 depthSize;
     uint levels;
-    uint pad;
+    uint drawn; // Read the command count from draws[drawn], unless ~0.
 };
 [[vk::push_constant]] ConstantBuffer<Cull> cull;
 
@@ -51,7 +53,7 @@ bool nearer(float a, float b) { return cull.reverse != 0 ? a >= b : a <= b; }
 static const float Margin = .38;
 float4 worldSphere(uint index, DrawRecord r)
 {
-    const uint c = clusterOf[index];
+    const uint c = commands[index].cluster;
     if (c == ~0u) return r.sphere;
     const float4 s = clusters[c].sphere;
     // Placed geometry: scale*(cos yaw, sin yaw) and a pivot, as Mesh.hpp documents.
@@ -118,7 +120,8 @@ bool unoccluded(float4 sphere)
 [numthreads(64,1,1)]
 void cullMain(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= cull.count) return;
+    const uint count = cull.drawn != ~0u ? draws[cull.drawn].x : cull.count;
+    if (id.x >= count) return;
     const uint index = cull.first + id.x;
     const uint p = commands[index].firstInstance;
     const DrawRecord r = records[p];

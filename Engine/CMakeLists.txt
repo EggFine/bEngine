@@ -77,6 +77,8 @@ target_sources(bEngine PRIVATE
     RHI/Vulkan/Memory.cpp
     RHI/Vulkan/Materials.cpp
     RHI/Vulkan/Occlusion.cpp
+    RHI/Vulkan/Parts.cpp
+    RHI/Vulkan/Culling.cpp
     RHI/Vulkan/Atmosphere.cpp
     RHI/Vulkan/Pipeline.cpp
     RHI/Vulkan/VulkanRenderer.cpp

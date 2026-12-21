@@ -18,7 +18,7 @@ struct Cull {
     glm::mat4 viewProjection;
     uint32_t first, count, mode, reverse;
     float width, height;
-    uint32_t levels, pad;
+    uint32_t levels, drawn;
 };
 static_assert(sizeof(Cull) == 96);
 
@@ -31,9 +31,7 @@ vk::UniquePipeline compute(vk::Device device, vk::PipelineLayout layout, const s
 vk::Extent2D half(vk::Extent2D e) { return {std::max(1u,(e.width+1)/2), std::max(1u,(e.height+1)/2)}; }
 } // namespace
 
-Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem::path& shaders,
-                     std::span<const vk::Buffer,FramesInFlight> commands, std::span<const vk::Buffer,FramesInFlight> clusterOf,
-                     vk::Buffer records, vk::Buffer clusters, size_t parts)
+Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem::path& shaders)
     : ctx_(ctx), swap_(swap), size_(half(swap.renderSize)) {
     const auto device = *ctx.device;
     // Six levels: a texel of the last covers 64 pixels. Larger rectangles read
@@ -53,9 +51,7 @@ Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem:
             {vk::ImageAspectFlagBits::eColor,0,levels_,0,1});
         cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(general));
     });
-    // Everything counts as visible until a final test says otherwise.
-    const std::vector<uint32_t> ones(std::max<size_t>(parts,1),1u);
-    visible_ = uploadBuffer(ctx,ones.data(),ones.size()*sizeof(uint32_t),vk::BufferUsageFlagBits::eStorageBuffer);
+    none_ = std::make_unique<Buffer>(ctx,16,vk::BufferUsageFlagBits::eStorageBuffer,Access::Device);
 
     using Type = vk::DescriptorType;
     const auto stage = vk::ShaderStageFlagBits::eCompute;
@@ -101,18 +97,24 @@ Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem:
         image(reduceSets_[FramesInFlight+l-1],0,Type::eSampledImage,*levelViews_[l-1],Layout::eGeneral);
         image(reduceSets_[FramesInFlight+l-1],1,Type::eStorageImage,*levelViews_[l],Layout::eGeneral);
     }
-    std::vector<vk::DescriptorBufferInfo> buffers;
-    buffers.reserve(5*FramesInFlight);
-    for (uint32_t f=0;f<FramesInFlight;++f) {
-        const std::array<std::pair<uint32_t,vk::Buffer>,5> bound{{{0,commands[f]},{1,records},{2,visible_->handle()},
-                                                                  {4,clusters},{5,clusterOf[f]}}};
-        for (const auto& [binding,buffer] : bound) {
-            buffers.emplace_back(buffer,0,VK_WHOLE_SIZE);
-            writes.emplace_back(cullSets_[f],binding,0,1,Type::eStorageBuffer,nullptr,&buffers.back());
-        }
-        image(cullSets_[f],3,Type::eSampledImage,pyramid_->view(),Layout::eGeneral);
-    }
+    for (uint32_t f=0;f<FramesInFlight;++f) image(cullSets_[f],3,Type::eSampledImage,pyramid_->view(),Layout::eGeneral);
     device.updateDescriptorSets(writes,{});
+}
+
+void Occlusion::bind(uint32_t frame, const Bindings& next) {
+    // Rewritten every time: a replaced buffer's handle may come back for another.
+    auto use=next;
+    if (!use.draws) use.draws=none_->handle();
+    bound_[frame]=use;
+    const std::array<std::pair<uint32_t,vk::Buffer>,5> bound{{{0,use.commands},{1,use.records},{2,use.visible},
+                                                              {4,use.clusters},{5,use.draws}}};
+    std::array<vk::DescriptorBufferInfo,5> buffers;
+    std::array<vk::WriteDescriptorSet,5> writes;
+    for (size_t k=0;k<bound.size();++k) {
+        buffers[k]=vk::DescriptorBufferInfo(bound[k].second,0,VK_WHOLE_SIZE);
+        writes[k]=vk::WriteDescriptorSet(cullSets_[frame],bound[k].first,0,1,vk::DescriptorType::eStorageBuffer,nullptr,&buffers[k]);
+    }
+    ctx_.device->updateDescriptorSets(writes,{});
 }
 
 void Occlusion::build(vk::CommandBuffer cmd, uint32_t frame) const {
@@ -146,28 +148,49 @@ void Occlusion::build(vk::CommandBuffer cmd, uint32_t frame) const {
     cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(after));
 }
 
-void Occlusion::cull(vk::CommandBuffer cmd, uint32_t frame, uint32_t first, uint32_t count, Mode mode,
-                     const glm::mat4& viewProjection) const {
-    if (!count) return;
+void Occlusion::begin(vk::CommandBuffer cmd, uint32_t frame, Mode mode, bool clear) const {
     // Earlier indirect reads and culling of these commands come first.
     const vk::MemoryBarrier2 before(Stage::eDrawIndirect|Stage::eComputeShader,Mask::eIndirectCommandRead|Mask::eShaderStorageRead|Mask::eShaderStorageWrite,
                                     Stage::eComputeShader|Stage::eClear,Mask::eShaderStorageRead|Mask::eShaderStorageWrite|Mask::eTransferWrite);
     cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(before));
-    if (mode == Final) {
+    if (mode == Final && clear) {
         // Parts become visible again only where a final test finds them.
-        cmd.fillBuffer(visible_->handle(),0,VK_WHOLE_SIZE,0);
+        cmd.fillBuffer(bound_[frame].visible,0,VK_WHOLE_SIZE,0);
         const vk::MemoryBarrier2 cleared(Stage::eClear,Mask::eTransferWrite,Stage::eComputeShader,Mask::eShaderStorageRead|Mask::eShaderStorageWrite);
         cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(cleared));
     }
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute,*cull_);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute,*cullPipelineLayout_,0,cullSets_[frame],{});
-    const Cull push{viewProjection,first,count,uint32_t(mode),uint32_t(ctx_.reverseDepth),
-                    float(swap_.renderSize.width),float(swap_.renderSize.height),levels_,0};
-    cmd.pushConstants(*cullPipelineLayout_,vk::ShaderStageFlagBits::eCompute,0,sizeof(push),&push);
-    cmd.dispatch((count+63)/64,1,1);
+}
+
+void Occlusion::end(vk::CommandBuffer cmd) const {
     const vk::MemoryBarrier2 after(Stage::eComputeShader,Mask::eShaderStorageWrite,
                                    Stage::eDrawIndirect|Stage::eComputeShader,Mask::eIndirectCommandRead|Mask::eShaderStorageRead);
     cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(after));
+}
+
+void Occlusion::cull(vk::CommandBuffer cmd, uint32_t frame, uint32_t first, uint32_t count, Mode mode,
+                     const glm::mat4& viewProjection, bool clear) const {
+    if (!count) return;
+    begin(cmd,frame,mode,clear);
+    const Cull push{viewProjection,first,count,uint32_t(mode),uint32_t(ctx_.reverseDepth),
+                    float(swap_.renderSize.width),float(swap_.renderSize.height),levels_,~0u};
+    cmd.pushConstants(*cullPipelineLayout_,vk::ShaderStageFlagBits::eCompute,0,sizeof(push),&push);
+    cmd.dispatch((count+63)/64,1,1);
+    end(cmd);
+}
+
+void Occlusion::cullDrawn(vk::CommandBuffer cmd, uint32_t frame, std::span<const Drawn> lists, Mode mode,
+                          const glm::mat4& viewProjection, bool clear) const {
+    if (lists.empty()) return;
+    begin(cmd,frame,mode,clear);
+    for (const auto& list : lists) {
+        const Cull push{viewProjection,list.first,0,uint32_t(mode),uint32_t(ctx_.reverseDepth),
+                        float(swap_.renderSize.width),float(swap_.renderSize.height),levels_,list.drawn};
+        cmd.pushConstants(*cullPipelineLayout_,vk::ShaderStageFlagBits::eCompute,0,sizeof(push),&push);
+        cmd.dispatchIndirect(bound_[frame].draws,vk::DeviceSize(list.drawn)*16+4);
+    }
+    end(cmd);
 }
 
 } // namespace be::vulkan
