@@ -26,6 +26,10 @@ target_include_directories(bEngineInventory PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
 target_compile_features(bEngineInventory PUBLIC cxx_std_23)
 bengine_target(bEngineInventory)
 
+# Generated content: each module lists its own sources.
+add_subdirectory(Modules/Building)
+add_subdirectory(Modules/World)
+
 if(BENGINE_CHARACTER)
     add_subdirectory(Modules/Character)
 endif()
