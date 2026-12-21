@@ -75,8 +75,12 @@ struct RendererOptions {
     bool reverseDepth=false; // Pair with the same option on perspectiveView.
     uint32_t streamedParts=0; // Room reserved for parts added with Renderer::addChunk. Zero: no streaming.
     // Room reserved for geometry uploaded while the scene runs. Past it the
-    // vertex and index buffers grow, copying what they hold in one frame.
+    // vertex and index buffers grow: in place where the device binds sparse
+    // memory, otherwise by copying what they hold in one frame.
     uint32_t streamedVertices=0, streamedIndices=0;
+    // Bytes of added textures copied in per frame. A larger texture comes in
+    // rows over several frames; at least one row goes each frame.
+    uint64_t textureUploadBytes=16ull<<20;
     bool externalPresentation() const {return multiplier>1 || fsrGeneration || fsr!=FsrMode::Off || reflex!=LatencyMode::Off;}
     bool needsNvidia() const {return multiplier>1 || reflex!=LatencyMode::Off || upscaling!=DlssMode::Native;}
 };
@@ -96,6 +100,12 @@ struct GeometryPlace {
         for (auto& l : part.lods) if (l.indexCount) l.firstIndex+=lodFirstIndex;
         return part;
     }
+};
+
+struct TextureStreaming {
+    size_t textures{};  // Added and not removed.
+    size_t pending{};   // Of those, not yet copied in.
+    uint64_t bytes{};   // Copied in since the scene loaded.
 };
 
 // The renderer owns its uploaded copy of the mesh. Window and loggers outlive it.
@@ -153,6 +163,24 @@ public:
     GeometryPlace addGeometry(const GeometryUpload&);
     void removeGeometry(uint32_t id);
     [[nodiscard]] size_t uploadedGeometry() const; // Uploads not yet removed and reused.
+    // Textures and materials added while a material scene runs. A texture
+    // gets a slot that materials name in Material::textures, after the
+    // mesh's own; a worker thread prepares it and frames copy it in within
+    // RendererOptions::textureUploadBytes, never waiting for the GPU. Until
+    // then the slot reads white, or a flat normal for BC5 textures. An added
+    // material gets an index chunk parts may name; it may use the mesh's
+    // textures or added ones. It cannot be an environment map, nor an
+    // animated caster unless the scene has one or a near shadow radius:
+    // both are decided at load. Remove a material once no
+    // chunk draws it, and a texture once no material uses it; both slots are
+    // reused once no frame in flight reads them. reconfigure keeps both;
+    // reloadScene removes both.
+    uint32_t addTexture(Texture);
+    void removeTexture(uint32_t slot);
+    [[nodiscard]] bool textureReady(uint32_t slot) const;
+    [[nodiscard]] TextureStreaming textureStreaming() const;
+    uint32_t addMaterial(const Material&);
+    void removeMaterial(uint32_t material);
     [[nodiscard]] size_t streamedParts() const; // Parts in chunks now.
     [[nodiscard]] uint64_t presentedFrames() const;
     [[nodiscard]] uint64_t renderedFrames() const;

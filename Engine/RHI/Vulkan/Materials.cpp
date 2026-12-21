@@ -1,10 +1,10 @@
 #include "RHI/Vulkan/Materials.hpp"
+#include "RHI/Vulkan/Textures.hpp"
 #include "Assets/TextureCook.hpp"
 
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <algorithm>
-#include <bit>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -50,44 +50,21 @@ struct Parameters {
     std::array<uint32_t,8> maps; // Texture array indices: base, metallic-roughness, normal, occlusion, emission.
 };
 static_assert(sizeof(Parameters) == 256 && offsetof(Parameters, mapping) == 64 && offsetof(Parameters, maps) == 224);
+// Texture slots the array leaves for textures added while the scene runs.
+constexpr uint32_t StreamedTextures = 16384;
+// Bytes of finished textures the worker may hold before frames copy them in.
+constexpr vk::DeviceSize StreamAhead = 96ull<<20;
 
-vk::SamplerAddressMode address(Wrap w) {
-    if (w == Wrap::Mirror) return vk::SamplerAddressMode::eMirroredRepeat;
-    if (w == Wrap::Clamp) return vk::SamplerAddressMode::eClampToEdge;
-    return vk::SamplerAddressMode::eRepeat;
-}
-
-void generateMips(vk::CommandBuffer cmd,vk::Image image,uint32_t width,uint32_t height,
-                  uint32_t levels,Layout from,Stage writer,AccessMask access) {
-    constexpr auto color = vk::ImageAspectFlagBits::eColor;
-    const auto barrier = [&](uint32_t level, uint32_t count, Layout from, Layout to,
-                             Stage src, AccessMask read, Stage dst, AccessMask write) {
-        vk::ImageMemoryBarrier2 b(src,read,dst,write,from,to,VK_QUEUE_FAMILY_IGNORED,
-            VK_QUEUE_FAMILY_IGNORED,image,{color,level,count,0,1});
-        cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(b));
-    };
-    // Only the base level was uploaded or rendered. Subsequent levels may
-    // still be sampled by the preceding frame when the atlas is shared.
-    if(levels>1)barrier(1,levels-1,Layout::eUndefined,Layout::eTransferDstOptimal,
-        Stage::eAllCommands,AccessMask::eMemoryRead,Stage::eBlit,AccessMask::eTransferWrite);
-    int32_t w = int32_t(width), h = int32_t(height);
-    for (uint32_t i=1;i<levels;++i) {
-        barrier(i-1,1,from,Layout::eTransferSrcOptimal,writer,access,Stage::eBlit,AccessMask::eTransferRead);
-        vk::ImageBlit region;
-        region.srcSubresource = vk::ImageSubresourceLayers(color,i-1,0,1);
-        region.dstSubresource = vk::ImageSubresourceLayers(color,i,0,1);
-        region.srcOffsets[1] = vk::Offset3D(w,h,1);
-        w = std::max(w/2,1);
-        h = std::max(h/2,1);
-        region.dstOffsets[1] = vk::Offset3D(w,h,1);
-        cmd.blitImage(image,Layout::eTransferSrcOptimal,image,Layout::eTransferDstOptimal,region,vk::Filter::eLinear);
-        from=Layout::eTransferDstOptimal;writer=Stage::eBlit;access=AccessMask::eTransferWrite;
-    }
-    if (levels>1) {
-        barrier(0,levels-1,Layout::eTransferSrcOptimal,Layout::eShaderReadOnlyOptimal,
-            Stage::eAllTransfer,AccessMask::eTransferRead,Stage::eFragmentShader,AccessMask::eShaderSampledRead);
-    }
-    barrier(levels-1,1,from,Layout::eShaderReadOnlyOptimal,writer,access,Stage::eFragmentShader,AccessMask::eShaderSampledRead);
+// Missing maps read the white texture, or the flat normal for slot 2; both
+// follow the mesh's own textures.
+Parameters parametersOf(const Material& m, uint32_t meshTextures) {
+    Parameters params{m.base,{m.emissive,m.cutoff},
+        {m.metallic,m.roughness,m.normalScale,m.occlusion},
+        {m.surfaceId!=0 ? m.surfaceId : (m.environment ? 2.f : float(m.unlit)),
+         float(m.doubleSided),float(m.uv1Mask|(m.palette<<8)),float(m.alpha)},m.mapping,{}};
+    for (uint32_t j=0;j<5;++j)
+        params.maps[j] = m.textures[j]<0 ? meshTextures+(j==2?1u:0u) : uint32_t(m.textures[j]);
+    return params;
 }
 
 void fillMipChain(vk::CommandBuffer cmd, vk::Image image, const Texture& t,
@@ -120,11 +97,6 @@ void copyLevels(vk::CommandBuffer cmd, vk::Image image, const Texture& t, vk::Bu
     cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(b));
 }
 
-vk::Format blockFormat(const Texture& t) {
-    if (t.format==TextureFormat::BC5) return vk::Format::eBc5UnormBlock;
-    return t.srgb ? vk::Format::eBc7SrgbBlock : vk::Format::eBc7UnormBlock;
-}
-
 void uploadTextures(Context& ctx, Materials& gpu, const Mesh& mesh) {
     Texture white, normal;
     white.width = white.height = normal.width = normal.height = 1;
@@ -132,27 +104,12 @@ void uploadTextures(Context& ctx, Materials& gpu, const Mesh& mesh) {
     normal.rgba = {128,128,255,255};
     std::vector<const Texture*> sources;
     // A device without the block formats gets the cooked levels decoded instead.
-    std::vector<std::unique_ptr<Texture>> decoded;
-    using F = vk::FormatFeatureFlagBits;
+    std::vector<std::unique_ptr<Texture>> copies;
     for (const auto& t : mesh.textures) {
-        if (t.format!=TextureFormat::RGBA8) {
-            const auto needs = F::eSampledImage | F::eSampledImageFilterLinear | F::eTransferDst;
-            if ((ctx.gpu.getFormatProperties(blockFormat(t)).optimalTilingFeatures & needs) != needs) {
-                auto copy=std::make_unique<Texture>(t);
-                copy->rgba=texturePixels(t,0);
-                copy->levels.clear();
-                copy->format=TextureFormat::RGBA8;
-                if (t.format==TextureFormat::BC5)
-                    for (size_t i=0;i<copy->rgba.size();i+=4) {
-                        const float x=copy->rgba[i]/127.5f-1, y=copy->rgba[i+1]/127.5f-1;
-                        copy->rgba[i+2]=uint8_t(std::lround((std::sqrt(std::max(0.f,1-x*x-y*y))+1)*127.5f));
-                    }
-                decoded.push_back(std::move(copy));
-                sources.push_back(decoded.back().get());
-                continue;
-            }
-        }
-        sources.push_back(&t);
+        if (!sampleable(ctx,t)) {
+            copies.push_back(std::make_unique<Texture>(decoded(t)));
+            sources.push_back(copies.back().get());
+        } else sources.push_back(&t);
     }
     sources.push_back(&white);
     sources.push_back(&normal);
@@ -162,40 +119,21 @@ void uploadTextures(Context& ctx, Materials& gpu, const Mesh& mesh) {
     size_t total = 0, compressed = 0;
     for (const auto* t : sources) {
         offsets.push_back(total);
+        checkTexture(*t);
         vk::Format fmt;
-        uint32_t count;
         if (t->format!=TextureFormat::RGBA8) {
-            count = uint32_t(t->levels.size());
-            if (!t->width || !t->height || count != uint32_t(std::bit_width(std::max(t->width,t->height))))
-                throw std::invalid_argument("Invalid cooked texture");
-            for (uint32_t l=0;l<count;++l) {
-                const size_t w=std::max(1u,t->width>>l), h=std::max(1u,t->height>>l);
-                if (t->levels[l].size()!=(w+3)/4*((h+3)/4)*16) throw std::invalid_argument("Invalid cooked texture level");
-                total += t->levels[l].size();
-            }
+            for (const auto& level : t->levels) total += level.size();
             fmt = blockFormat(*t);
             ++compressed;
         } else {
-            if (!t->width || !t->height || size_t(t->width)*t->height*4 != t->rgba.size())
-                throw std::invalid_argument("Invalid RGBA texture");
             total += t->rgba.size();
             fmt = t->srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
-            const auto features = ctx.gpu.getFormatProperties(fmt).optimalTilingFeatures;
-            const auto needs = F::eBlitSrc | F::eBlitDst | F::eSampledImageFilterLinear;
-            count = (features & needs) == needs ? std::bit_width(std::max(t->width,t->height)) : 1u;
         }
+        const auto count=imageLevels(ctx,*t);
         levels.push_back(count);
         gpu.images.push_back(std::make_unique<ImageResource>(ctx,vk::Extent2D(t->width,t->height),fmt,
             Usage::eSampled | Usage::eTransferSrc | Usage::eTransferDst,vk::SampleCountFlagBits::e1,count));
-        vk::SamplerCreateInfo s;
-        s.addressModeU = address(t->u);
-        s.addressModeV = address(t->v);
-        s.magFilter = s.minFilter = t->nearest ? vk::Filter::eNearest : vk::Filter::eLinear;
-        s.mipmapMode = t->nearest ? vk::SamplerMipmapMode::eNearest : vk::SamplerMipmapMode::eLinear;
-        s.maxLod = float(count-1);
-        s.anisotropyEnable = !t->nearest && ctx.anisotropy > 1 && count > 1;
-        s.maxAnisotropy = ctx.anisotropy;
-        gpu.samplers.push_back(ctx.device->createSamplerUnique(s));
+        gpu.samplers.push_back(makeSampler(ctx,*t,count));
     }
     Buffer staging(ctx,total,vk::BufferUsageFlagBits::eTransferSrc,Access::Upload);
     for (size_t i=0;i<sources.size();++i) {
@@ -238,7 +176,7 @@ void Materials::invalidateNear() {
     nearStep=nearChunks=0;
 }
 
-Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKHR acceleration):atmosphere(ctx,mesh) {
+Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKHR acceleration):atmosphere(ctx,mesh),ctx_(ctx) {
     if (!ctx.bindless) throw std::runtime_error("Scene materials need descriptor indexing (partially bound sampled image arrays)");
     const auto limits = ctx.gpu.getProperties().limits;
     // Leave room for the frame and UI sets, which share the per-stage sampler limit.
@@ -292,10 +230,14 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
     vk::DescriptorSetLayoutBindingFlagsCreateInfo flagInfo(bindingFlags);
     layout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{}.setBindings(bindings).setPNext(&flagInfo));
     const auto textures = uint32_t(images.size());
+    meshTextures_=uint32_t(mesh.textures.size());
+    ownTextures_=textures;
+    // Room for textures added while the scene runs.
+    textureCapacity_=std::min(textureLimit,textures+StreamedTextures);
     const std::array sizes{vk::DescriptorPoolSize(Type::eStorageBuffer,2*FramesInFlight),
-                           vk::DescriptorPoolSize(Type::eCombinedImageSampler,(2+textures)*FramesInFlight)};
+                           vk::DescriptorPoolSize(Type::eCombinedImageSampler,(2+textureCapacity_)*FramesInFlight)};
     pool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo({},FramesInFlight,sizes));
-    const std::array<uint32_t,FramesInFlight> variableCounts=[&]{std::array<uint32_t,FramesInFlight> a{};a.fill(textures);return a;}();
+    const std::array<uint32_t,FramesInFlight> variableCounts=[&]{std::array<uint32_t,FramesInFlight> a{};a.fill(textureCapacity_);return a;}();
     vk::DescriptorSetVariableDescriptorCountAllocateInfo variable;
     variable.setDescriptorCounts(variableCounts);
     const std::vector<vk::DescriptorSetLayout> sceneLayouts(FramesInFlight,*layout);
@@ -310,20 +252,19 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
             environment = size_t(m.textures[0]);
             panorama = true;
         }
-        auto& params = uniforms[i];
-        params = {m.base,{m.emissive,m.cutoff},
-            {m.metallic,m.roughness,m.normalScale,m.occlusion},
-            {m.surfaceId!=0 ? m.surfaceId : (m.environment ? 2.f : float(m.unlit)),
-             float(m.doubleSided),float(m.uv1Mask|(m.palette<<8)),float(m.alpha)},m.mapping,{}};
-        // Missing maps read the white texture, or the flat normal for slot 2.
-        for (uint32_t j=0;j<5;++j)
-            params.maps[j] = m.textures[j]<0 ? uint32_t(mesh.textures.size())+(j==2?1u:0u) : uint32_t(m.textures[j]);
+        uniforms[i]=parametersOf(m,meshTextures_);
     }
+    meshMaterials_=count;
+    parameters_.resize(count);
+    liveMaterials_.assign(count,1);
+    for (uint32_t i=0;i<count;++i) std::memcpy(parameters_[i].data(),&uniforms[i],sizeof(Parameters));
     using BufferUse = vk::BufferUsageFlagBits;
-    parameters = uploadBuffer(ctx,uniforms.data(),uniforms.size()*sizeof(Parameters),BufferUse::eStorageBuffer);
+    surfaces = std::make_unique<DeviceTable>(ctx,BufferUse::eStorageBuffer,std::max<size_t>(uniforms.size(),1)*sizeof(Parameters));
+    surfaces->uploadNow(0,uniforms.data(),uniforms.size()*sizeof(Parameters));
     // Binding 0, the draw records, is written by bindRecords.
+    surfacesBound_.fill({surfaces->handle(),surfaces->size()});
     for (const auto scene : scenes) {
-        const vk::DescriptorBufferInfo surfaceInfo(parameters->handle(),0,VK_WHOLE_SIZE);
+        const vk::DescriptorBufferInfo surfaceInfo(surfaces->handle(),0,VK_WHOLE_SIZE);
         const vk::DescriptorImageInfo sun(*shadowSampler,shadow->view(),Layout::eDepthStencilReadOnlyOptimal);
         const vk::DescriptorImageInfo moving(*shadowSampler,movingShadow?movingShadow->view():shadow->view(),
                                              Layout::eDepthStencilReadOnlyOptimal);
@@ -402,6 +343,167 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
         }
         device.updateDescriptorSets(writes,{});
     }
+}
+
+Materials::~Materials() = default;
+
+uint32_t Materials::addTexture(Texture texture) {
+    checkTexture(texture);
+    uint32_t slot;
+    if (!freeSlots_.empty()) { slot=freeSlots_.back(); freeSlots_.pop_back(); }
+    else {
+        slot=ownTextures_+uint32_t(slots_.size());
+        if (slot>=textureCapacity_) throw std::length_error("Texture array full");
+        slots_.emplace_back();
+        images.emplace_back();
+        samplers.emplace_back();
+    }
+    auto& s=slots_[slot-ownTextures_];
+    s={++serial_,true,false,texture.format==TextureFormat::BC5};
+    for (auto& d : dirty_) d.push_back(slot);
+    if (!streamer_) streamer_=std::make_unique<TextureStreamer>(ctx_,StreamAhead);
+    streamer_->submit(slot,s.serial,std::move(texture));
+    ++addedTextures_;
+    return slot;
+}
+
+void Materials::removeTexture(uint32_t slot, uint64_t frame) {
+    if (slot<ownTextures_ || slot>=ownTextures_+slots_.size() || !slots_[slot-ownTextures_].used)
+        throw std::invalid_argument("Unknown texture");
+    auto& s=slots_[slot-ownTextures_];
+    // A newer serial drops an upload still under way.
+    s={++serial_,false,false,false};
+    for (auto& d : dirty_) d.push_back(slot);
+    retired_.push_back({frame,std::move(images[slot]),std::move(samplers[slot]),{},slot,~0u});
+    --addedTextures_;
+}
+
+bool Materials::textureReady(uint32_t slot) const {
+    if (slot<ownTextures_) return true;
+    return slot<ownTextures_+slots_.size() && slots_[slot-ownTextures_].ready;
+}
+
+size_t Materials::pendingTextures() const { return (streamer_ ? streamer_->pending() : 0)+(copying_ ? 1 : 0); }
+
+uint32_t Materials::addMaterial(const Material& m) {
+    // The scene decides at load whether it has a panorama and a moving shadow map.
+    if (m.environment) throw std::invalid_argument("Added materials cannot be environment maps");
+    if (m.animatedCaster && !movingShadow) throw std::invalid_argument("Scene has no shadow map for animated casters");
+    for (const auto t : m.textures) {
+        if (t<0) continue;
+        const auto slot=uint32_t(t);
+        const bool own=slot<meshTextures_;
+        const bool added=slot>=ownTextures_ && slot<ownTextures_+slots_.size() && slots_[slot-ownTextures_].used;
+        if (!own && !added) throw std::invalid_argument("Material texture outside the scene");
+    }
+    uint32_t id;
+    if (!freeMaterials_.empty()) { id=freeMaterials_.back(); freeMaterials_.pop_back(); }
+    else { id=uint32_t(parameters_.size()); parameters_.emplace_back(); liveMaterials_.push_back(0); }
+    const auto params=parametersOf(m,meshTextures_);
+    std::memcpy(parameters_[id].data(),&params,sizeof(params));
+    liveMaterials_[id]=1;
+    surfaces->reserve((size_t(id)+1)*sizeof(Parameters));
+    surfaces->write(id*sizeof(Parameters),&params,sizeof(params));
+    return id;
+}
+
+void Materials::removeMaterial(uint32_t id, uint64_t frame) {
+    if (id<meshMaterials_ || id>=liveMaterials_.size() || !liveMaterials_[id]) throw std::invalid_argument("Unknown material");
+    liveMaterials_[id]=0;
+    retired_.push_back({frame,{},{},{},~0u,id});
+}
+
+void Materials::writeSlot(uint32_t frame, uint32_t slot) {
+    const bool ready=textureReady(slot) && images[slot];
+    const auto fallback=meshTextures_+(slot>=ownTextures_ && slots_[slot-ownTextures_].normal ? 1u : 0u);
+    const auto shown=ready ? slot : fallback;
+    const vk::DescriptorImageInfo map(*samplers[shown],images[shown]->view(),Layout::eShaderReadOnlyOptimal);
+    const vk::WriteDescriptorSet write(scenes[frame],4,slot,1,vk::DescriptorType::eCombinedImageSampler,&map);
+    device.updateDescriptorSets(write,{});
+}
+
+void Materials::streamTextures(vk::CommandBuffer cmd, uint32_t frame, uint64_t frameCount, vk::DeviceSize budget) {
+    // Whole textures while they fit, then rows of the next: at least one row a frame.
+    auto left=std::max<vk::DeviceSize>(budget,1);
+    while (streamer_ && left) {
+        if (!copying_ && !(copying_=streamer_->next(budget))) break;
+        auto& u=*copying_;
+        const bool current=u.slot>=ownTextures_ && u.slot<ownTextures_+slots_.size() &&
+                           slots_[u.slot-ownTextures_].used && slots_[u.slot-ownTextures_].serial==u.serial;
+        if (!current || !u.error.empty()) {
+            if (current) ctx_.log.warn("Texture {} unavailable: {}",u.slot,u.error);
+            // Removed while it was made or copied: earlier frames may still be copying in.
+            retired_.push_back({frameCount,std::move(u.image),std::move(u.sampler),std::move(u.staging),~0u,~0u});
+            copying_.reset();
+            continue;
+        }
+        const auto sent=recordPiece(cmd,u,left);
+        addedBytes_+=sent;
+        left=sent<left?left-sent:0;
+        if (!u.copied()) break;
+        images[u.slot]=std::move(u.image);
+        samplers[u.slot]=std::move(u.sampler);
+        slots_[u.slot-ownTextures_].ready=true;
+        retired_.push_back({frameCount,{},{},std::move(u.staging),~0u,~0u});
+        for (auto& d : dirty_) d.push_back(u.slot);
+        copying_.reset();
+    }
+    // This frame's set: its earlier frame has finished, and the copies above
+    // come first. Only what changed is written.
+    const std::pair table{surfaces->handle(),surfaces->size()};
+    if (surfacesBound_[frame]!=table) {
+        const vk::DescriptorBufferInfo surfaceInfo(table.first,0,VK_WHOLE_SIZE);
+        device.updateDescriptorSets(vk::WriteDescriptorSet(scenes[frame],1,0,1,vk::DescriptorType::eStorageBuffer,nullptr,&surfaceInfo),{});
+        surfacesBound_[frame]=table;
+    }
+    for (const auto slot : dirty_[frame]) writeSlot(frame,slot);
+    dirty_[frame].clear();
+}
+
+bool Materials::flush(vk::CommandBuffer cmd, Buffer& staging, vk::DeviceSize& at, uint64_t frame) {
+    if (!surfaces->pending()) return false;
+    surfaces->flush(cmd,staging,at,frame);
+    return true;
+}
+
+void Materials::release(uint64_t frame) {
+    surfaces->release(frame);
+    std::erase_if(retired_,[&](Retired& r){
+        if (frame<r.frame+FramesInFlight+1) return false;
+        if (r.slot!=~0u) freeSlots_.push_back(r.slot);
+        if (r.material!=~0u) freeMaterials_.push_back(r.material);
+        if (streamer_ && (r.image || r.sampler || r.staging))
+            streamer_->dispose({std::move(r.image),std::move(r.sampler),std::move(r.staging)});
+        return true;
+    });
+}
+
+void Materials::adopt(Materials& old) {
+    if (old.ownTextures_!=ownTextures_ || old.meshMaterials_!=meshMaterials_) throw std::logic_error("Adopting materials of another scene");
+    images.resize(old.images.size());
+    samplers.resize(old.samplers.size());
+    for (size_t k=ownTextures_;k<old.images.size();++k) {
+        images[k]=std::move(old.images[k]);
+        samplers[k]=std::move(old.samplers[k]);
+    }
+    slots_=std::move(old.slots_);
+    freeSlots_=std::move(old.freeSlots_);
+    serial_=old.serial_;
+    addedTextures_=old.addedTextures_;
+    addedBytes_=old.addedBytes_;
+    streamer_=std::move(old.streamer_);
+    copying_=std::move(old.copying_);
+    retired_=std::move(old.retired_);
+    freeMaterials_=std::move(old.freeMaterials_);
+    liveMaterials_=std::move(old.liveMaterials_);
+    parameters_=std::move(old.parameters_);
+    if (parameters_.size()>meshMaterials_) {
+        surfaces->reserve(parameters_.size()*sizeof(Parameters));
+        for (size_t k=meshMaterials_;k<parameters_.size();++k)
+            surfaces->write(k*sizeof(Parameters),parameters_[k].data(),sizeof(Parameters));
+    }
+    for (auto& d : dirty_)
+        for (uint32_t k=ownTextures_;k<ownTextures_+slots_.size();++k) d.push_back(k);
 }
 
 void Materials::farRecorded() {

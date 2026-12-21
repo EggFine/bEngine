@@ -109,7 +109,7 @@ PartStore::PartStore(Context& ctx, const Mesh& mesh, std::vector<uint32_t> mater
                      std::array<uint32_t,2> reserved)
     : ctx_(ctx), streaming_(streamed>0), base_(mesh.parts.size()), lodBase_(uint32_t(mesh.indices.size())),
       meshIndices_(uint32_t(mesh.indices.size())), meshLodIndices_(uint32_t(mesh.lodIndices.size())),
-      meshVertices_(uint32_t(mesh.vertices.size())), materials_(std::move(materials)) {
+      meshVertices_(uint32_t(mesh.vertices.size())), materials_(std::move(materials)), materialUses_(materials_.size()) {
     const auto start=std::chrono::steady_clock::now();
     if (!streaming_) reserved={};
     vertexCapacity_=mesh.vertices.size()+reserved[0];
@@ -437,6 +437,7 @@ uint32_t PartStore::add(std::span<const DrawRange> parts, uint32_t own) {
         levels_[slot]=0;
         owner_[slot]=owners[k];
         if (owners[k]) ++owned_.at(owners[k]).uses;
+        ++materialUses_[p.material];
         geometry_[slot]=geometryOf(p,vertexOf,positionOf,owners[k]);
         if (p.drawDistance>0) clusterBudget_+=largest(shapes_[geometry_[slot]].spans);
     }
@@ -447,6 +448,17 @@ uint32_t PartStore::add(std::span<const DrawRange> parts, uint32_t own) {
     return id;
 }
 
+void PartStore::setMaterial(uint32_t material, uint32_t flags) {
+    if (material>=materials_.size()) {
+        materials_.resize(size_t(material)+1);
+        materialUses_.resize(materials_.size());
+    }
+    materials_[material]=flags;
+    if (!materialTable) return;
+    materialTable->reserve(materials_.size()*sizeof(uint32_t));
+    materialTable->write(material*sizeof(uint32_t),&flags,sizeof(flags));
+}
+
 std::pair<uint32_t,uint32_t> PartStore::remove(uint32_t id, uint64_t frame) {
     const auto it=chunks_.find(id);
     if (it==chunks_.end()) throw std::invalid_argument("Unknown chunk");
@@ -455,6 +467,7 @@ std::pair<uint32_t,uint32_t> PartStore::remove(uint32_t id, uint64_t frame) {
         live_[s]=0;
         if (parts_[s].drawDistance>0) clusterBudget_-=largest(shapes_[geometry_[s]].spans);
         if (owner_[s]) --owned_.at(owner_[s]).uses;
+        --materialUses_[parts_[s].material];
     }
     for (const auto s : c.segments) {
         segments_[s].alive=false;
@@ -497,8 +510,7 @@ vk::DeviceSize PartStore::staged() const {
     return n;
 }
 
-bool PartStore::flush(vk::CommandBuffer cmd, Buffer& staging, uint64_t frame) {
-    vk::DeviceSize at=0;
+bool PartStore::flush(vk::CommandBuffer cmd, Buffer& staging, vk::DeviceSize& at, uint64_t frame) {
     bool recorded=false;
     for (auto* t : {vertices.get(),indices.get(),records.get(),instances.get(),levels.get(),visible.get(),geometries.get(),clusterTable.get(),materialTable.get()})
         if (t && t->pending()) { t->flush(cmd,staging,at,frame); recorded=true; }

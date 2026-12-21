@@ -103,6 +103,9 @@ public:
     [[nodiscard]] const Cluster& cluster(size_t i) const { return clusters_[i]; }
     [[nodiscard]] size_t clusterBudget() const { return clusterBudget_; } // Sum over live parts of their largest span.
     [[nodiscard]] uint32_t materialFlags(uint32_t material) const { return materials_.at(material); }
+    // Materials added while the scene runs; streamed parts may name them.
+    void setMaterial(uint32_t material, uint32_t flags);
+    [[nodiscard]] size_t materialUses(uint32_t material) const { return material<materialUses_.size()?materialUses_[material]:0; }
 
     [[nodiscard]] bool streaming() const { return streaming_; }
     // Geometry uploaded while the scene runs. Its indices and LOD indices
@@ -133,7 +136,7 @@ public:
     // GPU part tables, present with draw records.
     std::unique_ptr<DeviceTable> records, instances, levels, visible, geometries, clusterTable, materialTable;
     [[nodiscard]] vk::DeviceSize staged() const;
-    bool flush(vk::CommandBuffer, Buffer& staging, uint64_t frame); // True if it recorded transfers.
+    bool flush(vk::CommandBuffer, Buffer& staging, vk::DeviceSize& at, uint64_t frame); // True if it recorded transfers.
     void release(uint64_t frame);
 
 private:
@@ -170,6 +173,7 @@ private:
     size_t base_{};
     uint32_t lodBase_{}, meshIndices_{}, meshLodIndices_{}, meshVertices_{};
     std::vector<uint32_t> materials_;
+    std::vector<uint32_t> materialUses_; // Streamed parts per material.
     Paged<DrawRange> parts_;
     std::vector<uint8_t> live_, levels_;
     std::vector<uint32_t> geometry_, owner_; // Per slot: its shape, the geometry it draws.

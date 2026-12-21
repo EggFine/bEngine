@@ -115,17 +115,18 @@ void validate(const Mesh& mesh) {
 }
 
 // What the passes test per material, for the part store and the GPU.
-std::vector<uint32_t> materialFlags(const Mesh& mesh){
+uint32_t flagsOf(const Material& m){
     using P=vulkan::PartStore;
+    uint32_t f=uint32_t(m.alpha)&P::AlphaBits;
+    if(m.unlit)f|=P::Unlit;
+    if(m.animatedCaster)f|=P::Animated;
+    if(m.depthPrepass&&(m.alpha==AlphaMode::Opaque||m.alpha==AlphaMode::Mask))f|=P::Prepass;
+    if(!m.waterSurface&&!m.unlit&&m.alpha!=AlphaMode::Blend)f|=P::Reflectable;
+    return f;
+}
+std::vector<uint32_t> materialFlags(const Mesh& mesh){
     std::vector<uint32_t> flags;
-    for(const auto& m:mesh.materials){
-        uint32_t f=uint32_t(m.alpha)&P::AlphaBits;
-        if(m.unlit)f|=P::Unlit;
-        if(m.animatedCaster)f|=P::Animated;
-        if(m.depthPrepass&&(m.alpha==AlphaMode::Opaque||m.alpha==AlphaMode::Mask))f|=P::Prepass;
-        if(!m.waterSurface&&!m.unlit&&m.alpha!=AlphaMode::Blend)f|=P::Reflectable;
-        flags.push_back(f);
-    }
+    for(const auto& m:mesh.materials)flags.push_back(flagsOf(m));
     return flags;
 }
 
@@ -157,6 +158,7 @@ struct Renderer::Impl {
     uint32_t streamCapacity{};
     std::array<uint32_t,2> reservedGeometry{}; // Vertices and indices for uploads.
     uint64_t frameCount{};
+    vk::DeviceSize textureUploadBytes{};
     // Updates to the part store reach the GPU at the start of a frame, through this frame's staging.
     std::array<std::unique_ptr<vulkan::Buffer>,vulkan::FramesInFlight> uploads;
     std::array<vk::DeviceSize,vulkan::FramesInFlight> uploadBytes{};
@@ -245,8 +247,13 @@ struct Renderer::Impl {
         }
         if(near)materials->invalidateNear();
     }
+    void checkMaterials(std::span<const DrawRange> parts) const{
+        for(const auto& p:parts)
+            if(!materials->materialLive(p.material))throw std::invalid_argument("Chunk material outside the scene");
+    }
     uint32_t addChunk(std::span<const DrawRange> parts){
         if(!materials||!store->streaming())throw std::logic_error("Renderer has no room for streamed parts");
+        checkMaterials(parts);
         const auto id=store->add(parts);
         sceneChanged(id,store->slotsOf(id),true);
         return id;
@@ -257,6 +264,8 @@ struct Renderer::Impl {
         return {at.id,at.firstIndex,at.lodFirstIndex};
     }
     uint32_t addChunk(const GeometryUpload& g,std::span<const DrawRange> parts){
+        if(!materials||!store->streaming())throw std::logic_error("Renderer has no room for streamed parts");
+        checkMaterials(parts);
         const auto at=addGeometry(g);
         std::vector<DrawRange> placed;
         placed.reserve(parts.size());
@@ -266,6 +275,20 @@ struct Renderer::Impl {
         catch(...){ store->removeGeometry(at.id,frameCount); throw; }
         sceneChanged(id,store->slotsOf(id),true);
         return id;
+    }
+    vulkan::Materials& sceneMaterials() const{
+        if(!materials)throw std::logic_error("Textures and materials stream only in material scenes");
+        return *materials;
+    }
+    uint32_t addMaterial(const Material& m){
+        const auto id=sceneMaterials().addMaterial(m);
+        store->setMaterial(id,flagsOf(m));
+        return id;
+    }
+    void removeMaterial(uint32_t id){
+        auto& gpu=sceneMaterials();
+        if(gpu.materialLive(id)&&store->materialUses(id))throw std::logic_error("Material still drawn by a chunk");
+        gpu.removeMaterial(id,frameCount);
     }
     void removeChunk(uint32_t id){
         if(!store->hasChunk(id))throw std::invalid_argument("Unknown chunk");
@@ -454,6 +477,7 @@ struct Renderer::Impl {
         shadowRays=options.rayShadows;reflectionRays=options.rayReflections;
         streamCapacity=mesh.materials.empty()?0:options.streamedParts;
         reservedGeometry={options.streamedVertices,options.streamedIndices};
+        textureUploadBytes=options.textureUploadBytes;
         adoptScene(makeStore(mesh));
         if (ctx.rayQueries && !mesh.materials.empty()) {
             try {
@@ -500,6 +524,7 @@ struct Renderer::Impl {
             // Draw records live in the part store, so streamed parts carry over.
             auto replacement = std::make_unique<vulkan::Materials>(
                 ctx,mesh,next?next->handle():vk::AccelerationStructureKHR{});
+            replacement->adopt(*materials);
             occlusion.reset();
             materials = std::move(replacement);
             rays = std::move(next);
@@ -1239,18 +1264,23 @@ struct Renderer::Impl {
     void flushStore(vk::CommandBuffer cmd){
         if(!store->records)return;
         auto& staging=uploads[current];
-        const auto need=std::max<vk::DeviceSize>(store->staged(),256);
+        const auto need=std::max<vk::DeviceSize>(store->staged()+materials->staged(),256);
         if(!staging||uploadBytes[current]<need){
             uploadBytes[current]=std::max(need,uploadBytes[current]+uploadBytes[current]/2);
             staging=std::make_unique<vulkan::Buffer>(ctx,uploadBytes[current],vk::BufferUsageFlagBits::eTransferSrc,vulkan::Access::Upload);
         }
-        if(store->flush(cmd,*staging,frameCount)){
+        vk::DeviceSize at=0;
+        const bool stored=store->flush(cmd,*staging,at,frameCount);
+        if(materials->flush(cmd,*staging,at,frameCount)||stored){
             const vk::MemoryBarrier2 written(Stage::eCopy|Stage::eClear,Mask::eTransferWrite,
                 Stage::eVertexShader|Stage::eFragmentShader|Stage::eComputeShader|Stage::eDrawIndirect|Stage::eCopy|Stage::eClear,
                 Mask::eShaderStorageRead|Mask::eShaderStorageWrite|Mask::eIndirectCommandRead|Mask::eTransferRead|Mask::eTransferWrite);
             cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(written));
         }
         store->release(frameCount);
+        materials->release(frameCount);
+        // Before this frame's set is bound: its earlier frame has finished.
+        materials->streamTextures(cmd,current,frameCount,textureUploadBytes);
     }
 
     void record(Frame& frame, const vulkan::Swapchain::Image& image, const SceneView& view) {
@@ -1723,6 +1753,16 @@ GeometryPlace Renderer::addGeometry(const GeometryUpload& geometry) { return imp
 void Renderer::removeGeometry(uint32_t id) { impl_->store->removeGeometry(id,impl_->frameCount); }
 size_t Renderer::uploadedGeometry() const { return impl_->store->geometryCount(); }
 size_t Renderer::streamedParts() const { return impl_->store->streamedParts(); }
+uint32_t Renderer::addTexture(Texture texture) { return impl_->sceneMaterials().addTexture(std::move(texture)); }
+void Renderer::removeTexture(uint32_t slot) { impl_->sceneMaterials().removeTexture(slot,impl_->frameCount); }
+bool Renderer::textureReady(uint32_t slot) const { return impl_->sceneMaterials().textureReady(slot); }
+TextureStreaming Renderer::textureStreaming() const {
+    if (!impl_->materials) return {};
+    const auto& m=*impl_->materials;
+    return {m.addedTextures(),m.pendingTextures(),m.addedBytes()};
+}
+uint32_t Renderer::addMaterial(const Material& material) { return impl_->addMaterial(material); }
+void Renderer::removeMaterial(uint32_t material) { impl_->removeMaterial(material); }
 bool Renderer::reconfigure(const RendererOptions& options, const Mesh& mesh) {
     return impl_->reconfigure(options,mesh);
 }
