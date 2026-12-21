@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 1;
+inline constexpr uint32_t GeneratorVersion = 2;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -103,11 +103,19 @@ struct Household {
     std::vector<int32_t> rooms;
 };
 
+// A stair flight from a room on `floor` to a room on the floor above.
+struct Flight {
+    int32_t floor = 0;
+    int32_t lower = -1, upper = -1;
+};
+
 struct Building {
     Kind kind = Kind::WalkUp;
     Rect footprint;
     std::vector<Floor> floors;
     std::vector<Household> households;
+    std::vector<Flight> flights;
+    std::vector<int32_t> entrances; // Doors on the ground floor that lead in from outside.
     bool empty() const { return floors.empty(); }
 };
 

@@ -19,6 +19,7 @@ struct Design {
     int32_t depth = 0, stairWidth = 0, stairLength = 0;
     int32_t south = 0, hallEnd = 0; // Back of the south rooms and of the hall.
     int32_t ownerWidth = 0, otherWidth = 0;
+    int32_t storeys = 0;
     bool ownerLeft = true;
     std::vector<int32_t> ownerSouth, otherSouth; // Bay widths from the gable inwards.
     std::vector<NorthRoom> ownerNorth, otherNorth;
@@ -57,6 +58,7 @@ Design design(det::Rng& rng, int32_t maxDepth) {
     d.ownerWidth = gridRange(rng, 5400, 7200);
     d.otherWidth = gridRange(rng, 6000, 7800);
     d.ownerLeft = rng.chance(1, 2);
+    d.storeys = rng.range(5, 7);
     d.ownerSouth = bays(rng, d.ownerWidth, 2, 2700);
     d.otherSouth = bays(rng, d.otherWidth, 2, 2700);
     if (d.otherSouth[0] < 3300) std::swap(d.otherSouth[0], d.otherSouth[1]); // The living room takes the wide bay.
@@ -132,6 +134,59 @@ void connect(Floor& f, det::Rng& rng, const Flat& flat) {
         }
 }
 
+// Lays one storey. Every storey of a brick walk-up repeats the same plan, so
+// the door choices come from the estate seed and not from the storey.
+void storey(Building& b, const Design& d, const Request& req, int32_t level, int32_t units, int32_t ox, int32_t oy) {
+    det::Rng rng(det::child(req.estate, 2));
+    Floor& f = b.floors.emplace_back();
+    f.level = level;
+    struct Pending {
+        Flat owner, other;
+        int32_t stair, strip;
+    };
+    std::vector<Pending> pending;
+    const int32_t unitWidth = d.width();
+    for (int32_t u = 0; u < units; ++u) {
+        const int32_t x0 = ox + u * unitWidth;
+        const int32_t leftWidth = d.ownerLeft ? d.ownerWidth : d.otherWidth;
+        const int32_t sx0 = x0 + leftWidth, sx1 = sx0 + d.stairWidth;
+        const int32_t landing = oy + d.depth - d.stairLength;
+        const int32_t ownerX = d.ownerLeft ? x0 : sx1, otherX = d.ownerLeft ? sx1 : x0;
+        const int32_t first = int32_t(b.households.size());
+        Pending p;
+        p.stair = addRoom(f, RoomType::Stair, -1, {sx0, landing, sx1, oy + d.depth});
+        p.strip = addRoom(f, RoomType::Living, first, {sx0, oy, sx1, landing});
+        p.owner = flat(f, d, first, ownerX, d.ownerWidth, d.ownerLeft, d.ownerSouth, d.ownerNorth, false, oy);
+        p.other = flat(f, d, first + 1, otherX, d.otherWidth, !d.ownerLeft, d.otherSouth, d.otherNorth, true, oy);
+        pending.push_back(p);
+        for (int32_t h = 0; h < 2; ++h)
+            b.households.push_back({level, -1, det::child(req.building, uint64_t(first + h)), {}});
+    }
+    buildWalls(f, BrickWall, Partition);
+
+    for (const Pending& p : pending) {
+        Household& owner = b.households[size_t(p.owner.household)];
+        Household& other = b.households[size_t(p.other.household)];
+        owner.entrance = addDoor(f, p.stair, p.strip, 900, true, DoorAt::Middle);
+        other.entrance = addDoor(f, p.stair, p.other.hall, 900, true, DoorAt::Start);
+        const int32_t wall = findWall(f, p.owner.hall, p.strip, 1300);
+        const int32_t open = wall < 0 ? 900 : std::min(1500, f.walls[size_t(wall)].length() - 4 * Grid);
+        addDoor(f, p.owner.hall, p.strip, open, false, DoorAt::Middle);
+        connect(f, rng, p.owner);
+        connect(f, rng, p.other);
+        // The unit door sits under the half landing on the back facade; upstairs
+        // the same wall carries the landing window.
+        if (level == 0) b.entrances.push_back(addDoor(f, Outside, p.stair, 1200, true, DoorAt::Middle));
+        if (level > 0) b.flights.push_back({level - 1, p.stair, p.stair});
+    }
+    for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
+        const Room& room = f.rooms[size_t(r)];
+        if (room.household >= 0) b.households[size_t(room.household)].rooms.push_back(r);
+        if (room.type == RoomType::Stair && level == 0) continue;
+        if (const int32_t w = windowWidth(room.type)) addWindow(f, r, w);
+    }
+}
+
 } // namespace
 
 Building generateWalkUp(const Request& req) {
@@ -148,48 +203,7 @@ Building generateWalkUp(const Request& req) {
     const int32_t ox = (plot.width - units * unitWidth) / 2 / Grid * Grid;
     const int32_t oy = (plot.depth - d.depth) / 2 / Grid * Grid;
     b.footprint = {ox, oy, ox + units * unitWidth, oy + d.depth};
-    det::Rng rng(det::child(req.building, 1));
-
-    Floor& f = b.floors.emplace_back();
-    f.level = 0;
-    struct Pending {
-        Flat owner, other;
-        int32_t stair, strip;
-    };
-    std::vector<Pending> pending;
-    for (int32_t u = 0; u < units; ++u) {
-        const int32_t x0 = ox + u * unitWidth;
-        const int32_t leftWidth = d.ownerLeft ? d.ownerWidth : d.otherWidth;
-        const int32_t sx0 = x0 + leftWidth, sx1 = sx0 + d.stairWidth;
-        const int32_t landing = oy + d.depth - d.stairLength;
-        const int32_t ownerX = d.ownerLeft ? x0 : sx1, otherX = d.ownerLeft ? sx1 : x0;
-        const int32_t first = int32_t(b.households.size());
-        Pending p;
-        p.stair = addRoom(f, RoomType::Stair, -1, {sx0, landing, sx1, oy + d.depth});
-        p.strip = addRoom(f, RoomType::Living, first, {sx0, oy, sx1, landing});
-        p.owner = flat(f, d, first, ownerX, d.ownerWidth, d.ownerLeft, d.ownerSouth, d.ownerNorth, false, oy);
-        p.other = flat(f, d, first + 1, otherX, d.otherWidth, !d.ownerLeft, d.otherSouth, d.otherNorth, true, oy);
-        pending.push_back(p);
-        for (int32_t h = 0; h < 2; ++h) b.households.push_back({0, -1, det::child(req.building, uint64_t(first + h)), {}});
-    }
-    buildWalls(f, BrickWall, Partition);
-
-    for (const Pending& p : pending) {
-        Household& owner = b.households[size_t(p.owner.household)];
-        Household& other = b.households[size_t(p.other.household)];
-        owner.entrance = addDoor(f, p.stair, p.strip, 900, true, DoorAt::Middle);
-        other.entrance = addDoor(f, p.stair, p.other.hall, 900, true, DoorAt::Start);
-        const int32_t wall = findWall(f, p.owner.hall, p.strip, 1300);
-        const int32_t open = wall < 0 ? 900 : std::min(1500, f.walls[size_t(wall)].length() - 4 * Grid);
-        addDoor(f, p.owner.hall, p.strip, open, false, DoorAt::Middle);
-        connect(f, rng, p.owner);
-        connect(f, rng, p.other);
-    }
-    for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
-        const Room& room = f.rooms[size_t(r)];
-        if (room.household >= 0) b.households[size_t(room.household)].rooms.push_back(r);
-        if (const int32_t w = windowWidth(room.type)) addWindow(f, r, w);
-    }
+    for (int32_t level = 0; level < d.storeys; ++level) storey(b, d, req, level, units, ox, oy);
     return b;
 }
 

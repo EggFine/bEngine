@@ -15,6 +15,7 @@ enum class Rule : uint8_t {
     Overlap, // Rooms on a floor do not overlap.
     Tiling,  // A floor's rooms cover the footprint exactly.
     Door,    // A door sits on a wall between the two spaces it connects.
+    Storey,  // Every floor and every flat's front door can be reached from the street by stairs.
     Count
 };
 inline constexpr int Rules = int(Rule::Count);

@@ -42,6 +42,28 @@ void sweep(int32_t target) {
     check(all.total() == 0, "Hard rule broken, " + all.first);
 }
 
+// The validator must catch each kind of broken plan, or a zero count means nothing.
+void breakages() {
+    const Building good = generate({{300 * Grid, 140 * Grid, 0}, Kind::WalkUp, 5, 6});
+    check(!good.empty() && good.floors.size() >= 5 && validate(good).total() == 0, "Sample walk-up is valid");
+    auto broken = [&](Rule rule, auto&& edit) {
+        Building b = good;
+        edit(b);
+        check(validate(b).violations[size_t(rule)] > 0, std::string("Validator misses ") + name(rule));
+    };
+    broken(Rule::Reach, [](Building& b) {
+        Floor& f = b.floors[1];
+        for (Door& d : f.doors)
+            if (f.rooms[size_t(d.to)].type == RoomType::Bedroom) d.to = d.from; // A door into its own room.
+    });
+    broken(Rule::Window, [](Building& b) { b.floors[2].windows.clear(); });
+    broken(Rule::Overlap, [](Building& b) { b.floors[0].rooms[3].box.x1 += Grid; });
+    broken(Rule::Tiling, [](Building& b) { b.floors[0].rooms.pop_back(); });
+    broken(Rule::Door, [](Building& b) { b.floors[0].doors[0].offset += 100 * Grid; });
+    broken(Rule::Storey, [](Building& b) { b.flights.pop_back(); });
+    broken(Rule::Storey, [](Building& b) { b.entrances.clear(); });
+}
+
 } // namespace
 
 int main() {
@@ -49,6 +71,7 @@ int main() {
         check(generatorVersion() == GeneratorVersion, "Version");
         check(generate({{150 * Grid, 80 * Grid, 0}, Kind::WalkUp, 1, 1}).empty(), "Too shallow a plot stays empty");
         check(generate({{20005, 15000, 0}, Kind::WalkUp, 1, 1}).empty(), "Off-grid plot stays empty");
+        breakages();
         sweep(1000);
     } catch (const std::exception& e) {
         std::printf("Building tests failed: %s\n", e.what());
