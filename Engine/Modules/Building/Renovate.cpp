@@ -24,13 +24,18 @@ void renovate(Floor& f, std::span<Household> households) {
         done[size_t(h)] = 1;
         det::Rng rng(det::child(households[size_t(h)].seed, uint64_t(0x7e0 + f.level)));
         if (!rng.chance(1, 5)) continue;
+        // A home that already has a dining room only opens its kitchen.
+        bool dining = false;
+        for (const Room& r : f.rooms) dining = dining || (r.household == h && r.type == RoomType::Dining);
         std::vector<int32_t> candidates;
         for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
             const Wall& w = f.walls[size_t(i)];
             if (w.bearing || w.removed || w.exterior()) continue;
             const Room& a = f.rooms[size_t(w.low)];
             const Room& c = f.rooms[size_t(w.high)];
-            if (a.household == h && c.household == h && wanted(a.type, c.type)) candidates.push_back(i);
+            const bool bedroom = a.type == RoomType::Bedroom || c.type == RoomType::Bedroom;
+            if (a.household == h && c.household == h && wanted(a.type, c.type) && !(dining && bedroom))
+                candidates.push_back(i);
         }
         if (candidates.empty()) continue;
         const int32_t pick = candidates[rng.below(uint32_t(candidates.size()))];

@@ -178,6 +178,77 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
     return img
 
 
+LABELS = {  # Sample names the test writes, in Chinese.
+    "walkup_two_flats": "居民楼 一梯两户", "walkup_three_flats": "居民楼 一梯三户",
+    "walkup_street_front": "居民楼 前沿临街（掉头，单元门朝街）", "walkup_renovated": "居民楼 改过户型",
+    "house_shop": "自建房 带门面", "house_split": "自建房 上下分户", "house_whole": "自建房 整栋一户",
+    "house_street_left": "自建房 左侧临街（转向）", "house_street_back": "自建房 后侧临街（掉头）",
+    "house_narrow": "自建房 窄地块",
+}
+
+
+def title_of(stem, cjk):
+    parts = stem.split("_", 1)
+    if cjk and len(parts) == 2 and parts[1] in LABELS:
+        return f"{parts[0]} {LABELS[parts[1]]}"
+    return stem
+
+
+def legend(font, cjk):
+    """A key to colours and line styles, drawn at the top of the atlas."""
+    img = Image.new("RGB", (1500, 120), "white")
+    g = ImageDraw.Draw(img)
+    x = 20
+    for kind, (colour, zh, en) in ROOMS.items():
+        g.rectangle([x, 14, x + 26, 34], fill=colour, outline=(120, 120, 120))
+        g.text((x + 32, 24), zh if cjk else en, fill=(30, 30, 30), font=font, anchor="lm")
+        x += 40 + int(g.textlength(zh if cjk else en, font=font)) + 14
+    lines = [
+        ("承重墙" if cjk else "bearing wall", lambda q: g.line([q, (q[0] + 40, q[1])], fill=(20, 20, 20), width=10)),
+        ("隔墙" if cjk else "partition", lambda q: g.line([q, (q[0] + 40, q[1])], fill=(130, 130, 130), width=2)),
+        ("拆掉的墙" if cjk else "removed wall",
+         lambda q: [g.line([(q[0] + i, q[1]), (q[0] + i + 6, q[1])], fill=(200, 60, 60), width=1) for i in range(0, 40, 12)]),
+        ("窗" if cjk else "window", lambda q: g.line([q, (q[0] + 40, q[1])], fill=(40, 140, 220), width=3)),
+        ("门和开向" if cjk else "door and swing",
+         lambda q: (g.line([q, (q[0], q[1] - 24)], fill=(150, 60, 30), width=2),
+                    g.arc([q[0] - 24, q[1] - 24, q[0] + 24, q[1] + 24], 270, 360, fill=(150, 60, 30)))),
+        ("管井" if cjk else "pipe shaft", lambda q: g.rectangle([q[0], q[1] - 8, q[0] + 16, q[1] + 8], fill=(70, 70, 110))),
+        ("阳台" if cjk else "balcony",
+         lambda q: g.rectangle([q[0], q[1] - 10, q[0] + 40, q[1] + 10], fill=(226, 240, 220), outline=(90, 130, 80), width=2)),
+        ("家具（橙边是使用面）" if cjk else "furniture, orange edge used",
+         lambda q: (g.rectangle([q[0], q[1] - 10, q[0] + 40, q[1] + 10], fill="white", outline=(110, 90, 70)),
+                    g.line([(q[0], q[1] + 10), (q[0] + 40, q[1] + 10)], fill=(200, 80, 30), width=2))),
+    ]
+    x = 20
+    for label, draw in lines:
+        draw((x, 84))
+        g.text((x + 52, 84), label, fill=(30, 30, 30), font=font, anchor="lm")
+        x += 70 + int(g.textlength(label, font=font)) + 20
+    return img
+
+
+def pack(images, width):
+    """Lays images out in rows no wider than `width`."""
+    rows, row, w = [], [], 0
+    for i in images:
+        if row and w + i.width > width:
+            rows.append(row)
+            row, w = [], 0
+        row.append(i)
+        w += i.width
+    if row:
+        rows.append(row)
+    out = Image.new("RGB", (width, sum(max(i.height for i in r) for r in rows)), "white")
+    y = 0
+    for r in rows:
+        x = 0
+        for i in r:
+            out.paste(i, (x, y))
+            x += i.width
+        y += max(i.height for i in r)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dir")
@@ -195,16 +266,13 @@ def main():
         seen = {}
         for floor in b["floors"]:
             key = signature(floor)
-            if key in seen:
-                seen[key].append(floor["level"])
-                continue
-            seen[key] = [floor["level"]]
+            seen.setdefault(key, []).append(floor["level"])
         for floor in b["floors"]:
             levels = seen.get(signature(floor))
             if not levels or levels[0] != floor["level"]:
                 continue
             names = ", ".join(str(l + 1) for l in levels)
-            title = f"{stem}  {'层' if cjk else 'floors'} {names}"
+            title = f"{title_of(stem, cjk)}  {'第' if cjk else 'floors'} {names} {'层' if cjk else ''}"
             img = draw_floor(b, floor, font, small, tiny, cjk, title)
             img.save(os.path.join(args.dir, f"{stem}_f{floor['level'] + 1}.png"))
             images.append(img)
@@ -213,12 +281,11 @@ def main():
     if not images:
         print("No plans found", file=sys.stderr)
         return 1
-    width = max(i.width for i in atlas_images)
-    atlas = Image.new("RGB", (width, sum(i.height for i in atlas_images)), "white")
-    y = 0
-    for i in atlas_images:
-        atlas.paste(i, (0, y))
-        y += i.height
+    key = legend(small, cjk)
+    body = pack(atlas_images, max(3000, max(i.width for i in atlas_images)))
+    atlas = Image.new("RGB", (max(key.width, body.width), key.height + body.height), "white")
+    atlas.paste(key, (0, 0))
+    atlas.paste(body, (0, key.height))
     atlas.save(os.path.join(args.dir, "atlas.png"))
     print(f"Drew {len(images)} floor plans into {args.dir}")
     return 0

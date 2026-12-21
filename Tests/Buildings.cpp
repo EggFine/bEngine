@@ -160,7 +160,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x116e007173584f09;
+    constexpr uint64_t expected = 0x1d51e1301dcf1b9c;
     std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -176,16 +176,26 @@ void timing() {
         req.building = be::det::child(seed, 2);
         sample = generate(req);
     }
-    constexpr int runs = 50;
-    const auto start = std::chrono::steady_clock::now();
+    // Other work on the machine only ever slows a run down, so the fastest of
+    // many runs is the steadiest figure; the median shows the spread.
+    constexpr int runs = 40;
     uint64_t sink = 0;
-    for (int i = 0; i < runs; ++i) sink ^= generate(req).floors.size();
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / runs;
-    const auto parts = std::chrono::steady_clock::now();
-    for (int i = 0; i < runs; ++i) sink ^= components(sample).size();
-    const double partMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - parts).count() / runs;
-    std::printf("Six-storey walk-up with %zu households: %.2f ms to generate, %.2f ms for its %zu parts (%llu)\n",
-                sample.households.size(), ms, partMs, components(sample).size(), static_cast<unsigned long long>(sink));
+    auto time = [&](auto&& work) {
+        std::vector<double> ms;
+        for (int i = 0; i < runs; ++i) {
+            const auto start = std::chrono::steady_clock::now();
+            sink ^= work();
+            ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        }
+        std::ranges::sort(ms);
+        return std::pair{ms.front(), ms[ms.size() / 2]};
+    };
+    const auto [fast, median] = time([&] { return generate(req).floors.size(); });
+    const auto [partFast, partMedian] = time([&] { return components(sample).size(); });
+    std::printf("Six-storey walk-up with %zu households: %.2f ms to generate (median %.2f), %.3f ms for its %zu parts "
+                "(median %.3f) (%llu)\n",
+                sample.households.size(), fast, median, partFast, components(sample).size(), partMedian,
+                static_cast<unsigned long long>(sink));
 }
 
 // Front doors face the street whichever plot edge it runs along.
@@ -294,23 +304,57 @@ void breakages() {
     });
 }
 
-// Writes sample buildings as text for Tools/BuildingPlans.py to draw.
+int32_t flatsPerLanding(const Building& b) {
+    int32_t stairs = 0, flats = 0;
+    for (const Room& r : b.floors[0].rooms) stairs += r.type == RoomType::Stair;
+    for (const Household& h : b.households) flats += h.floor == 0;
+    return stairs ? flats / stairs : 0;
+}
+
+bool hasShop(const Building& b) {
+    for (const Room& r : b.floors[0].rooms)
+        if (r.type == RoomType::Shop) return true;
+    return false;
+}
+
+// Writes sample buildings as text for Tools/BuildingPlans.py to draw: the
+// first seed of each kind of plan worth looking at, so the atlas covers them all.
 int plans(const std::filesystem::path& dir) {
     std::filesystem::create_directories(dir);
-    const Plot plots[] = {{300 * Grid, 140 * Grid, 0}, {420 * Grid, 160 * Grid, 0}, {560 * Grid, 150 * Grid, 0}};
-    const Plot houses[] = {{70 * Grid, 140 * Grid, bit(Side::Front)}, {96 * Grid, 130 * Grid, bit(Side::Front)},
-                           {120 * Grid, 160 * Grid, 0}};
+    struct Sample {
+        const char* label;
+        Kind kind;
+        Plot plot;
+        bool (*wanted)(const Building&);
+    };
+    const Sample samples[] = {
+        {"walkup_two_flats", Kind::WalkUp, {420 * Grid, 150 * Grid, 0}, [](const Building& b) { return flatsPerLanding(b) == 2; }},
+        {"walkup_three_flats", Kind::WalkUp, {560 * Grid, 160 * Grid, 0}, [](const Building& b) { return flatsPerLanding(b) == 3; }},
+        {"walkup_street_front", Kind::WalkUp, {300 * Grid, 140 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
+        {"walkup_renovated", Kind::WalkUp, {300 * Grid, 150 * Grid, 0},
+         [](const Building& b) {
+             int32_t n = 0;
+             for (const Household& h : b.households) n += h.renovations;
+             return n >= 4;
+         }},
+        {"house_shop", Kind::SelfBuilt, {80 * Grid, 140 * Grid, bit(Side::Front)}, [](const Building& b) { return hasShop(b); }},
+        {"house_split", Kind::SelfBuilt, {96 * Grid, 130 * Grid, bit(Side::Front)},
+         [](const Building& b) { return b.households.size() == 2 && !hasShop(b); }},
+        {"house_whole", Kind::SelfBuilt, {110 * Grid, 150 * Grid, 0}, [](const Building& b) { return b.households.size() == 1; }},
+        {"house_street_left", Kind::SelfBuilt, {140 * Grid, 80 * Grid, bit(Side::Left)}, [](const Building&) { return true; }},
+        {"house_street_back", Kind::SelfBuilt, {90 * Grid, 140 * Grid, bit(Side::Back)}, [](const Building& b) { return hasShop(b); }},
+        {"house_narrow", Kind::SelfBuilt, {60 * Grid, 120 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
+    };
     int written = 0;
-    for (uint64_t seed = 1; seed <= 12; ++seed) {
-        const bool walkUp = seed <= 6;
-        const Request req{walkUp ? plots[seed % 3] : houses[seed % 3], walkUp ? Kind::WalkUp : Kind::SelfBuilt,
-                          be::det::child(seed, 1), be::det::child(seed, 2)};
-        const Building b = generate(req);
-        if (b.empty()) continue;
-        std::ofstream out(dir / std::format("{}_{:02}.txt", name(req.kind), seed));
-        write(out, b);
-        ++written;
-    }
+    for (const Sample& sample : samples)
+        for (uint64_t seed = 1; seed < 200; ++seed) {
+            const Building b = generate({sample.plot, sample.kind, be::det::child(seed, 1), be::det::child(seed, 2)});
+            if (b.empty() || !sample.wanted(b)) continue;
+            std::ofstream out(dir / std::format("{:02}_{}.txt", written + 1, sample.label));
+            write(out, b);
+            ++written;
+            break;
+        }
     std::printf("Wrote %d plans to %s\n", written, dir.string().c_str());
     return written > 0 ? 0 : 1;
 }
