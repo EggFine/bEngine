@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/EggFine/bEngine/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/EggFine/bEngine/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="LICENSE"><img alt="License: GPL-3.0 or commercial" src="https://img.shields.io/badge/license-GPL--3.0%20or%20commercial-blue"></a>
   <img alt="C++23" src="https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus">
   <img alt="Vulkan 1.3" src="https://img.shields.io/badge/Vulkan-1.3-AC162C?logo=vulkan">
   <img alt="Platform: Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-0078D6">
@@ -338,4 +338,13 @@ The detailed guides are in Simplified Chinese.
 
 Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
-bEngine is licensed under the [Apache License 2.0](LICENSE). When you distribute bEngine or a program built with it, include `LICENSE` and [NOTICE](NOTICE). `cmake --install` copies them into the `Licenses` folder as `bEngine.txt` and `bEngine-NOTICE.txt`. Third-party components and sample assets keep their own licenses, listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+bEngine is dual-licensed.
+
+- **Open source**: the [GNU General Public License version 3](LICENSE). You may use, change and share bEngine under its terms. A program that includes bEngine and is distributed must be released under the GPL as well, with its source code.
+- **Commercial**: to ship a program without releasing its source under the GPL, buy a commercial license from the copyright holder. Open an issue in this repository to ask for one.
+
+As an additional permission under section 7 of the GPL, you may combine bEngine with the NVIDIA Streamline, DLSS and Reflex runtime libraries and distribute the result. The exact wording is in [NOTICE](NOTICE).
+
+When you distribute bEngine or a program built with it, include `LICENSE` and [NOTICE](NOTICE). `cmake --install` copies them into the `Licenses` folder as `bEngine.txt` and `bEngine-NOTICE.txt`. Third-party components and sample assets keep their own licenses, listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+Versions up to and including commit `ccf5a7c` were released under the Apache License 2.0 and remain available under it.

@@ -41,8 +41,9 @@ function(bengine_target target)
     endif()
 endfunction()
 
-# Apache-2.0 asks redistributions to carry the license and NOTICE. Games that
-# add bEngine as a subproject install them beside their other licenses.
+# The license asks redistributions to carry its terms and the notices in
+# NOTICE. Games that add bEngine as a subproject install them beside their
+# other licenses.
 install(FILES LICENSE DESTINATION Licenses RENAME bEngine.txt)
 install(FILES NOTICE DESTINATION Licenses RENAME bEngine-NOTICE.txt)
 

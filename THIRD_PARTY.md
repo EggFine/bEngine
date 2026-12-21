@@ -1,6 +1,6 @@
 # 第三方组件与素材
 
-bEngine 自身采用 [Apache License 2.0](LICENSE)。下列第三方组件和素材保留各自的许可。
+bEngine 自身采用双重许可：[GNU 通用公共许可证第 3 版](LICENSE)，或向版权方购买的商业授权。下列第三方组件和素材保留各自的许可。
 
 本仓库不包含第三方源代码或程序库。示例素材里的第三方内容见下方「示例素材」。首次配置 CMake 时，下列依赖会从官方地址下载，按 SHA-256 校验后保存在 `out/downloads`。`cmake --install` 会把各自的许可文本复制到安装目录的 `Licenses`。分发编译好的程序时，请保留该目录。
 
@@ -20,7 +20,7 @@ bEngine 自身采用 [Apache License 2.0](LICENSE)。下列第三方组件和素
 | Streamline 附带的 DLSS 与 Reflex 运行库 | 随 Streamline | NVIDIA RTX SDKs License、NVIDIA SDK License | Windows x64 的 3D 构建 |
 | [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) 的 FSR 头文件与签名运行库 | 2.4.0 | MIT，另见 SDK 的第三方声明 | Windows x64 的 3D 构建 |
 
-NVIDIA 与 AMD 的运行库只在构建时取得，不进入版本库。随程序分发这些 DLL 时，需要遵守安装目录 `Licenses/Streamline` 和 `Licenses/FidelityFX` 中的条款。
+NVIDIA 与 AMD 的运行库只在构建时取得，不进入版本库。NVIDIA 的运行库是专有许可，[NOTICE](NOTICE) 里按 GPL 第 7 条给出了把它们和 bEngine 合在一起分发的附加许可。随程序分发这些 DLL 时，需要遵守安装目录 `Licenses/Streamline` 和 `Licenses/FidelityFX` 中的条款。
 
 构建还需要 Vulkan SDK 中的 `slangc` 与 `spirv-val`。它们不随程序分发。
 

@@ -1,7 +1,26 @@
 bEngine
 Copyright 2026 The bEngine Authors
 
-This product is licensed under the Apache License, Version 2.0. See LICENSE.
+bEngine is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License version 3 as published by the Free
+Software Foundation. It is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE.
+
+Commercial licenses, for programs that cannot be released under the GPL, are
+available from the copyright holder.
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify this Program, or any covered work, by linking or combining it
+with the NVIDIA Streamline, DLSS or Reflex runtime libraries (or modified
+versions of those libraries), containing parts covered by the terms of their
+licenses, the licensors of this Program grant you additional permission to
+convey the resulting work.
+
+Versions up to and including commit ccf5a7c8e595db14a8ea81c0e17e67d696d3373b
+were released under the Apache License, Version 2.0, and remain available
+under it.
 
 The source tree contains no third-party code. Its sample assets include a
 subset of Noto Sans SC under the SIL Open Font License 1.1 and Poly Haven

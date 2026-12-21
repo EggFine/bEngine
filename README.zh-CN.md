@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/EggFine/bEngine/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/EggFine/bEngine/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="LICENSE"><img alt="License: GPL-3.0 or commercial" src="https://img.shields.io/badge/license-GPL--3.0%20or%20commercial-blue"></a>
   <img alt="C++23" src="https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus">
   <img alt="Vulkan 1.3" src="https://img.shields.io/badge/Vulkan-1.3-AC162C?logo=vulkan">
   <img alt="Platform: Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-0078D6">
@@ -336,4 +336,13 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 
 欢迎提交问题和合并请求，请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-bEngine 采用 [Apache License 2.0](LICENSE)。分发 bEngine 或用它构建的程序时，请附上 `LICENSE` 和 [NOTICE](NOTICE)。`cmake --install` 会把它们以 `bEngine.txt` 和 `bEngine-NOTICE.txt` 的名字复制到 `Licenses` 目录。第三方组件和示例素材保留各自的许可，见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+bEngine 采用双重许可。
+
+- **开源许可**：[GNU 通用公共许可证第 3 版](LICENSE)（GPL）。你可以按它的条款使用、修改和分享 bEngine。包含 bEngine 并对外分发的程序，也必须以 GPL 发布并公开源代码。
+- **商业授权**：不想以 GPL 公开自己程序的源代码，就需要向版权方购买商业授权。请在本仓库提交问题联系。
+
+按 GPL 第 7 条，版权方另外许可你把 bEngine 和 NVIDIA 的 Streamline、DLSS、Reflex 运行库合在一起使用和分发，原文见 [NOTICE](NOTICE)。
+
+分发 bEngine 或用它构建的程序时，请附上 `LICENSE` 和 [NOTICE](NOTICE)。`cmake --install` 会把它们以 `bEngine.txt` 和 `bEngine-NOTICE.txt` 的名字复制到 `Licenses` 目录。第三方组件和示例素材保留各自的许可，见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+
+提交 `ccf5a7c` 及之前的版本曾以 Apache License 2.0 发布，这些版本仍然可以按该许可使用。
