@@ -210,7 +210,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x7cab0145ddad2299;
+    constexpr uint64_t expected = 0x9c643fcbd24c79b8;
     std::printf("Digest of 16 walk-ups, 8 self-built houses and 4 shophouses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -304,13 +304,14 @@ void parts() {
             ++count[size_t(c.part)];
             check(!c.box.empty() && c.bottom < c.top, std::format("Solid {} part", name(c.part)));
         }
-        int32_t walls = 0, doors = 0, windows = 0, beams = 0, fences = 0;
+        int32_t walls = 0, doors = 0, windows = 0, beams = 0, arcades = 0, fences = 0;
         int64_t roofed = 0, topped = 0; // Area of roofs, and of storeys with nothing built on them.
         for (const Floor& f : b.floors) {
             for (const Wall& w : f.walls) {
                 walls += !w.removed && !w.open && !w.fence;
                 fences += w.fence;
                 beams += w.open && w.bearing;
+                arcades += w.open && w.bearing && w.exterior();
                 check(w.x0 % Grid == 0 && w.y0 % Grid == 0 && w.x1 % Grid == 0 && w.y1 % Grid == 0, "Walls on the grid");
             }
             for (const Door& d : f.doors) doors += !f.walls[size_t(d.wall)].removed && !f.walls[size_t(d.wall)].open;
@@ -327,8 +328,8 @@ void parts() {
         check(n(Part::BearingWall) + n(Part::Partition) == walls, "A part per wall piece");
         check(n(Part::Door) + n(Part::Opening) + n(Part::Shutter) + n(Part::Gate) == doors, "A part per door");
         check(n(Part::Window) == windows && n(Part::Stair) == int32_t(b.flights.size()), "A part per window and flight");
-        check(n(Part::Beam) == beams && n(Part::Column) == 2 * beams, "A beam on two columns per open wall");
-        check(kind != Kind::Shophouse || beams == 1, "A shophouse's arcade front is a beam");
+        check(n(Part::Beam) == beams && n(Part::Column) == 2 * arcades, "A beam per open wall, on two columns along an arcade");
+        check(kind != Kind::Shophouse || arcades == 1, "A shophouse's arcade front is a beam");
         int32_t balconies = 0;
         for (const Floor& f : b.floors) balconies += int32_t(f.balconies.size());
         check(n(Part::Railing) == n(Part::Stair) + 3 * balconies, "Railings on three sides of each balcony");

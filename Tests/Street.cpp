@@ -41,22 +41,6 @@ std::vector<const bw::Settlement*> placesOf(bw::Generator& g, bw::Region region,
     return out;
 }
 
-// The block of a superblock that holds a point, or -1. Blocks are convex and
-// counter-clockwise.
-int32_t blockOf(const bw::Superblock& sb, int64_t x, int64_t z) {
-    for (size_t b = 0; b < sb.blocks.size(); ++b) {
-        const bw::Block& k = sb.blocks[b];
-        bool inside = true;
-        for (int e = 0; e < 4 && inside; ++e) {
-            const int64_t ax = k.x[size_t(e)], az = k.z[size_t(e)];
-            const int64_t bx = k.x[size_t((e + 1) % 4)], bz = k.z[size_t((e + 1) % 4)];
-            inside = (bx - ax) * (z - az) - (bz - az) * (x - ax) >= 0;
-        }
-        if (inside) return int32_t(b);
-    }
-    return -1;
-}
-
 bb::Side sideOf(uint8_t bit) {
     for (int k = 0; k < 4; ++k)
         if (bit == bb::bit(bb::Side(k))) return bb::Side(k);
@@ -73,7 +57,7 @@ bool ours(const bw::Plot& p) {
 // the front along -normal; the building generator in millimetres with the
 // front at y = 0, x along the front from the plot's left. Plots of one block
 // share an estate seed, so a block of walk-ups shares one design.
-bb::Request request(const bw::Superblock& sb, const bw::Plot& p) {
+bb::Request request(const bw::Plot& p) {
     bb::Request r;
     r.kind = p.building == bw::BuildingType::WalkUp      ? bb::Kind::WalkUp
              : p.building == bw::BuildingType::Shophouse ? bb::Kind::Shophouse
@@ -86,8 +70,7 @@ bb::Request request(const bw::Superblock& sb, const bw::Plot& p) {
         if (p.frontage & world) r.plot.streets |= bb::bit(local);
         if (p.south & world) r.plot.south = bb::bit(local);
     }
-    const int32_t block = blockOf(sb, p.gx, p.gz);
-    r.estate = be::det::child(be::det::child(sb.settlement, uint64_t(sb.i), uint64_t(sb.j)), uint64_t(block + 1));
+    r.estate = p.block;
     r.building = p.seed;
     return r;
 }
@@ -98,6 +81,7 @@ struct Tally {
     std::array<int64_t, size_t(bb::Refusal::Count)> refused{};
     std::vector<std::pair<int32_t, int32_t>> refusedSizes; // Width and depth in decimetres.
     double ms = 0;
+    std::vector<int32_t> depthUsed; // The house's share of the plot's depth, percent.
     std::string firstViolation;
 };
 
@@ -119,7 +103,7 @@ void street() {
                     ++superblocks;
                     for (const bw::Plot& p : sb.plots) {
                         if (!ours(p)) continue;
-                        const bb::Request req = request(sb, p);
+                        const bb::Request req = request(p);
                         Tally& t = tally[int(req.kind)];
                         ++t.plots;
                         const auto start = std::chrono::steady_clock::now();
@@ -132,6 +116,8 @@ void street() {
                         }
                         ++t.built;
                         t.households += int64_t(b.households.size());
+                        const bool turned = b.front == bb::Side::Left || b.front == bb::Side::Right;
+                        t.depthUsed.push_back(turned ? b.footprint.width() * 100 / b.plot.width() : b.footprint.depth() * 100 / b.plot.depth());
                         // A front can face south when a stair unit fits with its living rooms
                         // that way, or a house or narrow walk-up has a street on the south edge.
                         const bb::Side sun = sideOf(req.plot.south);
@@ -174,6 +160,11 @@ void street() {
                     kinds[k], (long long)t.plots, (long long)t.built, (long long)t.households,
                     (long long)(t.plots - t.built), why.c_str(), (long long)t.violations, t.ms,
                     t.plots ? t.ms / double(t.plots) : 0.0);
+        std::vector<int32_t> used = t.depthUsed;
+        std::ranges::sort(used);
+        if (!used.empty())
+            std::printf("    depth used by the house: 10%% %d%%, median %d%%, 90%% %d%%\n", used[used.size() / 10], used[used.size() / 2],
+                        used[used.size() * 9 / 10]);
         std::printf("    front faces south: %lld of %lld that could\n", (long long)t.sunny, (long long)t.sunnyCould);
         // Refused plots by width in 4 m classes and depth in metres.
         std::array<std::array<int, 10>, 10> grid{};
@@ -243,7 +234,7 @@ void map(const std::filesystem::path& dir) {
                 for (const bw::Plot& p : sb.plots) {
                     if (p.gx < x0 - 400 || p.gx > x1 + 400 || p.gz < z0 - 400 || p.gz > z1 + 400) continue;
                     bb::Building b;
-                    if (ours(p)) b = bb::generate(request(sb, p));
+                    if (ours(p)) b = bb::generate(request(p));
                     ++plots, built += !b.empty();
                     out << "plot " << p.gx << ' ' << p.gz << ' ' << p.dirX << ' ' << p.dirZ << ' ' << p.width << ' ' << p.depth << ' '
                         << int(p.frontage) << ' ' << bw::name(p.building) << ' ' << int(!b.empty()) << '\n';
@@ -254,7 +245,7 @@ void map(const std::filesystem::path& dir) {
                     for (const bb::Wall& w : f.walls)
                         if (!w.removed)
                             out << "wall " << w.x0 << ' ' << w.y0 << ' ' << w.x1 << ' ' << w.y1 << ' ' << int(w.bearing) << ' '
-                                << int(w.open) << '\n';
+                                << int(w.open) << ' ' << int(w.fence) << '\n';
                     // Doors as their span on the wall line; street doors marked apart.
                     for (const bb::Door& d : f.doors) {
                         const bb::Wall& w = f.walls[size_t(d.wall)];

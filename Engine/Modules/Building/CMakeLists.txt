@@ -5,6 +5,7 @@ add_library(bEngineBuilding STATIC EXCLUDE_FROM_ALL
     Walls.cpp
     WalkUp.cpp
     SelfBuilt.cpp
+    Deep.cpp
     Flats.cpp
     Validate.cpp
     Routes.cpp

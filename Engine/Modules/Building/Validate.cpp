@@ -176,10 +176,14 @@ void checkStructure(const Building& b, Report& rep) {
                 rep.add(Rule::Bearing, std::format("floor {} garden wall at ({},{}) is part of the house", i, w.x0, w.y0));
             // Only an arcade's street side is open, and it is a beam; or the ground between two yards.
             if (w.open && f.outdoors(w.low) && f.outdoors(w.high) && !w.exterior()) continue;
+            // Or a beam where a passage runs on from one wing of a home into the next.
+            const auto hall = [&](int32_t r) { return r >= 0 && f.rooms[size_t(r)].type == RoomType::Hall; };
+            const bool passage = w.open && w.bearing && hall(w.low) && hall(w.high) &&
+                                 f.rooms[size_t(w.low)].household == f.rooms[size_t(w.high)].household;
             const auto arcade = [&](int32_t r) {
                 return r >= 0 && r < int32_t(b.floors[i].rooms.size()) && b.floors[i].rooms[size_t(r)].type == RoomType::Arcade;
             };
-            if (w.open && (!w.bearing || !w.exterior() || !(arcade(w.low) || arcade(w.high))))
+            if (w.open && !passage && (!w.bearing || !w.exterior() || !(arcade(w.low) || arcade(w.high))))
                 rep.add(Rule::Bearing, std::format("floor {} open wall at ({},{}) is not an arcade beam", i, w.x0, w.y0));
             if (i > 0 && w.bearing && !supported(b.floors[i - 1], w))
                 rep.add(Rule::Bearing, std::format("floor {} bearing wall at ({},{}) stands on nothing", i, w.x0, w.y0));

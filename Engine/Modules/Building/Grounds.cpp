@@ -28,7 +28,7 @@ void addYards(Building& b, Floor& f, int32_t owner) {
 
 void markPlotWalls(const Building& b, Floor& f, uint8_t streets) {
     for (Wall& w : f.walls) {
-        const auto yard = [&](int32_t r) { return r >= 0 && f.rooms[size_t(r)].type == RoomType::Yard; };
+        const auto yard = [&](int32_t r) { return r >= 0 && openAir(f.rooms[size_t(r)].type); };
         if (yard(w.low) && yard(w.high)) {
             w.open = true, w.bearing = false;
             continue;
@@ -53,7 +53,7 @@ void openYards(Building& b, Floor& f, uint8_t streets, std::span<const int32_t> 
         if (w.open && !w.bearing) f.doors.push_back({i, 0, w.length(), w.low, w.high, false});
         if (!w.fence) continue;
         const int32_t yard = w.low == Outside ? w.high : w.low;
-        if (w.vertical()) continue;
+        if (w.vertical() || f.rooms[size_t(yard)].type != RoomType::Yard) continue;
         const bool front = w.y0 == p.y0;
         if (!front) behind = yard;
         // One gate on the front, and one at the back where a street runs there.
@@ -65,25 +65,56 @@ void openYards(Building& b, Floor& f, uint8_t streets, std::span<const int32_t> 
         if (gate >= 0) b.entrances.push_back(gate);
     }
     if (behind < 0) return;
-    // The back door swings out into the yard, off the room's own floor.
-    for (int32_t room : backs)
-        for (DoorAt at : {DoorAt::Start, DoorAt::End, DoorAt::Middle}) {
-            const int32_t door = addDoor(f, room, behind, room >= 0 && f.rooms[size_t(room)].type == RoomType::Stair ? 700 : 800, true, at);
-            if (door < 0) break;
-            bool clash = false;
-            for (int32_t k = 0; k < door; ++k) {
-                const Door& d = f.doors[size_t(k)];
-                clash = clash || (d.leaf && d.to == behind && !intersect(doorZone(f, d, behind), doorZone(f, f.doors.back(), behind)).empty());
+    // The back door swings out into the yard, off the room's own floor. It goes
+    // where the room keeps space for what it must hold; failing that, into a
+    // room that can take a lesser use, which furnish then gives it.
+    const auto yields = [&](int32_t r) {
+        const RoomType t = f.rooms[size_t(r)].type;
+        return t == RoomType::Dining || t == RoomType::Bedroom || t == RoomType::Storage;
+    };
+    for (const bool strict : {true, false})
+        for (int32_t room : backs)
+            for (DoorAt at : {DoorAt::Start, DoorAt::End, DoorAt::Middle}) {
+                const int32_t door = addDoor(f, room, behind, f.rooms[size_t(room)].type == RoomType::Stair ? 700 : 800, true, at);
+                if (door < 0) break;
+                bool clash = false;
+                for (int32_t k = 0; k < door; ++k) {
+                    const Door& d = f.doors[size_t(k)];
+                    clash = clash || (d.leaf && d.to == behind && !intersect(doorZone(f, d, behind), doorZone(f, f.doors.back(), behind)).empty());
+                }
+                if (!clash && (strict ? holdsNeeds(f, room, b.shafts) : yields(room))) {
+                    // The yard goes with the room that leads to it.
+                    int32_t& holder = f.rooms[size_t(behind)].household;
+                    if (holder >= 0) holder = f.rooms[size_t(room)].household;
+                    return;
+                }
+                f.doors.pop_back();
             }
-            // And only where the room keeps space for what it must hold.
-            if (!clash && holdsNeeds(f, room, b.shafts)) {
-                // The yard goes with the room that leads to it.
-                int32_t& holder = f.rooms[size_t(behind)].household;
-                if (holder >= 0) holder = f.rooms[size_t(room)].household;
-                return;
-            }
-            f.doors.pop_back();
+}
+
+void openArcade(Building& b, Floor& f, int32_t arcade) {
+    for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
+        const Wall& w = f.walls[size_t(i)];
+        if (!w.exterior() || (w.low != arcade && w.high != arcade)) continue;
+        if (w.open) {
+            f.doors.push_back({i, 0, w.length(), Outside, arcade, false});
+            b.entrances.push_back(int32_t(f.doors.size()) - 1);
+        } else {
+            addDoorOn(f, i, Outside, arcade, w.length() - 4 * Grid, false, DoorAt::Middle);
         }
+    }
+}
+
+void finishStorey(Building& b, Floor& f) {
+    for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
+        Room& room = f.rooms[size_t(r)];
+        if (room.household >= 0) b.households[size_t(room.household)].rooms.push_back({f.level, r});
+        const int32_t w = windowWidth(room.type);
+        // A room against the neighbour's wall gets no light to live by.
+        if (w && addWindow(f, r, w) < 0) room.type = unlit(room.type);
+    }
+    renovate(f, b.households);
+    furnish(f, b.shafts, b.households);
 }
 
 } // namespace be::building

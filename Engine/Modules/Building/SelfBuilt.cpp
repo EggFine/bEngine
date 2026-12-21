@@ -154,23 +154,9 @@ Layout storey(Floor& f, const House& h, int32_t level, int32_t ox, int32_t oy, i
     // Back row: kitchen and bath below and on the upper household's first
     // floor; above that the kitchen's place becomes a bedroom or a store room.
     const bool kitchens = ground || h.tenement || (h.split && level == 1);
-    x = cx;
-    for (size_t i = 0; i < h.backRooms.size(); ++i) {
-        const NorthRoom& r = h.backRooms[i];
-        RoomType type = r.type;
-        if (!kitchens && (type == RoomType::Kitchen || type == RoomType::Dining))
-            type = r.width >= 2400 && int64_t(r.width) * h.back >= 6'000'000 ? RoomType::Bedroom : RoomType::Storage;
-        l.back.push_back(addRoom(f, type, owner, {x, ym, x + r.width, yb}));
-        x += r.width;
-        const bool wet = r.type == RoomType::Kitchen || r.type == RoomType::Bath;
-        if (wet && i + 1 < h.backRooms.size() && (h.backRooms[i + 1].type == RoomType::Kitchen ||
-                                                  h.backRooms[i + 1].type == RoomType::Bath))
-            l.shaft = {x - ShaftSize / 2, yb - ShaftSize, x + ShaftSize / 2, yb};
-    }
+    l.back = wetRow(f, h.backRooms, owner, {cx, ym, x1, yb}, kitchens, l.shaft);
     return l;
 }
-
-Rect mirrored(Rect r, int32_t ox, int32_t width) { return {2 * ox + width - r.x1, r.y0, 2 * ox + width - r.x0, r.y1}; }
 
 } // namespace
 
@@ -240,18 +226,7 @@ Building lay(const Request& req, Mode mode) {
             return addArch(f, a, c, 1800);
         };
         if (level == 0 && l.arcade >= 0) {
-            // The arcade is open to the street along its whole front and to the
-            // neighbours' arcades through arches; the shop and the stair open onto it.
-            for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
-                const Wall& w = f.walls[size_t(i)];
-                if (w.low != l.arcade && w.high != l.arcade) continue;
-                if (w.open) {
-                    f.doors.push_back({i, 0, w.length(), Outside, l.arcade, false});
-                    b.entrances.push_back(int32_t(f.doors.size()) - 1);
-                } else if (w.exterior()) {
-                    addDoorOn(f, i, Outside, l.arcade, w.length() - 4 * Grid, false, DoorAt::Middle);
-                }
-            }
+            openArcade(b, f, l.arcade);
             const int32_t shopWall = findWall(f, l.arcade, l.front[0], 1300);
             const int32_t length = shopWall < 0 ? 0 : f.walls[size_t(shopWall)].length();
             b.households[0].entrance = addDoorOn(f, shopWall, l.arcade, l.front[0], std::min(3600, length - 6 * Grid), false, DoorAt::Middle);
@@ -329,15 +304,7 @@ Building lay(const Request& req, Mode mode) {
                 if (use && roomy) addBalcony(f, r, back ? Side::Back : Side::Front, b, h.balcony);
             }
         }
-        for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
-            Room& room = f.rooms[size_t(r)];
-            if (room.household >= 0) b.households[size_t(room.household)].rooms.push_back({level, r});
-            const int32_t w = windowWidth(room.type);
-            // A back room against the neighbour's wall gets no light to live by.
-            if (w && addWindow(f, r, w) < 0) room.type = unlit(room.type);
-        }
-        renovate(f, b.households);
-        furnish(f, b.shafts, b.households);
+        finishStorey(b, f);
     }
     settle(b);
     return b;
@@ -345,7 +312,13 @@ Building lay(const Request& req, Mode mode) {
 } // namespace
 
 Building generateSelfBuilt(const Request& req) { return lay(req, Mode::House); }
-Building generateTenement(const Request& req) { return lay(req, Mode::Tenement); }
-Building generateShophouse(const Request& req) { return lay(req, Mode::Shophouse); }
+Building generateTenement(const Request& req) {
+    Building deep;
+    return generateDeep(req, false, deep) ? deep : lay(req, Mode::Tenement);
+}
+Building generateShophouse(const Request& req) {
+    Building deep;
+    return generateDeep(req, true, deep) ? deep : lay(req, Mode::Shophouse);
+}
 
 } // namespace be::building

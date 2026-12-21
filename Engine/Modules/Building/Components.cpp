@@ -98,6 +98,7 @@ std::vector<Component> components(const Building& b) {
             if (w.open) {
                 // A beam under the floor above, on a column at each end.
                 out.push_back({Part::Beam, fi, i, wallBox(w), ceiling - BeamDepth, ceiling, out_});
+                if (!w.exterior()) continue; // A passage's beam rests on the walls beside it.
                 const Rect box = wallBox(w);
                 const int32_t side = ColumnSize;
                 for (const Rect c : {Rect{box.x0, box.y0, box.x0 + side, box.y0 + side}, Rect{box.x1 - side, box.y0, box.x1, box.y0 + side}})

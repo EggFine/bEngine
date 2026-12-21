@@ -106,6 +106,23 @@ Flat flat(Floor& f, int32_t depth, const FlatDesign& fd, int32_t household, int3
     return out;
 }
 
+std::vector<int32_t> wetRow(Floor& f, const std::vector<NorthRoom>& row, int32_t household, Rect box, bool kitchens, Rect& shaft) {
+    const auto wet = [](RoomType t) { return t == RoomType::Kitchen || t == RoomType::Bath; };
+    std::vector<int32_t> out;
+    int32_t x = box.x0;
+    for (size_t i = 0; i < row.size(); ++i) {
+        const NorthRoom& r = row[i];
+        RoomType type = r.type;
+        if (!kitchens && (type == RoomType::Kitchen || type == RoomType::Dining))
+            type = r.width >= 2400 && int64_t(r.width) * box.depth() >= 6'000'000 ? RoomType::Bedroom : RoomType::Storage;
+        out.push_back(addRoom(f, type, household, {x, box.y0, x + r.width, box.y1}));
+        x += r.width;
+        if (i + 1 < row.size() && wet(r.type) && wet(row[i + 1].type))
+            shaft = {x - ShaftSize / 2, box.y1 - ShaftSize, x + ShaftSize / 2, box.y1};
+    }
+    return out;
+}
+
 int32_t doorWidth(RoomType t) {
     switch (t) {
     case RoomType::Bath: return 700;

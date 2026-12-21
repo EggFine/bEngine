@@ -134,6 +134,8 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
             continue
         if len(wall) > 9 and wall[9]:  # An arcade's open front: a beam on two columns.
             g.line([p(x0, y0), p(x1, y1)], fill=(60, 80, 160), width=1)
+            if low >= 0 and high >= 0:  # A beam over a passage rests on the walls beside it.
+                continue
             for cx, cy in ((x0, y0), (x1, y1)):
                 g.rectangle([p(cx - 200, cy + 200), p(cx + 200, cy - 200)], fill=(40, 40, 40))
             continue

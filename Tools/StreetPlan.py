@@ -27,7 +27,8 @@ STREETS = {"arterial": (150, 150, 150), "local": (180, 180, 180), "alley": (205,
 PLOTS = {"walk_up": (60, 110, 200), "self_built": (40, 150, 80), "shophouse": (210, 120, 40)}
 ROOMS = {"stair": (205, 205, 205), "living": (246, 214, 160), "bedroom": (176, 206, 238), "kitchen": (240, 170, 160),
          "bath": (168, 222, 214), "hall": (236, 232, 214), "dining": (250, 236, 190), "shop": (214, 196, 236),
-         "storage": (214, 214, 200), "arcade": (215, 215, 228)}
+         "storage": (214, 214, 200), "arcade": (215, 215, 228),
+         "courtyard": (196, 226, 184), "yard": (222, 236, 210)}
 NAMES = {"walk_up": ("居民楼", "walk-up"), "self_built": ("自建房", "town house"), "shophouse": ("骑楼", "shophouse"),
          "other": ("其他类型（未生成）", "other, not built")}
 
@@ -111,6 +112,11 @@ def draw(data, out, font, small, cjk, scale):
         for kind, (rx0, ry0, rx1, ry1) in plot["rooms"]:
             g.polygon([p(*to(rx0, ry0)), p(*to(rx1, ry0)), p(*to(rx1, ry1)), p(*to(rx0, ry1))], fill=ROOMS.get(kind, (255, 255, 255)))
         for wx0, wy0, wx1, wy1, bearing, *rest in plot["walls"]:
+            if len(rest) > 1 and rest[1]:  # A garden wall.
+                g.line([p(*to(wx0, wy0)), p(*to(wx1, wy1))], fill=(120, 150, 90), width=1)
+                continue
+            if rest and rest[0] and not bearing:  # Open ground between two yards.
+                continue
             if rest and rest[0]:  # An arcade's open front: columns at its ends.
                 for cx, cy in ((wx0, wy0), (wx1, wy1)):
                     g.ellipse([p(*to(cx, cy))[0] - 2, p(*to(cx, cy))[1] - 2, p(*to(cx, cy))[0] + 2, p(*to(cx, cy))[1] + 2],

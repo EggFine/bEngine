@@ -65,6 +65,9 @@ Building generateTenement(const Request&);
 // narrower arcade and two rows.
 inline constexpr int32_t ShophouseDepth = 3000 + 3600 + 2400 + 2400, ShallowShophouse = 2400 + 3300 + 2400;
 Building generateShophouse(const Request&);
+// A house with courtyards on a narrow deep plot, with a shop and arcade or as
+// a narrow walk-up. False when the plot is too wide or too shallow for one.
+bool generateDeep(const Request&, bool shop, Building&);
 
 inline Building refuse(Refusal why) {
     Building b;
@@ -83,6 +86,13 @@ void markPlotWalls(const Building&, Floor&, uint8_t streets);
 // The gates to the street and the house's back door, from the first of
 // `backs` that can take one. Call once the house's own doors are in place.
 void openYards(Building&, Floor& ground, uint8_t streets, std::span<const int32_t> backs);
+
+// Opens an arcade to the street along its whole front and through arches to
+// the neighbours' arcades, and enters the building's street doors.
+void openArcade(Building&, Floor& ground, int32_t arcade);
+// What every storey of a house ends with once its doors are in: the rooms go
+// to their households and get windows, partitions come out, furniture goes in.
+void finishStorey(Building&, Floor&);
 
 // Whether some arrangement of the room holds everything its use requires,
 // given the doors it has so far.

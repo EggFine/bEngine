@@ -42,6 +42,11 @@ int32_t addRoom(Floor&, RoomType, int32_t household, Rect box);
 // Lays a flat across [x0, x0 + width) with bays listed from the gable inwards.
 Flat flat(Floor&, int32_t depth, const FlatDesign&, int32_t household, int32_t x0, bool gableLeft, bool living,
           int32_t oy);
+// Kitchen, bath and what is left of the width in a row across `box`. Without
+// kitchens their places become bedrooms or store rooms. Sets the pipe shaft
+// between kitchen and bath, at the back wall.
+std::vector<int32_t> wetRow(Floor&, const std::vector<NorthRoom>&, int32_t household, Rect box, bool kitchens, Rect& shaft);
+inline Rect mirrored(Rect r, int32_t ox, int32_t width) { return {2 * ox + width - r.x1, r.y0, 2 * ox + width - r.x0, r.y1}; }
 int32_t doorWidth(RoomType);
 int32_t windowWidth(RoomType);
 // What a room becomes when no wall of it can take a window.
