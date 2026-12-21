@@ -228,9 +228,15 @@ struct Renderer::Impl {
             sunPatches.chunks.push_back(chunk);
             if(materials->farBuilding)farPatches.chunks.push_back(chunk);
         }
+        // Only the part of a rectangle inside the map needs clearing, and so
+        // only casters over that part draw again. Changes outside it need none.
+        const auto inside=[](glm::vec4 r){
+            r={glm::max(glm::vec2(r),glm::vec2(-1)),glm::min(glm::vec2(r.z,r.w),glm::vec2(1))};
+            return std::pair{r,r.x<r.z&&r.y<r.w};
+        };
         if(!added&&slots.second){
-            sunPatches.clears.push_back(area);
-            if(materials->farBuilding)farPatches.clears.push_back(farArea);
+            if(const auto [r,any]=inside(area);any)sunPatches.clears.push_back(r);
+            if(const auto [r,any]=inside(farArea);any&&materials->farBuilding)farPatches.clears.push_back(r);
         }
         if(near)materials->invalidateNear();
     }
@@ -651,7 +657,8 @@ struct Renderer::Impl {
                 if(std::ranges::any_of(patches.clears,[&](const glm::vec4& r){return q.x<=r.z&&q.z>=r.x&&q.y<=r.w&&q.w>=r.y;}))addSun(i);
             }
         for(const auto s:patches.adds)
-            if(store->live(s)&&sunCaster(s,view,false))addSun(s);
+            if(store->live(s)&&sunCaster(s,view,false)&&
+               (store->part(s).drawDistance<=0||overlaps(sunRect(store->part(s),matrix),UnitSquare)))addSun(s);
         flush(cmd);
     }
     void patchSun(vk::CommandBuffer cmd,const SceneView& view){
@@ -1057,10 +1064,16 @@ struct Renderer::Impl {
             }
         }
         if(!patches.chunks.empty()){
-            const auto g=shadowGroup(view,sunTests(false),matrix,0);
+            // Added parts the map sees: placed ones over its window.
+            const auto g=shadowGroup(view,sunTests(false)|Culling::Window,matrix,1.f/materials->shadowRadius);
             for(const auto chunk:patches.chunks){
                 if(!store->hasChunk(chunk))continue;
-                for(const auto i:store->segmentsOf(chunk))plan.segment(g,store->segments()[i].first,store->segments()[i].count);
+                for(const auto i:store->segmentsOf(chunk)){
+                    const auto& s=store->segments()[i];
+                    if(!(s.flags&mask))continue;
+                    if(!(s.flags&vulkan::PartStore::Unbounded)&&!overlaps(lightBounds(s,matrix),UnitSquare))continue;
+                    plan.segment(g,s.first,s.count);
+                }
             }
             addsOut=plan.output(g,0,Culling::SlotOrder,false,addRole,FrameTimings::SunShadow);
         }
