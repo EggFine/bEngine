@@ -105,6 +105,51 @@ const std::vector<Generator::Pair>& Generator::pairs(int64_t cx, int64_t cz) {
     return pairs_.emplace(key, std::move(out)).first->second;
 }
 
+// Inside a town its streets carry the traffic. Each end of a line stops where
+// it last leaves its own town, on the nearest street; where it has to pass
+// through a town on the way, it takes the streets from one side to the other.
+std::vector<LinkPoint> Generator::throughTowns(const std::vector<LinkPoint>& line, uint64_t from, uint64_t to) {
+    const size_t n = line.size();
+    std::vector<const District*> in(n);
+    for (size_t i = 0; i < n; ++i) {
+        size_t block;
+        in[i] = blockAt(line[i].gx, line[i].gz, block);
+    }
+    size_t first = 0, last = n;
+    for (size_t i = 0; i < n; ++i)
+        if (in[i] && in[i]->settlement == from) first = i + 1;
+    for (size_t i = n; i-- > 0;)
+        if (in[i] && in[i]->settlement == to) last = i;
+    const auto onStreet = [&](LinkPoint q, uint64_t town) {
+        nearestStreet(q.gx, q.gz, town);
+        q.flags = 0;
+        return q;
+    };
+    if (first >= last && (first > 0 || last < n)) {
+        // The two towns have grown together: only a street's width is left.
+        const LinkPoint& q = line[std::min(first, n - 1)];
+        return {onStreet(q, from), onStreet(q, to)};
+    }
+    std::vector<LinkPoint> out;
+    if (first > 0) out.push_back(onStreet(line[first], from));
+    for (size_t i = first; i < last;) {
+        if (!in[i]) {
+            out.push_back(line[i++]);
+            continue;
+        }
+        const uint64_t town = in[i]->settlement;
+        size_t end = i;
+        while (end < last && in[end] && in[end]->settlement == town) ++end;
+        LinkPoint enter = onStreet(line[i > 0 ? i - 1 : i], town);
+        enter.flags = Streets;
+        out.push_back(enter);
+        out.push_back(onStreet(line[std::min(end, n - 1)], town));
+        i = end;
+    }
+    if (last < n) out.push_back(onStreet(line[last - 1], to));
+    return out;
+}
+
 const Link& Generator::routed(const Pair& p) {
     const uint64_t key = det::child(det::child(p.a.key, p.b.key), uint64_t(p.kind));
     if (const auto it = routes_.find(key); it != routes_.end()) return it->second;
@@ -113,26 +158,8 @@ const Link& Generator::routed(const Pair& p) {
     l.from = p.a.key;
     l.to = p.b.key;
     l.points = route(*this, p.kind, p.a.gx, p.a.gz, p.b.gx, p.b.gz, p.a.key, p.b.key);
-    // Inside a town its streets carry the traffic: each end of the line stops
-    // where it last leaves its own town, on the nearest street.
-    const auto own = [&](const LinkPoint& q, uint64_t settlement) {
-        size_t block;
-        const District* d = blockAt(q.gx, q.gz, block);
-        return d && d->settlement == settlement;
-    };
-    const size_t n = l.points.size();
-    size_t first = 0, last = n;
-    for (size_t i = 0; i < n / 2; ++i)
-        if (own(l.points[i], p.a.key)) first = i + 1;
-    for (size_t i = n; i-- > n / 2;)
-        if (own(l.points[i], p.b.key)) last = i;
-    if (first < last && (first > 0 || last < n)) {
-        std::vector<LinkPoint> kept(l.points.begin() + std::ptrdiff_t(first), l.points.begin() + std::ptrdiff_t(last));
-        LinkPoint in = kept.front(), out = kept.back();
-        if (first > 0 && nearestStreet(in.gx, in.gz, p.a.key)) kept.insert(kept.begin(), in);
-        if (last < n && nearestStreet(out.gx, out.gz, p.b.key)) kept.push_back(out);
-        l.points = profile(*this, p.kind, std::move(kept));
-    }
+    l.points = throughTowns(l.points, p.a.key, p.b.key);
+    l.points = profile(*this, p.kind, std::move(l.points));
     l.minX = l.maxX = l.points.front().gx;
     l.minZ = l.maxZ = l.points.front().gz;
     for (const LinkPoint& q : l.points) {

@@ -18,7 +18,7 @@ std::vector<LinkPoint> route(Generator&, LinkKind, int64_t ax, int64_t az, int64
 std::vector<LinkPoint> smooth(Generator&, LinkKind, std::vector<LinkPoint> path, uint64_t keyA, uint64_t keyB);
 
 // Surface heights within the grade limit, bridges over water and tunnels
-// under high ground for a line of points.
+// under high ground for a line of points. Stretches flagged Streets stay so.
 std::vector<LinkPoint> profile(Generator&, LinkKind, std::vector<LinkPoint> points);
 
 } // namespace be::world

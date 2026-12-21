@@ -57,9 +57,19 @@ def draw_features(image, layer, features):
         _, color, width = LINKS[kind]
         points = [at(values[3 * i], values[3 * i + 1]) for i in range(n)]
         flags = [values[3 * i + 2] for i in range(n)]
-        if kind == 1:
-            draw.line(points, fill=(90, 90, 90), width=width + 2)
-        draw.line(points, fill=color, width=width)
+        # A stretch flagged 8 runs along the streets of a town.
+        runs, run = [], [points[0]]
+        for i in range(1, n):
+            if flags[i - 1] & 8:
+                runs.append(run)
+                run = []
+            run.append(points[i])
+        for run in runs + [run]:
+            if len(run) < 2:
+                continue
+            if kind == 1:
+                draw.line(run, fill=(90, 90, 90), width=width + 2)
+            draw.line(run, fill=color, width=width)
         if kind == 2:  # Sleepers.
             for i in range(0, n - 1, 2):
                 draw.line([points[i], points[i + 1]], fill=(250, 250, 250), width=1)

@@ -104,7 +104,7 @@ std::vector<LinkPoint> route(Generator& g, LinkKind kind, int64_t ax, int64_t az
     }
     points.push_back({ax, az, 0, 0});
     std::ranges::reverse(points);
-    return profile(g, kind, smooth(g, kind, std::move(points), keyA, keyB));
+    return smooth(g, kind, std::move(points), keyA, keyB);
 }
 
 namespace {
@@ -196,8 +196,9 @@ std::vector<LinkPoint> profile(Generator& g, LinkKind kind, std::vector<LinkPoin
         const Sample at = g.sample(points[i].gx, points[i].gz);
         ground[i] = at.height;
         if (at.water) level[i] = at.level;
-        points[i].flags = 0;
+        points[i].flags &= Streets;
         if (i + 1 == points.size()) break;
+        if (points[i].flags) continue;
         const int64_t dx = points[i + 1].gx - points[i].gx, dz = points[i + 1].gz - points[i].gz;
         const int64_t span = int64_t(isqrt(uint64_t(dx * dx + dz * dz)));
         // A stretch over a small stream only is a culvert; any bigger water makes it a bridge.
@@ -226,7 +227,7 @@ std::vector<LinkPoint> profile(Generator& g, LinkKind kind, std::vector<LinkPoin
         surface[i] = int32_t(std::clamp<int64_t>(surface[i], surface[i + 1] - span[i + 1], surface[i + 1] + span[i + 1]));
     for (size_t i = 0; i < points.size(); ++i) {
         points[i].height = surface[i];
-        if (i + 1 < points.size() && ground[i] - surface[i] > TunnelDepth && ground[i + 1] - surface[i + 1] > TunnelDepth)
+        if (i + 1 < points.size() && !points[i].flags && ground[i] - surface[i] > TunnelDepth && ground[i + 1] - surface[i + 1] > TunnelDepth)
             points[i].flags |= Tunnel;
     }
     return points;

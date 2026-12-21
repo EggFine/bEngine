@@ -43,7 +43,7 @@ void addLink(const Box& box, const Link& l, Features& out, std::vector<Area>& ro
         const glm::dvec2 pa = box.at(a.gx, a.gz), pb = box.at(b.gx, b.gz);
         const double length = glm::length(pb - pa), start = run;
         run += length;
-        if (length < 0.05 || (a.flags & Tunnel) || !box.near(a.gx, a.gz, b.gx, b.gz, half)) continue;
+        if (length < 0.05 || (a.flags & (Tunnel | Streets)) || !box.near(a.gx, a.gz, b.gx, b.gz, half)) continue;
         const bool bridge = a.flags & Bridge;
         stretches.push_back({a.gx, a.gz, b.gx, b.gz, a.height, b.height, half, !bridge});
         if (bridge) {

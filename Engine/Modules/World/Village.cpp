@@ -18,6 +18,7 @@ bool crosses(const Plot& p, const Link& l, int64_t clear) {
     const int64_t reach = (p.width + p.depth) / 2 + clear;
     for (size_t i = 0; i + 1 < l.points.size(); ++i) {
         const LinkPoint &a = l.points[i], &b = l.points[i + 1];
+        if (a.flags & Streets) continue;
         if (std::max(a.gx, b.gx) < p.gx - reach || std::min(a.gx, b.gx) > p.gx + reach ||
             std::max(a.gz, b.gz) < p.gz - reach || std::min(a.gz, b.gz) > p.gz + reach)
             continue;

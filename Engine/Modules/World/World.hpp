@@ -18,7 +18,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 17;
+inline constexpr uint32_t GeneratorVersion = 18;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -111,11 +111,12 @@ struct Settlement {
 enum class LinkKind : uint8_t { Highway, Rural, Rail };
 inline constexpr int LinkKindCount = 3;
 
-enum LinkFlag : uint8_t { Bridge = 1, Tunnel = 2, Culvert = 4 };
+enum LinkFlag : uint8_t { Bridge = 1, Tunnel = 2, Culvert = 4, Streets = 8 };
 
 // A vertex of a link. The flags describe the stretch from this point to the
 // next: a bridge where it crosses water, a culvert where it crosses only a
-// small stream, a tunnel where the line runs deep under the ground.
+// small stream, a tunnel where the line runs deep under the ground, and
+// streets where it passes through a town, which has no road of its own there.
 struct LinkPoint {
     int64_t gx = 0, gz = 0;
     int32_t height = 0; // Centimetres: the road or track surface, after cuts and fills.
@@ -268,6 +269,7 @@ private:
     // Settlements within 10 km that a road links to this one.
     std::vector<Node> partners(const Settlement&);
     const Link& routed(const Pair&);
+    std::vector<LinkPoint> throughTowns(const std::vector<LinkPoint>&, uint64_t from, uint64_t to);
 
     uint64_t seed_;
     std::unordered_map<uint64_t, Site> sites_;

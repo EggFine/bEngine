@@ -173,7 +173,7 @@ void roads(Generator& g) {
             // The ends run into towns and villages, where streets decide.
             for (size_t i = 8; i + 9 < l->points.size(); ++i) {
                 const LinkPoint &a = l->points[i], &b = l->points[i + 1];
-                if ((a.flags | l->points[i - 1].flags | b.flags) & Tunnel) continue;
+                if ((a.flags | l->points[i - 1].flags | b.flags) & (Tunnel | Streets)) continue;
                 if (!(a.flags & Bridge) && i % 5) continue;
                 const glm::dvec2 d = glm::normalize(glm::dvec2(double(b.gx - a.gx), double(b.gz - a.gz)));
                 const int64_t x = (a.gx + b.gx) / 2, z = (a.gz + b.gz) / 2;

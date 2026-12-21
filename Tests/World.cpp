@@ -147,12 +147,20 @@ int64_t length(const LinkPoint& a, const LinkPoint& b) {
     return int64_t(isqrt(uint64_t(dx * dx + dz * dz)));
 }
 
+// Distance from a point to a street's centre line, decimetres.
+int64_t offStreet(const Street& s, int64_t x, int64_t z) {
+    const int64_t ex = s.bx - s.ax, ez = s.bz - s.az, len2 = ex * ex + ez * ez;
+    const int64_t t = len2 ? std::clamp<int64_t>(((x - s.ax) * ex + (z - s.az) * ez) * 65536 / len2, 0, 65536) : 0;
+    const int64_t cx = s.ax + ex * t / 65536 - x, cz = s.az + ez * t / 65536 - z;
+    return int64_t(isqrt(uint64_t(cx * cx + cz * cz)));
+}
+
 void links() {
     Generator g(Seed);
     // Every link owned by a 21 by 21 cell window, about 65 km on a side.
     constexpr int64_t cells = 10;
     std::array<int64_t, LinkKindCount> count{}, metres{};
-    int64_t townEnds = 0, looseEnds = 0, bridges = 0, culverts = 0, tunnels = 0, steepest = 0, inDistricts = 0, inForeign = 0, totalPoints = 0, latticeMetres = 0;
+    int64_t passages = 0, townMetres = 0, samples = 0, over = 0, townEnds = 0, looseEnds = 0, bridges = 0, culverts = 0, tunnels = 0, steepest = 0, inDistricts = 0, inForeign = 0, totalPoints = 0, latticeMetres = 0;
     Unions roads;
     std::vector<uint64_t> inner;
     for (int64_t z = -cells; z <= cells; ++z)
@@ -171,7 +179,8 @@ void links() {
                     looseEnds += std::abs(ex - end->gx) > 3 || std::abs(ez - end->gz) > 3;
                 }
                 for (size_t i = 0; i < l->points.size(); ++i)
-                    if (i > 0 && i + 1 < l->points.size()) {
+                    // Where it takes the streets it lays no road; it joins them at both ends.
+                    if (i > 0 && i + 1 < l->points.size() && !((l->points[i].flags | l->points[i - 1].flags) & Streets)) {
                         inDistricts += g.built(l->points[i].gx, l->points[i].gz);
                         inForeign += g.foreign(l->points[i].gx, l->points[i].gz, l->from, l->to);
                     }
@@ -179,6 +188,16 @@ void links() {
                 for (size_t i = 0; i + 1 < l->points.size(); ++i) {
                     const LinkPoint &a = l->points[i], &b = l->points[i + 1];
                     const int64_t run = length(a, b);
+                    if (a.flags & Streets) {
+                        ++passages, townMetres += run;
+                        // Both ends lie on a street of the town in between.
+                        for (const LinkPoint* end : {&a, &b}) {
+                            bool on = false;
+                            for (const Street* st : g.streets(WorldPos::at(end->gx, end->gz).chunk)) on = on || offStreet(*st, end->gx, end->gz) <= 5;
+                            check(on, "A road enters a town away from its streets");
+                        }
+                        continue;
+                    }
                     metres[size_t(l->kind)] += run;
                     // Runs along the search lattice: east, north or diagonal.
                     const int64_t ex = b.gx - a.gx, ez = b.gz - a.gz;
@@ -196,6 +215,8 @@ void links() {
                         for (int64_t t = 0; t <= run; t += 100) {
                             const Sample w = g.sample(a.gx + (b.gx - a.gx) * t / std::max<int64_t>(run, 1), a.gz + (b.gz - a.gz) * t / std::max<int64_t>(run, 1));
                             check(!w.water || ((a.flags & Culvert) && w.culvertable()), "A link crosses water without a bridge");
+                            if (i > 0 && i + 2 < l->points.size() && !(l->points[i - 1].flags & Streets) && !(b.flags & Streets))
+                                ++samples, over += g.built(a.gx + (b.gx - a.gx) * t / std::max<int64_t>(run, 1), a.gz + (b.gz - a.gz) * t / std::max<int64_t>(run, 1));
                         }
                 }
             }
@@ -212,9 +233,12 @@ void links() {
     check(apart == 0, "Settlements are not all connected by road");
     std::printf("Link vertices inside built districts after trimming the ends: %lld of %lld, %lld of them in towns the link does not serve\n",
                 (long long)inDistricts, (long long)totalPoints, (long long)inForeign);
+    std::printf("Roads that pass through a town by its streets: %lld times, %.1f km in all\n", (long long)passages, double(townMetres) / 1e4);
     std::printf("Link ends at towns: %lld, %lld of them not on a street\n", (long long)townEnds, (long long)looseEnds);
     check(looseEnds * 50 < townEnds, "Links stop short of the streets of a town");
-    check(inDistricts * 50 < totalPoints, "Links run over built districts");
+    std::printf("Every 10 m along them, %.2f%% lies on a block\n", 100.0 * double(over) / double(std::max<int64_t>(samples, 1)));
+    check(over * 100 < samples, "Links run over built districts");
+    check(inDistricts * 100 < totalPoints, "Links run over built districts");
     const int64_t allMetres = metres[0] + metres[1] + metres[2];
     std::printf("Link length running exactly along lattice directions: %.1f%%\n", 100.0 * double(latticeMetres) / double(allMetres));
     check(latticeMetres * 4 < allMetres, "Most links still follow the search lattice");
@@ -295,14 +319,6 @@ void rivers() {
     std::printf("Rivers over 66 km: %zu segments, %.3f km/km2, largest flow %lld; ends: %lld into the sea, %lld into lakes, %lld soak away\n",
                 all.size(), double(metres) / 1e4 / area, (long long)biggest, (long long)mouths[1], (long long)mouths[2], (long long)mouths[3]);
     check(mouths[1] + mouths[2] > 0, "No river reaches the sea or a lake");
-}
-
-// Distance from a point to a street's centre line, decimetres.
-int64_t offStreet(const Street& s, int64_t x, int64_t z) {
-    const int64_t ex = s.bx - s.ax, ez = s.bz - s.az, len2 = ex * ex + ez * ez;
-    const int64_t t = len2 ? std::clamp<int64_t>(((x - s.ax) * ex + (z - s.az) * ez) * 65536 / len2, 0, 65536) : 0;
-    const int64_t cx = s.ax + ex * t / 65536 - x, cz = s.az + ez * t / 65536 - z;
-    return int64_t(isqrt(uint64_t(cx * cx + cz * cz)));
 }
 
 // Corners of a plot, for overlap tests.
@@ -669,7 +685,7 @@ void determinism() {
                 if (s.kind == SettlementKind::Village)
                     for (const Plot& p : g.village(s).plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x334c694626de6f04ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x829f35c694444482ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
