@@ -471,6 +471,16 @@ void timing() {
     const auto second = std::chrono::steady_clock::now();
     cold.links(ChunkPos{1001, -300});
     const auto third = std::chrono::steady_clock::now();
+    // Plots in the middle of an old city: the superblocks around it the first time.
+    Generator city(Seed);
+    const ChunkPos centre{int32_t(be::world::floorDiv(-290500, ChunkSize)), int32_t(be::world::floorDiv(-300400, ChunkSize))};
+    const auto p0 = std::chrono::steady_clock::now();
+    const size_t plotsFound = city.plots(centre).size();
+    const auto p1 = std::chrono::steady_clock::now();
+    city.plots({centre.x + 1, centre.z});
+    const auto p2 = std::chrono::steady_clock::now();
+    std::printf("Plots of a city chunk (%zu): %.1f ms cold, %.2f ms for its neighbour\n", plotsFound,
+                std::chrono::duration<double, std::milli>(p1 - p0).count(), std::chrono::duration<double, std::milli>(p2 - p1).count());
     std::printf("Links of a chunk (%zu): %.1f ms cold, %.2f ms for its neighbour\n", found,
                 std::chrono::duration<double, std::milli>(second - first).count(), std::chrono::duration<double, std::milli>(third - second).count());
 }
