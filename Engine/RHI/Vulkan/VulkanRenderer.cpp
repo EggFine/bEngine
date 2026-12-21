@@ -282,6 +282,7 @@ struct Renderer::Impl {
     // into this frame's buffer once recording ends.
     std::array<std::unique_ptr<vulkan::Buffer>,vulkan::FramesInFlight> indirect;
     std::array<size_t,vulkan::FramesInFlight> indirectSizes{};
+    std::array<uint64_t,vulkan::FramesInFlight> indirectUsed{}; // The frame that last recorded into each buffer.
     size_t indirectCapacity{};
     uint32_t indirectLimit{};
     std::vector<Culling::Command> commands;
@@ -305,6 +306,17 @@ struct Renderer::Impl {
                 vk::BufferUsageFlagBits::eIndirectBuffer|vk::BufferUsageFlagBits::eStorageBuffer,vulkan::Access::Stream);
         }
         if(commands.capacity()<indirectCapacity)commands.reserve(indirectCapacity);
+        indirectUsed[current]=frameCount;
+    }
+    // GPU-driven frames free the CPU path's buffers once it has been idle for
+    // a while, so a few frames recorded on the CPU leave no memory behind.
+    // This frame's buffer is free: its earlier frame has finished.
+    static constexpr uint64_t IdleFrames=120;
+    void releaseCpuCommands(){
+        if(!indirect[current]||frameCount<indirectUsed[current]+IdleFrames)return;
+        indirect[current].reset();
+        indirectSizes[current]=0;
+        if(std::ranges::none_of(indirect,[](const auto& b){return bool(b);}))std::vector<Culling::Command>().swap(commands);
     }
     bool overflowed{};
     size_t add(uint32_t count,uint32_t first,size_t part){
@@ -1261,6 +1273,7 @@ struct Renderer::Impl {
                 if(pipeline->mirror)planMirrors(view);
                 planMain(view,prepass,occlude);
                 culling->record(cmd,current,plan,*store);
+                releaseCpuCommands();
 
             } else reserveCommands();
             materials->bindRecords(current,store->records->handle());

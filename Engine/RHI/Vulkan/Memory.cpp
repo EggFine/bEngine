@@ -23,6 +23,9 @@ Buffer::Buffer(Context& ctx, vk::DeviceSize bytes, vk::BufferUsageFlags usage, A
             (access == Access::Readback ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT :
                                           VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
     }
+    // Large buffers get memory of their own, so freeing one returns it at
+    // once instead of leaving an empty block the allocator keeps.
+    if (bytes >= (vk::DeviceSize(16) << 20)) memoryInfo.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
     VmaAllocationInfo result{};
     check(vmaCreateBuffer(allocator_, &static_cast<const VkBufferCreateInfo&>(info), &memoryInfo,
                           &buffer_, &memory_, &result), "Create buffer");
