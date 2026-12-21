@@ -317,6 +317,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 ### 自定义
 
 - 窗口层只报告关闭、重绘和全屏事件，按键做什么由应用决定。[Sandbox/Controls.cpp](Samples/Sandbox/Controls.cpp) 演示了沙盒如何解释 Esc、W、线框和日照等动作。`FreeCamera::update` 接收 `CameraInput` 和 `Movement`。
+- 开放世界按区块流式载入摆放物件：把 `RendererOptions::streamedParts` 设成需要的容量，然后在两帧之间调用 `Renderer::addChunk(parts)` 和 `removeChunk(id)`。区块里的物件使用场景网格的几何和材质，就像一套被反复摆放的模块库。增删从不等待显卡：删掉的物件要等在途的帧都不再读取后才复用它的槽位；只有变动落进近处阴影窗口时才重建缓存；远处阴影图只在物件进出的地方局部修补。还没有流式化的：贴图和几何本身、光追场景、光照探针，以及远处阴影图的覆盖范围（仍是场景网格的包围盒）。
 - 项目可以用 `BENGINE_SHADER_Model`、`BENGINE_SHADER_Sun` 和 `BENGINE_SHADER_Mirror` 替换场景着色器。每个顶点入口用 `uint id : SV_VulkanInstanceID` 调用 `useDraw(id)`，再通过 `nointerpolation` 的插值量把 `id` 传给片元着色器，片元着色器里同样先调用 `useDraw`。之后 `material`、`part`（绘制记录，含 `originHeight` 和 `placement`）和各个贴图名的用法不变。Model 着色器还要提供深度预通道用的 `depthMain`，它必须丢弃 `fragmentMain` 会丢弃的每一个像素；它预测不了的材质，把 `Material::depthPrepass` 设为 false。带材质的场景要求显卡支持描述符索引（可部分绑定的采样图像数组）。
 - `RendererOptions::applicationName` 指定 Vulkan 应用名。自定义后处理设置 `BENGINE_SHADER_Post`，SPIR-V 与 DXIL 使用同一个源文件。材质运动矢量由 `BENGINE_SURFACE_VELOCITY` 同时控制 C++ 和 Slang。浮点 UI 目标由 `BENGINE_FLOAT_UI` 控制。
 - 3D 应用可复用[天气、体积云和全局光照接口](Docs/Environment.md)。天气序列、场景边界、灯光和美术参数由应用提供。`Environment/Climate.hpp` 根据 `Calendar` 和当前天气算出季节和气温。

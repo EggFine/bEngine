@@ -70,6 +70,7 @@ struct RendererOptions {
     bool rayReflections=false;
     std::string applicationName = "bEngine";
     bool reverseDepth=false; // Pair with the same option on perspectiveView.
+    uint32_t streamedParts=0; // Room for parts added with Renderer::addChunk.
     bool externalPresentation() const {return multiplier>1 || fsrGeneration || fsr!=FsrMode::Off || reflex!=LatencyMode::Off;}
     bool needsNvidia() const {return multiplier>1 || reflex!=LatencyMode::Off || upscaling!=DlssMode::Native;}
 };
@@ -103,6 +104,17 @@ public:
     void reloadShaders(const std::filesystem::path& directory);
     void reloadScene(const Mesh&);
     void reloadAtlas(const std::filesystem::path& image);
+    // Streaming. A chunk is a set of parts added and removed while the scene
+    // runs, up to RendererOptions::streamedParts at a time. Its parts use the
+    // scene mesh's geometry and materials, like the mesh's own parts; placed
+    // ones (positive drawDistance) need world bounds and are culled. Changes
+    // never wait for the GPU: a removed part's slot is reused once no frame in
+    // flight can read it. Call between frames. reloadScene removes every chunk.
+    // Not yet streamed: ray query scenes, irradiance, and the distant shadow
+    // map's coverage, which stays the scene mesh's bounds.
+    uint32_t addChunk(std::span<const DrawRange> parts);
+    void removeChunk(uint32_t chunk);
+    [[nodiscard]] size_t streamedParts() const; // Parts in chunks now.
     [[nodiscard]] uint64_t presentedFrames() const;
     [[nodiscard]] uint64_t renderedFrames() const;
     [[nodiscard]] bool frameGenerationCandidate() const;

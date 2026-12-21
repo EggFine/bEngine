@@ -111,6 +111,21 @@ struct Renderer::Impl {
     std::unique_ptr<vulkan::Pipeline> pipeline;
     std::unique_ptr<vulkan::Compositor> compositor;
     std::unique_ptr<vulkan::Occlusion> occlusion;
+    // Part slots: the scene mesh's parts, then room for streamed ones.
+    uint32_t streamCapacity{};
+    size_t baseParts{};
+    uint32_t meshIndices{}, meshLodIndices{};
+    std::vector<uint8_t> live;
+    std::vector<uint32_t> freeSlots;
+    struct Retired { uint64_t frame; uint32_t slot; };
+    std::vector<Retired> retired;
+    std::unordered_map<uint32_t,std::vector<uint32_t>> chunks;
+    uint32_t nextChunk=1;
+    uint64_t frameCount{};
+    // CPU copies for the clusters of streamed parts: positions, and the base
+    // and LOD index streams back to back, as in the GPU buffer.
+    std::vector<glm::vec3> streamPositions;
+    std::vector<uint32_t> streamIndices;
     // GPU culling writes the instance counts of indirect commands, so it needs
     // indirect first instance, a material scene and single-sample depth.
     void makeOcclusion(){
@@ -131,53 +146,171 @@ struct Renderer::Impl {
     struct ClusterSpan { uint32_t first{}, count{}; };
     std::vector<std::array<ClusterSpan,4>> spans; // Per part: full detail, then each LOD.
     std::vector<Cluster> clusterTable;
+    std::unordered_map<uint64_t,ClusterSpan> clusterRanges; // Index range to its clusters.
     std::unique_ptr<vulkan::Buffer> clusterBuffer;
+    size_t clusterCapacity{};
     size_t clusterBudget{}; // Sum over parts of their largest span.
+    // The clusters of one index range, built once. `vertexOf` maps an index
+    // position to its vertex and `positionOf` a vertex to its position. An
+    // empty span when the table is full: such parts are drawn whole.
+    template<class Vertices,class Positions>
+    ClusterSpan clusterRange(uint32_t first,uint32_t count,Vertices vertexOf,Positions positionOf){
+        auto [it,fresh]=clusterRanges.try_emplace((uint64_t(first)<<32)|count);
+        if(!fresh)return it->second;
+        const size_t needed=(count+ClusterTriangles*3-1)/(ClusterTriangles*3);
+        if(clusterBuffer&&clusterTable.size()+needed>clusterCapacity){clusterRanges.erase(it);return {};}
+        it->second.first=uint32_t(clusterTable.size());
+        for(uint32_t at=0;at<count;at+=ClusterTriangles*3){
+            const uint32_t n=std::min(ClusterTriangles*3,count-at);
+            glm::vec3 lo(std::numeric_limits<float>::max()),hi(-std::numeric_limits<float>::max());
+            for(uint32_t k=0;k<n;++k){
+                const glm::vec3 v=positionOf(vertexOf(first+at+k));
+                lo=glm::min(lo,v);hi=glm::max(hi,v);
+            }
+            const glm::vec3 c=(lo+hi)*.5f;
+            float r=0;
+            for(uint32_t k=0;k<n;++k){
+                const auto d=positionOf(vertexOf(first+at+k))-c;
+                r=std::max(r,glm::dot(d,d));
+            }
+            clusterTable.push_back({glm::vec4(c,std::sqrt(r)),first+at,n,0,0});
+        }
+        it->second.count=uint32_t(clusterTable.size())-it->second.first;
+        // A streamed range goes straight into slots no frame has read yet.
+        if(clusterBuffer)clusterBuffer->write(clusterTable.data()+it->second.first,it->second.count*sizeof(Cluster),
+                                              it->second.first*sizeof(Cluster));
+        return it->second;
+    }
+    template<class Vertices,class Positions>
+    uint32_t clusterPart(size_t slot,const DrawRange& p,Vertices vertexOf,Positions positionOf){
+        spans[slot]={};
+        if(p.drawDistance<=0)return 0;
+        uint32_t largest=0;
+        for(uint32_t level=0;level<4;++level){
+            const uint32_t first=level?lodBase+p.lods[level-1].firstIndex:p.firstIndex;
+            const uint32_t count=level?p.lods[level-1].indexCount:p.indexCount;
+            if(!count)continue;
+            spans[slot][level]=clusterRange(first,count,vertexOf,positionOf);
+            largest=std::max(largest,spans[slot][level].count);
+        }
+        return largest;
+    }
+    static uint32_t largestSpan(const std::array<ClusterSpan,4>& s){
+        return std::max({s[0].count,s[1].count,s[2].count,s[3].count});
+    }
     void buildClusters(const Mesh& mesh){
         const auto start=std::chrono::steady_clock::now();
-        spans.assign(mesh.parts.size(),{});
+        spans.assign(ranges.size(),{});
         clusterTable.clear();
+        clusterRanges.clear();
+        clusterBuffer.reset();
         clusterBudget=0;
-        std::unordered_map<uint64_t,ClusterSpan> shared;
-        const auto lodStart=uint32_t(mesh.indices.size());
-        for(size_t i=0;i<mesh.parts.size();++i){
-            const auto& p=mesh.parts[i];
-            if(p.drawDistance<=0)continue;
-            uint32_t largest=0;
-            for(uint32_t level=0;level<4;++level){
-                const uint32_t first=level?lodStart+p.lods[level-1].firstIndex:p.firstIndex;
-                const uint32_t count=level?p.lods[level-1].indexCount:p.indexCount;
-                if(!count)continue;
-                auto [it,fresh]=shared.try_emplace((uint64_t(first)<<32)|count);
-                if(fresh){
-                    it->second.first=uint32_t(clusterTable.size());
-                    const uint32_t* source=level?mesh.lodIndices.data()+(first-lodStart):mesh.indices.data()+first;
-                    for(uint32_t at=0;at<count;at+=ClusterTriangles*3){
-                        const uint32_t n=std::min(ClusterTriangles*3,count-at);
-                        glm::vec3 lo(std::numeric_limits<float>::max()),hi(-std::numeric_limits<float>::max());
-                        for(uint32_t k=0;k<n;++k){
-                            const auto& v=mesh.vertices[source[at+k]].position;
-                            lo=glm::min(lo,v);hi=glm::max(hi,v);
-                        }
-                        const glm::vec3 c=(lo+hi)*.5f;
-                        float r=0;
-                        for(uint32_t k=0;k<n;++k){
-                            const auto d=mesh.vertices[source[at+k]].position-c;
-                            r=std::max(r,glm::dot(d,d));
-                        }
-                        clusterTable.push_back({glm::vec4(c,std::sqrt(r)),first+at,n,0,0});
-                    }
-                    it->second.count=uint32_t(clusterTable.size())-it->second.first;
-                }
-                spans[i][level]=it->second;
-                largest=std::max(largest,it->second.count);
-            }
-            clusterBudget+=largest;
-        }
-        clusterBuffer=vulkan::uploadBuffer(ctx,clusterTable.data(),clusterTable.size()*sizeof(Cluster),
-                                           vk::BufferUsageFlagBits::eStorageBuffer);
+        const auto vertexOf=[&](uint32_t at){return at<lodBase?mesh.indices[at]:mesh.lodIndices[at-lodBase];};
+        const auto positionOf=[&](uint32_t v){return mesh.vertices[v].position;};
+        for(size_t i=0;i<baseParts;++i)clusterBudget+=clusterPart(i,mesh.parts[i],vertexOf,positionOf);
+        // Streaming leaves room for the clusters of ranges only chunks use.
+        clusterCapacity=streamCapacity?std::max<size_t>(clusterTable.size()*2,clusterTable.size()+65536):clusterTable.size();
+        using Use=vk::BufferUsageFlagBits;
+        if(streamCapacity){
+            clusterBuffer=std::make_unique<vulkan::Buffer>(ctx,std::max<size_t>(clusterCapacity,1)*sizeof(Cluster),Use::eStorageBuffer,vulkan::Access::Stream);
+            if(!clusterTable.empty())clusterBuffer->write(clusterTable.data(),clusterTable.size()*sizeof(Cluster));
+        } else clusterBuffer=vulkan::uploadBuffer(ctx,clusterTable.data(),clusterTable.size()*sizeof(Cluster),Use::eStorageBuffer);
         ctx.log.info("Clusters: {} of up to {} triangles, {} shared ranges, {:.0f} ms",clusterTable.size(),ClusterTriangles,
-                     shared.size(),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+                     clusterRanges.size(),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+    }
+    // A fresh scene: its own parts first, then empty slots for chunks.
+    void adoptScene(const Mesh& mesh){
+        baseParts=mesh.parts.size();
+        meshIndices=uint32_t(mesh.indices.size());
+        meshLodIndices=uint32_t(mesh.lodIndices.size());
+        lodBase=meshIndices;
+        ranges=mesh.parts;
+        ranges.resize(baseParts+streamCapacity);
+        live.assign(ranges.size(),0);
+        std::fill_n(live.begin(),baseParts,uint8_t(1));
+        levels.assign(ranges.size(),0);
+        freeSlots.clear();
+        for(size_t s=ranges.size();s>baseParts;--s)freeSlots.push_back(uint32_t(s-1));
+        retired.clear();
+        chunks.clear();
+        sunAdds.clear();
+        sunClears.clear();
+        streamPositions.clear();streamIndices.clear();
+        if(streamCapacity){
+            streamPositions.reserve(mesh.vertices.size());
+            for(const auto& v:mesh.vertices)streamPositions.push_back(v.position);
+            streamIndices=mesh.indices;
+            streamIndices.insert(streamIndices.end(),mesh.lodIndices.begin(),mesh.lodIndices.end());
+        }
+        buildClusters(mesh);
+        reserveCommands(ranges.size());
+    }
+    // Chunk parts came or went. The near cache rebuilds only when they touch
+    // its window; the distant map is patched where they are.
+    void sceneChanged(std::span<const uint32_t> slots,bool added){
+        bool near=false;
+        glm::vec4 area(1e9f,1e9f,-1e9f,-1e9f);
+        for(const auto s:slots){
+            const auto& p=ranges[s];
+            if(materials->nearRadius>0&&!near)
+                for(const int k:{materials->nearActive,materials->nearBuilding})
+                    if(k>=0&&insideNear(p,materials->nearSlots[size_t(k)].matrix)){near=true;break;}
+            if(added)sunAdds.push_back(s);
+            else{
+                const auto r=sunRect(p);
+                area={glm::min(glm::vec2(area),glm::vec2(r)),glm::max(glm::vec2(area.z,area.w),glm::vec2(r.z,r.w))};
+            }
+        }
+        if(!added&&!slots.empty())sunClears.push_back(area);
+        if(near)materials->invalidateNear();
+    }
+    uint32_t addChunk(std::span<const DrawRange> parts){
+        if(!materials||!streamCapacity)throw std::logic_error("Renderer has no room for streamed parts");
+        if(parts.size()>freeSlots.size())throw std::length_error("Streamed parts exceed RendererOptions::streamedParts");
+        for(const auto& p:parts){
+            if(p.material>=materials->alpha.size())throw std::invalid_argument("Chunk material outside the scene");
+            if(!p.indexCount||p.indexCount%3||uint64_t(p.firstIndex)+p.indexCount>meshIndices)
+                throw std::invalid_argument("Chunk part outside the scene's triangles");
+            for(const auto& l:p.lods)
+                if(l.indexCount%3||uint64_t(l.firstIndex)+l.indexCount>meshLodIndices)throw std::invalid_argument("Chunk LOD outside the scene");
+        }
+        const auto vertexOf=[&](uint32_t at){return streamIndices[at];};
+        const auto positionOf=[&](uint32_t v){return streamPositions[v];};
+        std::vector<uint32_t> slots;
+        slots.reserve(parts.size());
+        for(const auto& p:parts){
+            const auto slot=freeSlots.back();
+            freeSlots.pop_back();
+            ranges[slot]=p;
+            levels[slot]=0;
+            clusterBudget+=clusterPart(slot,p,vertexOf,positionOf);
+            materials->writeRecord(slot,p);
+            live[slot]=1;
+            slots.push_back(slot);
+        }
+        sceneChanged(slots,true);
+        const auto id=nextChunk++;
+        chunks.emplace(id,std::move(slots));
+        return id;
+    }
+    void removeChunk(uint32_t id){
+        const auto it=chunks.find(id);
+        if(it==chunks.end())throw std::invalid_argument("Unknown chunk");
+        for(const auto slot:it->second){
+            live[slot]=0;
+            clusterBudget-=largestSpan(spans[slot]);
+            retired.push_back({frameCount,slot});
+        }
+        sceneChanged(it->second,false);
+        chunks.erase(it);
+    }
+    // Frames recorded before a removal may still read the slot's record.
+    void recycle(){
+        std::erase_if(retired,[&](const Retired& r){
+            if(frameCount<r.frame+vulkan::FramesInFlight+1)return false;
+            freeSlots.push_back(r.slot);
+            return true;
+        });
     }
     std::array<Frame, vulkan::FramesInFlight> frames;
     uint32_t current{};
@@ -219,6 +352,9 @@ struct Renderer::Impl {
         // at most once. The main view's three ranges and both reflection
         // layers may draw it as clusters.
         indirectCapacity=parts*5+clusterBudget*5+64;
+        // Streamed chunks bring clusters of their own; full passes fall back
+        // to whole parts, then skip, rather than overflow.
+        if(streamCapacity)indirectCapacity=std::max<size_t>(indirectCapacity,size_t(1)<<20);
         for(auto& b:indirect)b=std::make_unique<vulkan::Buffer>(ctx,indirectCapacity*sizeof(vk::DrawIndexedIndirectCommand),
             vk::BufferUsageFlagBits::eIndirectBuffer|vk::BufferUsageFlagBits::eStorageBuffer,vulkan::Access::Stream);
         for(auto& b:clusterOf)b=std::make_unique<vulkan::Buffer>(ctx,indirectCapacity*sizeof(uint32_t),
@@ -226,20 +362,27 @@ struct Renderer::Impl {
         commands.reserve(indirectCapacity);
         commandClusters.reserve(indirectCapacity);
     }
-    void add(uint32_t count,uint32_t first,size_t part){
-        if(commands.size()>=indirectCapacity)throw std::logic_error("Indirect command buffer overflow");
+    bool overflowed{};
+    size_t add(uint32_t count,uint32_t first,size_t part){
+        if(commands.size()>=indirectCapacity){
+            if(!overflowed)ctx.log.warn("Indirect command buffer full: skipping draws this frame");
+            overflowed=true;
+            return 0;
+        }
         commands.push_back({count,1,first,0,uint32_t(part)});
         commandClusters.push_back(~0u);
         ++draws;triangles+=count/3;
+        return 1;
     }
     // A part at one LOD level, as one command or, for culling, one per cluster.
     size_t addPart(size_t part,uint8_t level,bool clustered){
         const auto& p=ranges[part];
         const uint32_t count=level?p.lods[level-1].indexCount:p.indexCount;
         const uint32_t first=level?lodBase+p.lods[level-1].firstIndex:p.firstIndex;
-        const auto span=clustered&&part<spans.size()?spans[part][level]:ClusterSpan{};
-        if(span.count<2){add(count,first,part);return 1;}
-        if(commands.size()+span.count>indirectCapacity)throw std::logic_error("Indirect command buffer overflow");
+        auto span=clustered&&part<spans.size()?spans[part][level]:ClusterSpan{};
+        // Keep room for whole parts once clusters would crowd the buffer.
+        if(commands.size()+span.count+65536>indirectCapacity)span={};
+        if(span.count<2)return add(count,first,part);
         for(uint32_t k=0;k<span.count;++k){
             const auto& c=clusterTable[span.first+k];
             commands.push_back({c.indexCount,1,c.firstIndex,0,uint32_t(part)});
@@ -312,8 +455,9 @@ struct Renderer::Impl {
                 ctx.rayQueries = false;
             }
         }
+        streamCapacity=mesh.materials.empty()?0:options.streamedParts;
         if (!mesh.materials.empty()) materials = std::make_unique<vulkan::Materials>(
-            ctx,mesh,rays?rays->handle():vk::AccelerationStructureKHR{});
+            ctx,mesh,rays?rays->handle():vk::AccelerationStructureKHR{},streamCapacity);
         const auto bits=ctx.gpu.getQueueFamilyProperties()[ctx.graphicsFamily].timestampValidBits;
         if(bits&&ctx.gpu.getProperties().limits.timestampComputeAndGraphics){
             timers=ctx.device->createQueryPoolUnique({{},vk::QueryType::eTimestamp,Marks*vulkan::FramesInFlight});
@@ -326,7 +470,8 @@ struct Renderer::Impl {
             statistics=ctx.device->createQueryPoolUnique({{},vk::QueryType::ePipelineStatistics,Counted*vulkan::FramesInFlight,
                 S::eVertexShaderInvocations|S::eClippingPrimitives|S::eFragmentShaderInvocations});
         }
-        if(materials){buildClusters(mesh);reserveCommands(ranges.size());}
+        if(materials)adoptScene(mesh);
+        else {baseParts=ranges.size();live.assign(ranges.size(),1);}
         for (auto& frame : frames) {
             frame.pool = ctx.device->createCommandPoolUnique({{}, ctx.graphicsFamily});
             frame.cmd = ctx.device->allocateCommandBuffers({*frame.pool, vk::CommandBufferLevel::ePrimary, 1}).front();
@@ -346,7 +491,9 @@ struct Renderer::Impl {
             std::unique_ptr<vulkan::RayScene> next;
             if (needRays) next = std::make_unique<vulkan::RayScene>(ctx,mesh,*geometry);
             auto replacement = std::make_unique<vulkan::Materials>(
-                ctx,mesh,next?next->handle():vk::AccelerationStructureKHR{});
+                ctx,mesh,next?next->handle():vk::AccelerationStructureKHR{},streamCapacity);
+            for(size_t s=baseParts;s<ranges.size();++s)
+                if(live[s])replacement->writeRecord(uint32_t(s),ranges[s]);
             occlusion.reset(); // It refers to the old scene's draw records.
             materials = std::move(replacement);
             rays = std::move(next);
@@ -390,24 +537,18 @@ struct Renderer::Impl {
         validate(mesh);
         if (mesh.materials.empty() || !materials) throw std::invalid_argument("Reload expects a material scene");
         const auto before=ctx.validation.errors.load();
-        auto parts=mesh.parts;
-        std::vector<uint8_t> freshLevels(parts.size());
         auto vertices=vulkan::uploadMesh(ctx,mesh,rayCapable);
         std::unique_ptr<vulkan::RayScene> acceleration;
         if (ctx.rayQueries) acceleration=std::make_unique<vulkan::RayScene>(ctx,mesh,*vertices);
         auto surfaces=std::make_unique<vulkan::Materials>(
-            ctx,mesh,acceleration?acceleration->handle():vk::AccelerationStructureKHR{});
+            ctx,mesh,acceleration?acceleration->handle():vk::AccelerationStructureKHR{},streamCapacity);
         if (ctx.validation.errors.load()!=before) throw std::runtime_error("Replacement scene failed GPU validation");
         // Layouts are structurally identical. The old BLAS outlives its descriptors.
         vulkan::check(ctx.presentation.wsi.idle(*ctx.device),"Wait for scene swap");
         geometry.swap(vertices);
         materials.swap(surfaces);
         rays.swap(acceleration);
-        ranges.swap(parts);
-        levels.swap(freshLevels);
-        lodBase=uint32_t(mesh.indices.size());
-        buildClusters(mesh);
-        reserveCommands(ranges.size());
+        adoptScene(mesh);
         makeOcclusion();
         lodStats={};
         indexOffset=mesh.vertices.size()*sizeof(Vertex);
@@ -476,6 +617,67 @@ struct Renderer::Impl {
         return !materials->unlit[part.material] && materials->alpha[part.material]!=AlphaMode::Blend;
     }
 
+    bool sunCaster(size_t i,const SceneView& view,bool moving) const {
+        const auto& part=ranges[i];
+        if(!caster(part,view))return false;
+        const bool near=materials->nearRadius>0;
+        // With a near cascade the distant map keeps animated casters, frozen.
+        if(!near&&materials->animated[part.material]!=moving)return false;
+        return moving||!(rays&&shadowRays&&!near&&materials->alpha[part.material]==AlphaMode::Opaque);
+    }
+    void addSun(size_t i){
+        const auto& part=ranges[i];
+        // The district covers hundreds of metres in one shadow atlas.
+        // Sub-texel foliage details need not be rasterized at LOD0.
+        if(part.drawDistance>0 && part.lods[0].indexCount && part.lods[0].error<.035f)
+            add(part.lods[0].indexCount,lodBase+part.lods[0].firstIndex,i);
+        else add(part.indexCount,part.firstIndex,i);
+    }
+    // Chunk changes since the distant map was drawn whole: parts to add, and
+    // light-space rectangles (NDC min and max) to clear and draw again where
+    // parts left. Patching costs what changed, not the whole scene.
+    std::vector<uint32_t> sunAdds;
+    std::vector<glm::vec4> sunClears;
+    glm::vec4 sunRect(const DrawRange& p) const {
+        const glm::vec2 c=materials->lightMatrix*glm::vec4(p.center,1);
+        const float r=(p.radius+.42f)/materials->radius;
+        return {c-r,c+r};
+    }
+    void patchSun(vk::CommandBuffer cmd,const SceneView& view){
+        const auto& map=*materials->shadow;
+        constexpr auto dim=vulkan::Materials::shadowSize;
+        transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eNone,
+                   Layout::eDepthStencilAttachmentOptimal,Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
+                   Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
+        beginShadow(cmd,map.view(),dim,false,materials->lightMatrix,view);
+        std::vector<vk::ClearRect> areas;
+        for(const auto& r:sunClears){
+            const auto lo=glm::clamp((glm::vec2(r.x,r.y)*.5f+.5f)*float(dim),glm::vec2(0),glm::vec2(float(dim)));
+            const auto hi=glm::clamp((glm::vec2(r.z,r.w)*.5f+.5f)*float(dim),glm::vec2(0),glm::vec2(float(dim)));
+            const vk::Rect2D area({int32_t(lo.x),int32_t(lo.y)},{uint32_t(std::ceil(hi.x))-uint32_t(lo.x),uint32_t(std::ceil(hi.y))-uint32_t(lo.y)});
+            if(area.extent.width&&area.extent.height)areas.emplace_back(area,0,1);
+        }
+        if(!areas.empty()){
+            const vk::ClearAttachment clear(vk::ImageAspectFlagBits::eDepth,0,vk::ClearDepthStencilValue(1.f,0));
+            cmd.clearAttachments(clear,areas);
+        }
+        // Every caster over a cleared rectangle goes back in, once. Where its
+        // depth was not cleared it writes the same values again.
+        for(size_t i=0;i<ranges.size();++i){
+            if(!live[i]||!sunCaster(i,view,false))continue;
+            const auto q=sunRect(ranges[i]);
+            if(std::ranges::any_of(sunClears,[&](const glm::vec4& r){return q.x<=r.z&&q.z>=r.x&&q.y<=r.w&&q.w>=r.y;}))addSun(i);
+        }
+        for(const auto s:sunAdds)
+            if(live[s]&&sunCaster(s,view,false))addSun(s);
+        flush(cmd);
+        cmd.endRendering();
+        transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
+                   Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
+        sunAdds.clear();
+        sunClears.clear();
+    }
+
     // The distant map covers the whole scene. Without a near cascade, casters
     // that move get a map of their own with the same bounds, so updating them
     // leaves the static geometry and the ray acceleration structure untouched.
@@ -487,19 +689,8 @@ struct Renderer::Impl {
                    Layout::eDepthStencilAttachmentOptimal,Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
                    Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
         beginShadow(cmd,map.view(),dim,true,materials->lightMatrix,view);
-        const bool near=materials->nearRadius>0;
-        for (size_t i=0;i<ranges.size();++i) {
-            const auto& part=ranges[i];
-            if(!caster(part,view))continue;
-            // With a near cascade the distant map keeps animated casters, frozen.
-            if(!near&&materials->animated[part.material]!=moving)continue;
-            if(!moving&&rays&&shadowRays&&!near&&materials->alpha[part.material]==AlphaMode::Opaque)continue;
-            // The district covers hundreds of metres in one shadow atlas.
-            // Sub-texel foliage details need not be rasterized at LOD0.
-            if(part.drawDistance>0 && part.lods[0].indexCount && part.lods[0].error<.035f)
-                add(part.lods[0].indexCount,lodBase+part.lods[0].firstIndex,i);
-            else add(part.indexCount,part.firstIndex,i);
-        }
+        for (size_t i=0;i<ranges.size();++i)
+            if(live[i]&&sunCaster(i,view,moving))addSun(i);
         flush(cmd);
         cmd.endRendering();
         transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
@@ -563,6 +754,7 @@ struct Renderer::Impl {
                 nearList.clear();
                 size_t total=0;
                 for(size_t i=0;i<ranges.size();++i){
+                    if(!live[i])continue;
                     const auto& part=ranges[i];
                     if(m.animated[part.material]||!caster(part,view)||!insideNear(part,target.matrix))continue;
                     nearList.emplace_back(i,part.indexCount/3);
@@ -603,6 +795,7 @@ struct Renderer::Impl {
         if(reach)gatherReceivers(view);
         const glm::vec3 travel=-daylight(m.nearSlots[size_t(m.nearSource)].hour).direction;
         for(size_t i=0;i<ranges.size();++i){
+            if(!live[i])continue;
             const auto& part=ranges[i];
             if(!m.animated[part.material]||!caster(part,view)||!insideNear(part,m.closeMatrix))continue;
             if(reach&&part.drawDistance>0&&!shadowReaches(part,travel))continue;
@@ -643,6 +836,7 @@ struct Renderer::Impl {
             reflected.cameraCut=true;
             mirrorDraws.clear();
             for(size_t k=0;k<ranges.size();++k){
+                if(!live[k])continue;
                 const auto& p=ranges[k];
                 if(p.variant && !(p.variant&view.variant))continue;
                 if(!materials->reflectable[p.material]||p.center.y+p.radius<y-.05f)continue;
@@ -721,7 +915,11 @@ struct Renderer::Impl {
             const bool relight=!shadowReady || lastSunHour != materials->farHour;
             materials->atmosphere.record(cmd,view,*pipeline->atmosphere,relight);
             mark(cmd,1);
-            if (relight) recordSun(cmd,view,false);
+            if (relight) {
+                recordSun(cmd,view,false);
+                sunAdds.clear();
+                sunClears.clear();
+            } else if (!sunAdds.empty() || !sunClears.empty()) patchSun(cmd,view);
             mark(cmd,2);
             count(cmd,0,true);
             if (materials->nearRadius>0) recordNear(cmd,view);
@@ -826,6 +1024,7 @@ struct Renderer::Impl {
         const bool prepass = materials && !(view.wireframe && pipeline->lines);
         std::vector<Draw> opaque,early,coverage,transparent;
         for (size_t i=0;i<ranges.size();++i) {
+            if(!live[i])continue;
             if(ranges[i].variant && !(ranges[i].variant&view.variant))continue;
             if(ranges[i].drawDistance>0 && !frustum.visible(ranges[i],view.eye))continue;
             const auto mode=materials?materials->alpha[ranges[i].material]:AlphaMode::Opaque;
@@ -1027,7 +1226,7 @@ struct Renderer::Impl {
     }
 
     bool draw(const SceneView& view, const char* capture) {
-        if (!materials && view.rotations.size() != ranges.size()) {
+        if (!materials && view.rotations.size() != baseParts) {
             throw std::invalid_argument("Each mesh part requires one rotation");
         }
         if (!prepare(window.pixelSize())) return false;
@@ -1035,6 +1234,9 @@ struct Renderer::Impl {
         auto& frame = frames[current];
         frame.wait(*ctx.device);
         collect();
+        ++frameCount;
+        recycle();
+        overflowed=false;
         if (ctx.presentation.generationRequested()) {
             ctx.device->resetCommandPool(*frame.pool);
             ctx.presentation.beginRendering(view.interpolateScene);
@@ -1111,6 +1313,13 @@ void Renderer::displayChanged(){impl_->rebuild=true;}
 void Renderer::reloadShaders(const std::filesystem::path& directory) { impl_->reloadShaders(directory); }
 void Renderer::reloadScene(const Mesh& mesh) { impl_->reloadScene(mesh); }
 void Renderer::reloadAtlas(const std::filesystem::path& image) { impl_->reloadAtlas(image); }
+uint32_t Renderer::addChunk(std::span<const DrawRange> parts) { return impl_->addChunk(parts); }
+void Renderer::removeChunk(uint32_t chunk) { impl_->removeChunk(chunk); }
+size_t Renderer::streamedParts() const {
+    size_t n=0;
+    for(const auto& [id,slots]:impl_->chunks)n+=slots.size();
+    return n;
+}
 bool Renderer::reconfigure(const RendererOptions& options, const Mesh& mesh) {
     return impl_->reconfigure(options,mesh);
 }

@@ -233,7 +233,26 @@ void Materials::filterMirrors(vk::CommandBuffer cmd,uint32_t layers) const {
                  Layout::eColorAttachmentOptimal,Stage::eColorAttachmentOutput,AccessMask::eColorAttachmentWrite);
 }
 
-Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKHR acceleration):atmosphere(ctx,mesh) {
+namespace {
+// Only placed parts have world bounds that hold every frame; the margin
+// matches the CPU frustum test's allowance for wind and jitter.
+DrawRecord recordOf(const DrawRange& p) {
+    return {p.originHeight,p.placement,p.material,p.drawDistance>0?1u:0u,glm::vec4(p.center,p.radius+.38f)};
+}
+} // namespace
+
+void Materials::writeRecord(uint32_t slot, const DrawRange& part) {
+    const auto record = recordOf(part);
+    records->write(&record,sizeof(record),size_t(slot)*sizeof(DrawRecord));
+}
+
+void Materials::invalidateNear() {
+    if(nearActive>=0)nearSlots[size_t(nearActive)].hour=-1;
+    nearBuilding=-1;
+    nearStep=nearChunks=0;
+}
+
+Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKHR acceleration, uint32_t streamed):atmosphere(ctx,mesh) {
     if (!ctx.bindless) throw std::runtime_error("Scene materials need descriptor indexing (partially bound sampled image arrays)");
     const auto limits = ctx.gpu.getProperties().limits;
     // Leave room for the frame and UI sets, which share the per-stage sampler limit.
@@ -312,14 +331,16 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
             params.maps[j] = m.textures[j]<0 ? uint32_t(mesh.textures.size())+(j==2?1u:0u) : uint32_t(m.textures[j]);
     }
     std::vector<DrawRecord> draws;
-    draws.reserve(mesh.parts.size());
-    // Only placed parts have world bounds that hold every frame; the margin
-    // matches the CPU frustum test's allowance for wind and jitter.
-    for (const auto& p : mesh.parts)
-        draws.push_back({p.originHeight,p.placement,p.material,p.drawDistance>0?1u:0u,glm::vec4(p.center,p.radius+.38f)});
+    draws.reserve(mesh.parts.size()+streamed);
+    for (const auto& p : mesh.parts) draws.push_back(recordOf(p));
+    draws.resize(mesh.parts.size()+streamed);
     using BufferUse = vk::BufferUsageFlagBits;
     parameters = uploadBuffer(ctx,uniforms.data(),uniforms.size()*sizeof(Parameters),BufferUse::eStorageBuffer);
-    records = uploadBuffer(ctx,draws.data(),draws.size()*sizeof(DrawRecord),BufferUse::eStorageBuffer);
+    // Streamed slots are written in place, so the table lives in memory the CPU can map.
+    if (streamed) {
+        records = std::make_unique<Buffer>(ctx,draws.size()*sizeof(DrawRecord),BufferUse::eStorageBuffer,Access::Stream);
+        records->write(draws.data(),draws.size()*sizeof(DrawRecord));
+    } else records = uploadBuffer(ctx,draws.data(),draws.size()*sizeof(DrawRecord),BufferUse::eStorageBuffer);
     {
         const vk::DescriptorBufferInfo recordInfo(records->handle(),0,VK_WHOLE_SIZE);
         const vk::DescriptorBufferInfo surfaceInfo(parameters->handle(),0,VK_WHOLE_SIZE);

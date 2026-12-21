@@ -9,7 +9,13 @@ namespace be::vulkan {
 // holds every part's draw record, every material and every texture, so scene
 // draws need no per-draw bindings and can come from indirect buffers.
 struct Materials final {
-    Materials(Context&, const Mesh&, vk::AccelerationStructureKHR);
+    // `streamed` reserves draw record slots after the mesh's own parts.
+    Materials(Context&, const Mesh&, vk::AccelerationStructureKHR, uint32_t streamed = 0);
+    // A draw record for one slot. Only for slots no frame in flight reads.
+    void writeRecord(uint32_t slot, const DrawRange&);
+    // Static casters changed: rebuild the near cache over the next frames,
+    // keeping the ready slot until then.
+    void invalidateNear();
     void update(uint32_t frame, const SceneView&,const TemporalFrame&,bool shadowRays,bool reflectionRays);
     Atmosphere atmosphere;
     static constexpr uint32_t mirrorWidth=1536,mirrorHeight=864;
