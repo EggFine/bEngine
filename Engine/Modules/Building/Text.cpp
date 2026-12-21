@@ -26,6 +26,9 @@ void write(std::ostream& out, const Building& b) {
             out << "door " << d.wall << ' ' << d.offset << ' ' << d.width << ' ' << d.from << ' ' << d.to << ' '
                 << int(d.leaf) << '\n';
         for (const Window& w : f.windows) out << "window " << w.wall << ' ' << w.offset << ' ' << w.width << '\n';
+        for (const Balcony& c : f.balconies)
+            out << "balcony " << c.room << ' ' << c.door << ' ' << c.box.x0 << ' ' << c.box.y0 << ' ' << c.box.x1 << ' '
+                << c.box.y1 << '\n';
         for (const Furniture& i : f.furniture)
             out << "item " << name(i.type) << ' ' << i.room << ' ' << i.box.x0 << ' ' << i.box.y0 << ' ' << i.box.x1
                 << ' ' << i.box.y1 << ' ' << int(i.facing) << '\n';
@@ -54,6 +57,7 @@ uint64_t digest(const Building& b) {
             for (int64_t v : {d.wall, d.offset, d.width, d.from, d.to, int32_t(d.leaf)}) add(v);
         for (const Window& w : f.windows) add(w.wall), add(w.offset), add(w.width);
         for (const Furniture& i : f.furniture) add(int64_t(i.type)), add(i.room), rect(i.box), add(int64_t(i.facing));
+        for (const Balcony& c : f.balconies) add(c.room), add(c.door), rect(c.box);
     }
     return h;
 }

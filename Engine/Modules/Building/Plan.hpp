@@ -22,6 +22,10 @@ int32_t facadeWall(const Floor&, int32_t room, Side, Rect footprint);
 // A door on a given wall, from the outside or between its two spaces. Returns
 // its index, or -1 when the wall is too short.
 int32_t addDoorOn(Floor&, int32_t wall, int32_t from, int32_t to, int32_t width, bool leaf, DoorAt at);
+// A balcony `depth` deep along the room's wall on one face of the footprint,
+// with a door at one end of that wall. Returns its index, or -1 when the wall
+// is too short or the plot too shallow. Call before the room's window.
+int32_t addBalcony(Floor&, int32_t room, Side, const Building&, int32_t depth);
 // A window on the room's longest facade wall. Returns its index, or -1.
 int32_t addWindow(Floor&, int32_t room, int32_t width);
 

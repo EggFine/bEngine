@@ -66,7 +66,8 @@ def parse(path):
             elif k == "flight":
                 b["flights"].append(list(map(int, v)))
             elif k == "floor":
-                floor = {"level": int(v[0]), "rooms": [], "walls": [], "doors": [], "windows": [], "items": []}
+                floor = {"level": int(v[0]), "rooms": [], "walls": [], "doors": [], "windows": [], "items": [],
+                         "balconies": []}
                 b["floors"].append(floor)
             elif k == "room":
                 floor["rooms"].append({"type": v[0], "household": int(v[1]), "box": list(map(int, v[2:6]))})
@@ -76,6 +77,8 @@ def parse(path):
                 floor["doors"].append(list(map(int, v)))
             elif k == "window":
                 floor["windows"].append(list(map(int, v)))
+            elif k == "balcony":
+                floor["balconies"].append(list(map(int, v)))
             elif k == "item":
                 floor["items"].append([v[0]] + list(map(int, v[1:])))
     return b
@@ -84,7 +87,7 @@ def parse(path):
 def signature(floor):
     return (tuple((r["type"], r["household"] >= 0, tuple(r["box"])) for r in floor["rooms"]),
             tuple(tuple(d) for d in floor["doors"]), tuple(tuple(w) for w in floor["windows"]),
-            tuple(tuple(i) for i in floor["items"]))
+            tuple(tuple(i) for i in floor["items"]), tuple(tuple(c) for c in floor["balconies"]))
 
 
 def along(wall, offset):
@@ -94,6 +97,8 @@ def along(wall, offset):
 
 def draw_floor(b, floor, font, small, tiny, cjk, title):
     fx0, fy0, fx1, fy1 = b["footprint"]
+    for c in floor["balconies"]:  # Make room for balconies past the footprint.
+        fx0, fy0, fx1, fy1 = min(fx0, c[2]), min(fy0, c[3]), max(fx1, c[4]), max(fy1, c[5])
     w = int((fx1 - fx0) * SCALE) + 2 * MARGIN
     h = int((fy1 - fy0) * SCALE) + 2 * MARGIN + 30
     img = Image.new("RGB", (w, h), "white")
@@ -108,6 +113,9 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
         colour = ROOMS.get(r["type"], ((255, 255, 255), r["type"], r["type"]))[0]
         a, c = p(x0, y1), p(x1, y0)
         g.rectangle([a, c], fill=colour)
+    for room, door, x0, y0, x1, y1 in floor["balconies"]:
+        g.rectangle([p(x0, y1), p(x1, y0)], fill=(226, 240, 220), outline=(90, 130, 80), width=2)
+        g.text(p((x0 + x1) / 2, (y0 + y1) / 2), "阳台" if cjk else "balcony", fill=(60, 100, 50), font=tiny, anchor="mm")
     for x0, y0, x1, y1 in b["shafts"]:
         g.rectangle([p(x0, y1), p(x1, y0)], fill=(70, 70, 110))
     # Bearing walls black and to scale, partitions thin and grey.

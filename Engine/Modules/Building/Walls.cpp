@@ -1,4 +1,5 @@
 #include "Modules/Building/Plan.hpp"
+#include "Modules/Building/Space.hpp"
 
 #include <algorithm>
 #include <map>
@@ -108,6 +109,37 @@ int32_t addDoorOn(Floor& f, int32_t w, int32_t from, int32_t to, int32_t width, 
     if (at == DoorAt::End) offset = length - width - margin;
     f.doors.push_back({w, offset, width, from, to, leaf});
     return int32_t(f.doors.size()) - 1;
+}
+
+int32_t addBalcony(Floor& f, int32_t room, Side side, const Building& b, int32_t depth) {
+    const int32_t wall = facadeWall(f, room, side, b.footprint);
+    if (wall < 0 || f.walls[size_t(wall)].length() < 2400) return -1;
+    const Wall& w = f.walls[size_t(wall)];
+    Rect box;
+    switch (side) {
+    case Side::Front: box = {w.x0, w.y0 - depth, w.x1, w.y0}; break;
+    case Side::Back: box = {w.x0, w.y0, w.x1, w.y0 + depth}; break;
+    case Side::Left: box = {w.x0 - depth, w.y0, w.x0, w.y1}; break;
+    case Side::Right: box = {w.x0, w.y0, w.x0 + depth, w.y1}; break;
+    }
+    if (intersect(box, b.plot) != box) return -1;
+    // The door swings into the room, as balcony doors do, at whichever end of
+    // the wall keeps clear of the room's other doors; the rest takes a window.
+    for (DoorAt at : {DoorAt::Start, DoorAt::End}) {
+        const int32_t door = addDoorOn(f, wall, Outside, room, 800, true, at);
+        if (door < 0) return -1;
+        bool clash = false;
+        for (int32_t i = 0; i < door; ++i) {
+            const Door& d = f.doors[size_t(i)];
+            clash = clash || (d.leaf && d.to == room && !intersect(doorZone(f, d, room), doorZone(f, f.doors.back(), room)).empty());
+        }
+        if (!clash) {
+            f.balconies.push_back({room, door, box});
+            return int32_t(f.balconies.size()) - 1;
+        }
+        f.doors.pop_back();
+    }
+    return -1;
 }
 
 // The longest stretch of the wall that no door takes, keeping 300 mm from

@@ -9,7 +9,7 @@
 namespace be::building {
 
 const char* name(Rule r) {
-    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size", "furniture", "passage", "fitted", "removal"};
+    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size", "furniture", "passage", "fitted", "removal", "balcony"};
     return int(r) < Rules ? names[int(r)] : "?";
 }
 
@@ -191,6 +191,31 @@ void checkFurniture(const Building& b, const Floor& f, Report& rep) {
     }
 }
 
+void checkBalconies(const Building& b, const Floor& f, Report& rep) {
+    for (size_t i = 0; i < f.balconies.size(); ++i) {
+        const Balcony& c = f.balconies[i];
+        auto fail = [&](const char* why) { rep.add(Rule::Balcony, std::format("floor {} balcony {} {}", f.level, i, why)); };
+        if (c.room < 0 || c.room >= int32_t(f.rooms.size()) || c.door < 0 || c.door >= int32_t(f.doors.size())) {
+            fail("refers to nothing");
+            continue;
+        }
+        const Room& room = f.rooms[size_t(c.room)];
+        const Door& d = f.doors[size_t(c.door)];
+        const Wall& w = f.walls[size_t(d.wall)];
+        const bool use = room.type == RoomType::Living || room.type == RoomType::Bedroom || room.type == RoomType::Dining;
+        if (!use) fail("serves no living room or bedroom");
+        if (c.box.empty() || !intersect(c.box, b.footprint).empty() || intersect(c.box, b.plot) != c.box)
+            fail("is not outside the footprint and inside the plot");
+        // It hangs on the door's wall: the box touches the wall line and covers the door's span.
+        const int32_t start = (w.vertical() ? w.y0 : w.x0) + d.offset, end = start + d.width;
+        const bool touches = w.vertical() ? (c.box.x0 == w.x0 || c.box.x1 == w.x0) && c.box.y0 <= start && end <= c.box.y1
+                                          : (c.box.y0 == w.y0 || c.box.y1 == w.y0) && c.box.x0 <= start && end <= c.box.x1;
+        if (!w.exterior() || d.to != c.room || d.from != Outside || !touches) fail("is not reached through its room's facade door");
+        for (size_t j = i + 1; j < f.balconies.size(); ++j)
+            if (!intersect(c.box, f.balconies[j].box).empty()) fail("overlaps another");
+    }
+}
+
 } // namespace
 
 Report validate(const Building& b) {
@@ -199,6 +224,7 @@ Report validate(const Building& b) {
         checkDoors(f, rep);
         checkRooms(b, f, rep);
         checkFurniture(b, f, rep);
+        checkBalconies(b, f, rep);
     }
     checkReach(b, rep);
     checkStoreys(b, rep);

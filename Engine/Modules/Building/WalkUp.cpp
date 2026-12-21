@@ -24,6 +24,9 @@ struct Design {
     FlatDesign left, right;
     int32_t notchLeft = 0, notchRight = 0, midSouth = 0, midLiving = 0;
     bool kitchenLeft = true;
+    // Balconies: how far they stand out, and whether main bedrooms get one too.
+    int32_t balcony = 0;
+    bool bedroomBalcony = false;
     int32_t width() const {
         return flats == 2 ? owner.width + stairWidth + other.width
                           : left.width + notchLeft + stairWidth + notchRight + right.width;
@@ -33,6 +36,9 @@ struct Design {
 
 Design design(det::Rng& rng, int32_t maxDepth) {
     Design d;
+    det::Rng extras(rng.next());
+    d.balcony = gridRange(extras, 1200, 1500);
+    d.bedroomBalcony = extras.chance(1, 3);
     // Three flats need 5.7 m in front of the stair for the middle flat's two
     // rows, so a deeper block; side flats limit it to 11.1 m.
     d.flats = maxDepth >= 10300 && rng.chance(2, 5) ? 3 : 2;
@@ -196,6 +202,14 @@ void storey(Building& b, const Design& d, const Request& req, int32_t level, int
         if (level == 0) b.entrances.push_back(addDoor(f, Outside, p.stair, 1200, true, DoorAt::Middle));
         if (level > 0) b.flights.push_back({level - 1, p.stair, p.stair});
     }
+    // Upstairs, living rooms step out onto a south balcony; in some estates
+    // the bedrooms beside them too.
+    if (level > 0)
+        for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
+            const Room& room = f.rooms[size_t(r)];
+            const bool wanted = room.type == RoomType::Living || (room.type == RoomType::Bedroom && d.bedroomBalcony);
+            if (wanted && room.box.y0 == oy) addBalcony(f, r, Side::Front, b, d.balcony);
+        }
     for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
         const Room& room = f.rooms[size_t(r)];
         if (room.household >= 0) b.households[size_t(room.household)].rooms.push_back({level, r});
@@ -220,6 +234,7 @@ Building generateWalkUp(const Request& req) {
     b.kind = Kind::WalkUp;
     const int32_t ox = (plot.width - units * d.width()) / 2 / Grid * Grid;
     const int32_t oy = (plot.depth - d.depth) / 2 / Grid * Grid;
+    b.plot = {0, 0, plot.width, plot.depth};
     b.footprint = {ox, oy, ox + units * d.width(), oy + d.depth};
     for (int32_t level = 0; level < d.storeys; ++level) storey(b, d, req, level, units, ox, oy);
     return b;

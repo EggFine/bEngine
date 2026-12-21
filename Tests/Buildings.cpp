@@ -70,7 +70,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0xde694a8ee968bd18;
+    constexpr uint64_t expected = 0x7725667a5737fe7e;
     std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -137,6 +137,7 @@ void breakages() {
                                Side::Front});
     });
     broken(Rule::Fitted, [](Building& b) { b.floors[3].furniture.clear(); });
+    broken(Rule::Balcony, [](Building& b) { b.floors[1].balconies[0].box = b.floors[1].rooms[2].box; });
     broken(Rule::Removal, [](Building& b) {
         for (Wall& w : b.floors[1].walls) w.removed = w.removed || (w.bearing && !w.exterior());
     });

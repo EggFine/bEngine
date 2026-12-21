@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 11;
+inline constexpr uint32_t GeneratorVersion = 12;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -106,6 +106,13 @@ struct Furniture {
     Side facing = Side::Front; // Front is towards smaller y, Right towards larger x.
 };
 
+// A balcony cantilevered from a facade, outside the footprint. People step
+// out through `door`, on the room's facade wall, which leads to Outside.
+struct Balcony {
+    int32_t room = -1, door = -1;
+    Rect box;
+};
+
 struct Floor {
     int32_t level = 0;
     std::vector<Room> rooms;
@@ -113,6 +120,7 @@ struct Floor {
     std::vector<Door> doors;
     std::vector<Window> windows;
     std::vector<Furniture> furniture;
+    std::vector<Balcony> balconies;
 };
 
 struct RoomRef {
@@ -136,7 +144,8 @@ struct Flight {
 
 struct Building {
     Kind kind = Kind::WalkUp;
-    Rect footprint;
+    Rect plot;      // The plot itself, in its own coordinates.
+    Rect footprint; // Outside wall centre lines; balconies stand out past it.
     std::vector<Floor> floors;
     std::vector<Household> households;
     std::vector<Flight> flights;

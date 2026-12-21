@@ -14,7 +14,7 @@ namespace {
 
 struct House {
     int32_t width = 0, front = 0, middle = 0, back = 0, stair = 0;
-    int32_t storeys = 0;
+    int32_t storeys = 0, balcony = 0;
     bool stairLeft = true, split = false, shop = false;
     std::vector<int32_t> frontBays, upperBays;
     std::vector<NorthRoom> backRooms;
@@ -45,6 +45,7 @@ House house(det::Rng& village, det::Rng& rng, const Plot& plot) {
     h.upperBays = h.width >= 6000 ? bays(rng, h.width, 2, 2700) : std::vector{h.width};
     if (h.upperBays[0] < 3300) std::swap(h.upperBays.front(), h.upperBays.back());
     h.backRooms = northRooms(rng, h.width - h.stair, h.back);
+    h.balcony = rng.chance(1, 2) ? gridRange(rng, 1000, 1200) : 0;
     return h;
 }
 
@@ -110,6 +111,7 @@ Building generateSelfBuilt(const Request& req) {
     const int32_t ox = (plot.width - h.width) / 2 / Grid * Grid;
     const int32_t spare = plot.depth - h.depth();
     const int32_t oy = h.shop ? 0 : spare - gridRange(rng, 0, std::min(spare, 600));
+    b.plot = {0, 0, plot.width, plot.depth};
     b.footprint = {ox, oy, ox + h.width, oy + h.depth()};
     const int32_t households = h.split ? 2 : 1;
     for (int32_t i = 0; i < households; ++i) b.households.push_back({0, -1, det::child(req.building, uint64_t(i)), {}});
@@ -179,6 +181,9 @@ Building generateSelfBuilt(const Request& req) {
         }
         if (below >= 0) b.flights.push_back({level - 1, below, l.stair});
         below = l.stair;
+        // Upper front rooms step out onto balconies over the yard.
+        if (level > 0 && h.balcony > 0)
+            for (int32_t r : l.front) addBalcony(f, r, Side::Front, b, h.balcony);
         for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
             const Room& room = f.rooms[size_t(r)];
             if (room.household >= 0) b.households[size_t(room.household)].rooms.push_back({level, r});
