@@ -1,3 +1,4 @@
+#include "Modules/Motion/Adjust.hpp"
 #include "Modules/Motion/Import.hpp"
 #include "Modules/Motion/Match.hpp"
 
@@ -361,6 +362,62 @@ void testPlayer() {
     check(turning > 100, "The player does not follow a turning path");
 }
 
+void testAdjust() {
+    Vec3 hand{.3f, .2f, .4f};
+    const Vec3 elbow = bend({}, hand, .3f, .28f, {0, -1, 0});
+    check(std::abs(length(elbow) - .3f) < 1e-4f && std::abs(length(hand - elbow) - .28f) < 1e-4f && elbow.y < .1f, "Two bone limb");
+    Vec3 far{0, 0, 5};
+    bend({}, far, .3f, .28f, {0, -1, 0});
+    check(std::abs(far.z - .58f) < .001f, "A limb stretched beyond its length");
+
+    // The body moves a fifth faster than the recording expects, so its feet
+    // skate forward unless held.
+    const auto frames = import({});
+    const auto body = target();
+    const auto ball = size_t(body.find("ball_l"));
+    FootLock lock;
+    constexpr float dt = 1.f / 60;
+    float slid = 0, raw = 0, step = 0;
+    int stands = 0;
+    Vec3 was, wasRaw;
+    bool stood = false;
+    for (int i = 0; i < 6 * 60; ++i) {
+        const auto& f = frames[size_t(30 + i / 2)];
+        const auto& next = frames[size_t(31 + i / 2)];
+        Placement p, q;
+        place(body, f.pose, p);
+        place(body, next.pose, q);
+        Root root = i % 2 ? blend(f.root, next.root, .5f) : f.root;
+        const Vec3 at = i % 2 ? lerp(p.position[ball], q.position[ball], .5f) : p.position[ball];
+        root.z *= 1.2f;
+        Vec3 recorded = root.toWorld(at);
+        recorded.y = 0;
+        const bool down = f.contacts & LeftFoot;
+        const Vec3 shown = lock.update(recorded, down, dt);
+        if (i) {
+            step = std::max(step, length(shown - was));
+            if (down && stood) {
+                ++stands;
+                slid += length(shown - was);
+                raw += length(recorded - wasRaw);
+            }
+        }
+        was = shown;
+        wasRaw = recorded;
+        stood = down;
+    }
+    slid /= float(stands) * dt;
+    raw /= float(stands) * dt;
+    std::printf("Foot lock: standing feet slide %.1f cm/s, %.1f without it; largest move %.1f cm a frame\n", double(slid * 100),
+                double(raw * 100), double(step * 100));
+    check(slid < raw * .25f && step < .12f, "Foot lock");
+
+    Turn turn;
+    for (int i = 0; i < 120; ++i) turn.update(2, .9f, .15f, dt);
+    check(std::abs(turn.angle - .9f) < .01f, "A turn passes its limit");
+    check(rotate(lean({0, 0, 3}, 1, .3f), {0, 1, 0}).z > .2f, "Leaning the wrong way");
+}
+
 } // namespace
 
 int main() {
@@ -369,6 +426,7 @@ int main() {
     testLibrary();
     testSearch();
     testPlayer();
+    testAdjust();
     std::puts(failures ? "Motion tests failed" : "Motion tests passed");
     return failures ? 1 : 0;
 }
