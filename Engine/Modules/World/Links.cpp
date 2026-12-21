@@ -10,7 +10,7 @@ namespace {
 
 // Longest link of each network. Settlements further apart connect through
 // others, so the decision for a pair only needs settlements within reach.
-constexpr int64_t Longest[LinkKindCount] = {22000 * Metre, 8000 * Metre, 40000 * Metre};
+constexpr int64_t Longest[LinkKindCount] = {22000 * Metre, 10000 * Metre, 40000 * Metre};
 constexpr int reach(LinkKind k) { return int(Longest[int(k)] / RegionCell) + 2; }
 
 bool member(LinkKind k, SettlementKind s) {
@@ -141,7 +141,10 @@ std::vector<const Link*> Generator::links(int64_t cx, int64_t cz) {
 
 std::vector<const Link*> Generator::links(ChunkPos c) {
     const int64_t x0 = int64_t(c.x) * ChunkSize, z0 = int64_t(c.z) * ChunkSize;
-    const int64_t x1 = x0 + ChunkSize, z1 = z0 + ChunkSize;
+    return linksNear(x0, z0, x0 + ChunkSize, z0 + ChunkSize);
+}
+
+std::vector<const Link*> Generator::linksNear(int64_t x0, int64_t z0, int64_t x1, int64_t z1) {
     const int r = reach(LinkKind::Rail) - 1;
     const int64_t cx = floorDiv(x0, RegionCell), cz = floorDiv(z0, RegionCell);
     std::vector<const Link*> out;

@@ -66,8 +66,8 @@ const Superblock& Generator::village(const Settlement& v) {
 
     // The country roads that end here; the main street follows the first.
     std::vector<const Link*> roads;
-    for (int64_t z = v.cellZ - 4; z <= v.cellZ + 4; ++z)
-        for (int64_t x = v.cellX - 4; x <= v.cellX + 4; ++x)
+    for (int64_t z = v.cellZ - 5; z <= v.cellZ + 5; ++z)
+        for (int64_t x = v.cellX - 5; x <= v.cellX + 5; ++x)
             for (const Pair& p : pairs(x, z))
                 if (p.kind == LinkKind::Rural && (p.a.key == key || p.b.key == key)) roads.push_back(&routed(p));
     int64_t dx = Unit, dz = 0;

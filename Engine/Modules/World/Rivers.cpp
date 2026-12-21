@@ -82,14 +82,36 @@ const std::vector<int32_t>& Generator::flowBlock(int64_t bx, int64_t bz) {
     return flows_.emplace(key, std::move(flow)).first->second;
 }
 
-Generator::RiverNode Generator::riverNode(int64_t ix, int64_t iz) {
+int32_t Generator::flowAt(int64_t ix, int64_t iz) {
     const int64_t bx = floorDiv(ix, FlowBlock), bz = floorDiv(iz, FlowBlock);
-    const int32_t flow = flowBlock(bx, bz)[size_t((iz - bz * FlowBlock) * FlowBlock + (ix - bx * FlowBlock))];
-    const int32_t h = nodeRelief(ix, iz);
-    // Ground falls along every path, so the level does too.
+    return flowBlock(bx, bz)[size_t((iz - bz * FlowBlock) * FlowBlock + (ix - bx * FlowBlock))];
+}
+
+// The surface of the lake a node lies under, or INT32_MIN. A hollow that
+// spills holds a lake whenever a stream feeds it; a closed one only when
+// enough streams do, or the water soaks away.
+int32_t Generator::lakeAt(int64_t ix, int64_t iz) {
+    int64_t px = ix, pz = iz;
+    int8_t d = downhill(px, pz);
+    for (int step = 0; step < 6 && d >= 0; ++step) px += dxs[d], pz += dzs[d], d = downhill(px, pz);
+    if (d != -1) return INT32_MIN;
+    const Basin& b = basin(px, pz);
+    const int32_t fed = flowAt(px, pz);
+    const bool under = b.spills ? fed > 0 && std::ranges::binary_search(b.members, cellKey(ix, iz)) : px == ix && pz == iz && fed >= LakeFlow;
+    return under ? b.level : INT32_MIN;
+}
+
+Generator::RiverNode Generator::riverNode(int64_t ix, int64_t iz) {
     int8_t down = downhill(ix, iz);
     if (down == -1 && basin(ix, iz).spills) down = -3;
-    return {h < 0 ? 0 : std::max(h - Sink, 0), flow, down};
+    const int32_t flow = flowAt(ix, iz), h = nodeRelief(ix, iz);
+    if (h < 0) return {0, flow, down};
+    // Ground falls along every path, so the level does too. In a lake, and
+    // where a river enters one, it is the lake's.
+    int32_t level = std::max({h - Sink, 0, flow ? lakeAt(ix, iz) : INT32_MIN});
+    if (flow && down >= 0)
+        if (const int32_t lake = lakeAt(ix + dxs[down], iz + dzs[down]); lake <= h) level = std::max(level, lake);
+    return {level, flow, down};
 }
 
 bool Generator::riverSegment(int64_t ix, int64_t iz, RiverSegment& out) {
@@ -136,18 +158,7 @@ const Generator::RiverInfo& Generator::riverInfo(int64_t ix, int64_t iz) {
     RiverInfo info;
     info.flows = riverSegment(ix, iz, info.segment);
     if (info.flows) meanders(seed_, info.segment, info.x, info.z);
-    // Lakes: a node under the surface of the hollow its water runs to. A
-    // hollow that spills holds a lake whenever a stream feeds it; a closed one
-    // only when enough streams do, or the water soaks away.
-    int64_t px = ix, pz = iz;
-    int8_t d = downhill(px, pz);
-    for (int step = 0; step < 6 && d >= 0; ++step) px += dxs[d], pz += dzs[d], d = downhill(px, pz);
-    if (d == -1) {
-        const Basin& basin = this->basin(px, pz);
-        const int32_t fed = riverNode(px, pz).flow;
-        if (basin.spills && fed > 0 && std::ranges::binary_search(basin.members, key)) info.lake = basin.level, info.spill = true;
-        else if (!basin.spills && px == ix && pz == iz && fed >= LakeFlow) info.lake = basin.level;
-    }
+    info.lake = lakeAt(ix, iz);
     return riverInfo_.emplace(key, info).first->second;
 }
 
@@ -155,18 +166,23 @@ Sample Generator::sample(int64_t gx, int64_t gz) {
     Sample out = relief(gx, gz);
     const bool city = out.region == Region::NewCity || out.region == Region::OldCity;
     const int64_t ix = floorDiv(gx, RiverCell), iz = floorDiv(gz, RiverCell);
+    // The water around: rivers by their distance and level, and for each lake
+    // the distance to its nearest flooded node. Lakes differ in level.
+    struct Near { int64_t d; int32_t level, half, flow; };
+    std::array<Near, 16> rivers;
+    struct Lake { int64_t d2; int32_t level; };
+    std::array<Lake, 16> lakes;
+    size_t count = 0, pools = 0;
     for (int64_t nz = iz - 1; nz <= iz + 2; ++nz)
         for (int64_t nx = ix - 1; nx <= ix + 2; ++nx) {
             const RiverInfo& info = riverInfo(nx, nz);
             if (info.lake != INT32_MIN) {
                 const int64_t ex = gx - nodeX(nx), ez = gz - nodeX(nz);
-                // Each flooded node covers the ground around it; the lake of
-                // a closed basin spreads a little further from its one node.
-                const int64_t cover = info.spill ? RiverCell * RiverCell : RiverCell * RiverCell * 2;
-                if (ex * ex + ez * ez <= cover && out.height < info.lake) {
-                    if (!out.water || info.lake < out.level) out.level = info.lake;
-                    out.water = out.still = true;
-                }
+                const int64_t d2 = ex * ex + ez * ez;
+                size_t k = 0;
+                while (k < pools && lakes[k].level != info.lake) ++k;
+                if (k == pools) lakes[pools++] = {d2, info.lake};
+                else lakes[k].d2 = std::min(lakes[k].d2, d2);
             }
             if (!info.flows) continue;
             const RiverSegment& s = info.segment;
@@ -180,32 +196,58 @@ Sample Generator::sample(int64_t gx, int64_t gz) {
                 const int64_t d2 = (gx - cx) * (gx - cx) + (gz - cz) * (gz - cz);
                 if (d2 < best) best = d2, along = i * One + t;
             }
-            const int64_t half = s.width / 2;
             const int64_t d = int64_t(isqrt(uint64_t(best)));
-            if (d >= half + Reach) continue;
-            const int32_t level = s.levelA + int32_t(int64_t(s.levelB - s.levelA) * along / (4 * One));
-            if (d <= half && city && s.flow < CulvertFlow) {
-                // Filled in over the culvert, level with the banks.
-                if (level < out.height) out.height = level;
-            } else if (d <= half) {
-                // A rounded bed under the water.
-                const int64_t t = half ? d * One / half : 0;
-                const int64_t bed = level - int64_t(depthFor(s.flow)) * (One - (t * t >> 16)) / One;
-                if (bed < out.height) out.height = int32_t(bed);
-                if (!out.water || level < out.level) out.level = level;
-                out.water = true;
-                out.stream = std::max(out.stream, s.flow);
-            } else {
-                // Banks rise from the water at 4 % in flat towns, where
-                // people build embankments, up to 15 % in the hills; the
-                // ruggedness blends smoothly, so the slope does too. Higher
-                // ground is pulled down towards them, fully at the water and
-                // not at all at `Reach`, so the valley meets the land without a step.
-                const int64_t b = d - half;
-                const int64_t bank = level + b * (40 + 110 * int64_t(out.rugged) / One) / 100;
-                if (bank < out.height) out.height -= int32_t((out.height - bank) * (Reach - b) / Reach);
-            }
+            if (d >= s.width / 2 + Reach) continue;
+            rivers[count++] = {d, s.levelA + int32_t(int64_t(s.levelB - s.levelA) * along / (4 * One)), s.width / 2, s.flow};
         }
+
+    // First the ground rises to hold the water: levels come from the broad
+    // shape of the land, and hills can leave the real ground below them. A
+    // lake lies in a bowl whose rim stands 0.9 of a lattice cell from its
+    // nearest flooded node, half a metre above the water; a river has a bank
+    // 30 cm above it. Both fall away outside no faster than an ordinary hill.
+    int64_t ground = out.height;
+    for (size_t k = 0; k < pools; ++k) {
+        const int64_t off = int64_t(isqrt(uint64_t(lakes[k].d2))) - RiverCell * 9 / 10;
+        ground = std::max(ground, lakes[k].level + 50 - (off < 0 ? -off : off)); // One in ten.
+    }
+    for (size_t k = 0; k < count; ++k) {
+        const Near& r = rivers[k];
+        if (r.d <= r.half) ground = std::max<int64_t>(ground, r.level);
+        else ground = std::max<int64_t>(ground, r.level + 30 - std::max<int64_t>(0, r.d - r.half - 80) * 6 / 5);
+    }
+    out.height = int32_t(ground);
+    for (size_t k = 0; k < pools; ++k)
+        if (out.height < lakes[k].level && lakes[k].d2 < RiverCell * RiverCell * 81 / 100 && (!out.still || lakes[k].level > out.level))
+            out.level = lakes[k].level, out.water = out.still = true;
+
+    // Then rivers cut their beds and valleys.
+    for (size_t k = 0; k < count; ++k) {
+        const Near& r = rivers[k];
+        if (r.d <= r.half && city && r.flow < CulvertFlow && !out.still) {
+            // Filled in over the culvert, level with the banks.
+            if (r.level < out.height) out.height = r.level;
+        } else if (r.d <= r.half) {
+            // A rounded bed under the water.
+            const int64_t t = r.half ? r.d * One / r.half : 0;
+            const int64_t bed = r.level - int64_t(depthFor(r.flow)) * (One - (t * t >> 16)) / One;
+            if (bed < out.height) out.height = int32_t(bed);
+            if (!out.still) {
+                if (!out.water || r.level < out.level) out.level = r.level;
+                out.water = true;
+                out.stream = std::max(out.stream, r.flow);
+            }
+        } else {
+            // Banks rise from the water at 4 % in flat towns, where people
+            // build embankments, up to 15 % in the hills; the ruggedness
+            // blends smoothly, so the slope does too. Higher ground is pulled
+            // down towards them, fully at the water and not at all at
+            // `Reach`, so the valley meets the land without a step.
+            const int64_t b = r.d - r.half;
+            const int64_t bank = r.level + 30 + b * (40 + 110 * int64_t(out.rugged) / One) / 100;
+            if (bank < out.height) out.height -= int32_t((out.height - bank) * (Reach - b) / Reach);
+        }
+    }
     return out;
 }
 

@@ -132,12 +132,15 @@ Sample Generator::relief(int64_t gx, int64_t gz) {
     const int32_t rugged = int32_t(sum / weights);
 
     const int64_t base = int64_t(continent(seed_, gx, gz)) * 15000 / One;
-    const int64_t hills = int64_t(fractal(det::child(seed_, Hills), gx, gz, 2000 * Metre, 4)) * 4000 / One;
+    // Mostly above the level the rivers run at.
+    const int64_t hills = 2000 + int64_t(fractal(det::child(seed_, Hills), gx, gz, 2000 * Metre, 4)) * 4000 / One;
     const int64_t crest = fractal(det::child(seed_, Ridges), gx, gz, 6000 * Metre, 3);
     const int64_t ridge = One - (crest < 0 ? -crest : crest); // Sharp crests where the noise crosses zero.
     const int64_t mask = mountainMask(seed_, gx, gz);
     const int64_t peaks = ((ridge * ridge) >> 16) * mask >> 16;
-    const int64_t mountains = peaks * 60000 / One;
+    // A range stands on a broad uplift, which the rivers follow too, so its
+    // valleys reach down to them.
+    const int64_t uplift = mask * 25000 / One, mountains = uplift + peaks * 45000 / One;
 
     Sample out;
     out.region = out.cell = own.region;
@@ -174,7 +177,7 @@ Sample Generator::relief(int64_t gx, int64_t gz) {
     out.height = int32_t(base + carve + ((hills + mountains) * rugged >> 16));
     // Water follows the broad uplift of a range, not its ridges: the hollows
     // between ridges would each hold a lake. Rivers cut gorges through.
-    out.drain = int32_t(base + carve + ((mask * 25000 / One) * rugged >> 16));
+    out.drain = int32_t(base + carve + (uplift * rugged >> 16));
     // Ground above the sea in a sea cell is a beach or an island, not a town.
     if (out.region == Region::Sea && out.height >= 0) out.region = Region::Wasteland;
     out.water = out.still = out.height < 0;

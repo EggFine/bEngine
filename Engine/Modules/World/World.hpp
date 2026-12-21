@@ -18,7 +18,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 15;
+inline constexpr uint32_t GeneratorVersion = 16;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -156,6 +156,8 @@ public:
     std::vector<const Link*> links(int64_t cellX, int64_t cellZ);
     // Links that pass through a chunk.
     std::vector<const Link*> links(ChunkPos);
+    // Links whose bounding box touches a rectangle of decimetres.
+    std::vector<const Link*> linksNear(int64_t x0, int64_t z0, int64_t x1, int64_t z1);
     // River segments leaving lattice nodes in [x0, x1] by [z0, z1], river cell units.
     std::vector<RiverSegment> rivers(int64_t x0, int64_t z0, int64_t x1, int64_t z1);
     // The centre line of a river segment: five points, ends on the nodes.
@@ -200,6 +202,8 @@ private:
     const Basin& basin(int64_t ix, int64_t iz);
     int32_t nodeRelief(int64_t ix, int64_t iz);
     int8_t downhill(int64_t ix, int64_t iz);
+    int32_t flowAt(int64_t ix, int64_t iz);
+    int32_t lakeAt(int64_t ix, int64_t iz);
     RiverNode riverNode(int64_t ix, int64_t iz);
     const std::vector<int32_t>& flowBlock(int64_t bx, int64_t bz);
     bool riverSegment(int64_t ix, int64_t iz, RiverSegment&);
@@ -208,7 +212,6 @@ private:
         RiverSegment segment;
         int64_t x[5]{}, z[5]{};
         int32_t lake = INT32_MIN; // Water level of a lake around the node.
-        bool spill = false;       // The lake drains through an outlet.
     };
     const RiverInfo& riverInfo(int64_t ix, int64_t iz);
 
@@ -262,7 +265,7 @@ private:
     // Settlements of one link network within `reach` region cells.
     std::vector<Node> nodes(LinkKind, int64_t cellX, int64_t cellZ, int reach);
     const std::vector<Pair>& pairs(int64_t cellX, int64_t cellZ);
-    // Settlements within 8 km that a road links to this one.
+    // Settlements within 10 km that a road links to this one.
     std::vector<Node> partners(const Settlement&);
     const Link& routed(const Pair&);
 

@@ -24,7 +24,7 @@ constexpr int64_t BypassCost = 40;
 
 // How deep below the ground the line may run before it is a tunnel, and how
 // high a bridge deck stands over the water.
-constexpr int32_t TunnelDepth = 1500, BridgeClearance = 600;
+constexpr int32_t TunnelDepth = 1500, BridgeClearance = 300;
 
 } // namespace
 
@@ -191,9 +191,11 @@ std::vector<LinkPoint> smooth(Generator& g, LinkKind kind, std::vector<LinkPoint
 std::vector<LinkPoint> profile(Generator& g, LinkKind kind, std::vector<LinkPoint> points) {
     const int32_t grade = MaxGrade[int(kind)];
     // Every 10 m along each stretch: water there makes it a bridge.
-    std::vector<int32_t> ground(points.size());
+    std::vector<int32_t> ground(points.size()), level(points.size(), INT32_MIN);
     for (size_t i = 0; i < points.size(); ++i) {
-        ground[i] = g.sample(points[i].gx, points[i].gz).height;
+        const Sample at = g.sample(points[i].gx, points[i].gz);
+        ground[i] = at.height;
+        if (at.water) level[i] = at.level;
         points[i].flags = 0;
         if (i + 1 == points.size()) break;
         const int64_t dx = points[i + 1].gx - points[i].gx, dz = points[i + 1].gz - points[i].gz;
@@ -211,10 +213,8 @@ std::vector<LinkPoint> profile(Generator& g, LinkKind kind, std::vector<LinkPoin
     // each way clamps every point to its neighbour, which cuts hills and fills
     // hollows. Bridge decks stand clear of the water.
     std::vector<int32_t> surface = ground;
-    for (size_t i = 0; i < points.size(); ++i) {
-        const bool wet = (points[i].flags & Bridge) || (i > 0 && (points[i - 1].flags & Bridge));
-        if (wet) surface[i] = std::max(surface[i], BridgeClearance);
-    }
+    for (size_t i = 0; i < points.size(); ++i)
+        if (level[i] != INT32_MIN) surface[i] = std::max(surface[i], level[i] + BridgeClearance);
     std::vector<int64_t> span(points.size(), 0);
     for (size_t i = 1; i < points.size(); ++i) {
         const int64_t dx = points[i].gx - points[i - 1].gx, dz = points[i].gz - points[i - 1].gz;
