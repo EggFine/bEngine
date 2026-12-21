@@ -10,7 +10,7 @@ const Style& style(Region r) {
     // Widths: arterial, local street, alley. New towns are planned on wide
     // straight streets; old quarters are dense with crooked lanes.
     static const Style newCity{400, 2600, 900, {360, 160, 60}, fixed(1, 20)};
-    static const Style oldCity{900, 1100, 600, {240, 100, 40}, fixed(3, 20)};
+    static const Style oldCity{900, 1100, 450, {240, 100, 40}, fixed(3, 20)};
     static const Style town{700, 1400, 0, {200, 100, 40}, fixed(1, 10)};
     static const Style suburb{600, 3000, 0, {260, 120, 50}, fixed(1, 10)};
     switch (r) {
@@ -62,21 +62,13 @@ enum Key : uint64_t { Lattice = 301, Split, Zone, Public, Plots, Industry };
 
 int64_t lerp64(int64_t a, int64_t b, int32_t t) { return a + (b - a) * t / One; }
 
-// Local streets or alleys divide a quad, always across its longer direction,
-// until it is short enough. Every cut ends on a side, so each block touches
-// streets all round and the streets of a superblock are connected.
-void subdivide(const Quad& q, int64_t target, StreetKind cut, int32_t skew, det::Rng& rng, std::vector<Quad>& leaves,
-               std::vector<std::array<int64_t, 4>>& cuts, int depth = 0) {
-    const int64_t across = (q.length(0) + q.length(2)) / 2, along = (q.length(1) + q.length(3)) / 2;
-    if (std::max(across, along) <= target || depth > 10) {
-        leaves.push_back(q);
-        return;
-    }
-    const int32_t ta = One / 2 + rng.range(-skew, skew);
-    const int32_t tb = ta + rng.range(-skew / 2, skew / 2);
-    Quad a, b;
+constexpr int64_t Hectare = 10000 * 100; // Square decimetres.
+
+// Cuts a quad across its longer direction, at `ta` on one side and `tb` on
+// the opposite one, into `a` and `b`. Returns the line of the cut.
+std::array<int64_t, 4> cutAcross(const Quad& q, StreetKind cut, int32_t ta, int32_t tb, Quad& a, Quad& b) {
     int64_t ax, az, bx, bz;
-    if (across >= along) { // Cut sides 0 and 2.
+    if ((q.length(0) + q.length(2)) / 2 >= (q.length(1) + q.length(3)) / 2) { // Cut sides 0 and 2.
         ax = lerp64(q.x[0], q.x[1], ta), az = lerp64(q.z[0], q.z[1], ta);
         bx = lerp64(q.x[3], q.x[2], tb), bz = lerp64(q.z[3], q.z[2], tb);
         a = {{q.x[0], ax, bx, q.x[3]}, {q.z[0], az, bz, q.z[3]}, {q.edge[0], cut, q.edge[2], q.edge[3]}};
@@ -87,9 +79,75 @@ void subdivide(const Quad& q, int64_t target, StreetKind cut, int32_t skew, det:
         a = {{q.x[0], q.x[1], ax, bx}, {q.z[0], q.z[1], az, bz}, {q.edge[0], q.edge[1], cut, q.edge[3]}};
         b = {{bx, ax, q.x[2], q.x[3]}, {bz, az, q.z[2], q.z[3]}, {cut, q.edge[1], q.edge[2], q.edge[3]}};
     }
-    cuts.push_back({ax, az, bx, bz});
+    return {ax, az, bx, bz};
+}
+
+// Alleys divide a quad until it is short enough. Every cut ends on a side, so
+// each block touches streets all round and its streets are connected.
+void subdivide(const Quad& q, int64_t target, StreetKind cut, int32_t skew, det::Rng& rng, std::vector<Quad>& leaves,
+               std::vector<std::array<int64_t, 4>>& cuts, int depth = 0) {
+    const int64_t across = (q.length(0) + q.length(2)) / 2, along = (q.length(1) + q.length(3)) / 2;
+    if (std::max(across, along) <= target || depth > 10) {
+        leaves.push_back(q);
+        return;
+    }
+    const int32_t ta = One / 2 + rng.range(-skew, skew);
+    const int32_t tb = ta + rng.range(-skew / 2, skew / 2);
+    Quad a, b;
+    cuts.push_back(cutAcross(q, cut, ta, tb, a, b));
     subdivide(a, target, cut, skew, rng, leaves, cuts, depth + 1);
     subdivide(b, target, cut, skew, rng, leaves, cuts, depth + 1);
+}
+
+// Local streets lie on two families of lines shared by the whole world, one
+// running roughly north to south and one east to west. A line's place, and
+// its wobble in crooked quarters, depend only on its number, so superblocks
+// on either side of an arterial cut it at the same point and their streets
+// meet across it.
+enum Family : uint64_t { NorthSouth = 311, EastWest };
+
+int64_t linePos(uint64_t seed, uint64_t family, int64_t k, int64_t along, int64_t spacing, int64_t wobble) {
+    det::Rng rng(det::child(det::child(seed, family), uint64_t(k)));
+    const int64_t base = k * spacing + rng.range(-int32_t(spacing / 8), int32_t(spacing / 8));
+    if (!wobble) return base;
+    return base + int64_t(valueNoise(det::child(det::child(seed, family + 10), uint64_t(k)), 0, along, 4000)) * wobble / One;
+}
+
+// Cuts a quad along every line of both families that crosses it far enough
+// from its sides; leaves are blocks. `ox`, `oz` place the local quad.
+void gridCut(uint64_t seed, const Quad& whole, int64_t ox, int64_t oz, int64_t spacing, int64_t wobble, std::vector<Quad>& leaves,
+             std::vector<std::array<int64_t, 4>>& cuts) {
+    const int64_t margin = spacing * 45 / 100;
+    // North-south lines cut sides 0 (south, c0 to c1) and 2 (north, c3 to c2).
+    std::vector<Quad> strips;
+    Quad rest = whole;
+    const int64_t lowX = std::min(whole.x[0], whole.x[3]) + ox, highX = std::max(whole.x[1], whole.x[2]) + ox;
+    for (int64_t k = floorDiv(lowX, spacing) - 1; k <= floorDiv(highX, spacing) + 1; ++k) {
+        const int64_t xs = linePos(seed, NorthSouth, k, (rest.z[0] + rest.z[1]) / 2 + oz, spacing, wobble) - ox;
+        const int64_t xn = linePos(seed, NorthSouth, k, (rest.z[3] + rest.z[2]) / 2 + oz, spacing, wobble) - ox;
+        if (xs - rest.x[0] < margin || rest.x[1] - xs < margin || xn - rest.x[3] < margin || rest.x[2] - xn < margin) continue;
+        const int64_t ax = xs, az = rest.z[0] + (rest.z[1] - rest.z[0]) * (xs - rest.x[0]) / (rest.x[1] - rest.x[0]);
+        const int64_t bx = xn, bz = rest.z[3] + (rest.z[2] - rest.z[3]) * (xn - rest.x[3]) / (rest.x[2] - rest.x[3]);
+        strips.push_back({{rest.x[0], ax, bx, rest.x[3]}, {rest.z[0], az, bz, rest.z[3]}, {rest.edge[0], StreetKind::Local, rest.edge[2], rest.edge[3]}});
+        rest = {{ax, rest.x[1], rest.x[2], bx}, {az, rest.z[1], rest.z[2], bz}, {rest.edge[0], rest.edge[1], rest.edge[2], StreetKind::Local}};
+        cuts.push_back({ax, az, bx, bz});
+    }
+    strips.push_back(rest);
+    // East-west lines cut sides 1 (c1 to c2) and 3 (c0 to c3) of each strip.
+    for (Quad strip : strips) {
+        const int64_t lowZ = std::min(strip.z[0], strip.z[1]) + oz, highZ = std::max(strip.z[2], strip.z[3]) + oz;
+        for (int64_t k = floorDiv(lowZ, spacing) - 1; k <= floorDiv(highZ, spacing) + 1; ++k) {
+            const int64_t ze = linePos(seed, EastWest, k, (strip.x[1] + strip.x[2]) / 2 + ox, spacing, wobble) - oz;
+            const int64_t zw = linePos(seed, EastWest, k, (strip.x[0] + strip.x[3]) / 2 + ox, spacing, wobble) - oz;
+            if (ze - strip.z[1] < margin || strip.z[2] - ze < margin || zw - strip.z[0] < margin || strip.z[3] - zw < margin) continue;
+            const int64_t ax = strip.x[1] + (strip.x[2] - strip.x[1]) * (ze - strip.z[1]) / (strip.z[2] - strip.z[1]), az = ze;
+            const int64_t bx = strip.x[0] + (strip.x[3] - strip.x[0]) * (zw - strip.z[0]) / (strip.z[3] - strip.z[0]), bz = zw;
+            leaves.push_back({{strip.x[0], strip.x[1], ax, bx}, {strip.z[0], strip.z[1], az, bz}, {strip.edge[0], strip.edge[1], StreetKind::Local, strip.edge[3]}});
+            strip = {{bx, ax, strip.x[2], strip.x[3]}, {bz, az, strip.z[2], strip.z[3]}, {StreetKind::Local, strip.edge[1], strip.edge[2], strip.edge[3]}};
+            cuts.push_back({ax, az, bx, bz});
+        }
+        leaves.push_back(strip);
+    }
 }
 
 int64_t area(const Quad& q) {
@@ -230,7 +288,9 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
     det::Rng split(det::child(det::child(seed_, Split), i, j));
     std::vector<Quad> blocks;
     std::vector<std::array<int64_t, 4>> locals, alleys;
-    subdivide(whole, look.block, StreetKind::Local, look.skew, split, blocks, locals);
+    // Crooked quarters bend their streets by up to a sixth of the spacing.
+    const int64_t wobble = region == Region::OldCity ? look.block / 6 : region == Region::Town ? look.block / 10 : 0;
+    gridCut(seed_, whole, ox, oz, look.block, wobble, blocks, locals);
 
     // Zones, then the public buildings each superblock may claim.
     det::Rng zoning(det::child(det::child(seed_, Zone), i, j));
@@ -242,34 +302,50 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
         zones.push_back(zone(region, centrality(mx, mz), arterial, industry, zoning));
     }
     det::Rng civic(det::child(det::child(seed_, Public), i, j));
-    const auto claim = [&](uint32_t numerator, uint32_t denominator, int64_t minArea, Zoning z, LandmarkKind mark, bool landmark) {
+    // A block too big for what claims it is halved by a local street,
+    // across its longer direction, until it fits; the rest keeps its zone.
+    const auto fit = [&](size_t k, int64_t maxArea, int64_t keepX, int64_t keepZ) {
+        for (int n = 0; n < 3 && area(blocks[k]) > maxArea; ++n) {
+            Quad a, b;
+            locals.push_back(cutAcross(blocks[k], StreetKind::Local, One / 2, One / 2, a, b));
+            const bool second = inside(b, keepX, keepZ);
+            blocks[k] = second ? b : a;
+            blocks.insert(blocks.begin() + std::ptrdiff_t(k) + 1, second ? a : b);
+            zones.insert(zones.begin() + std::ptrdiff_t(k) + 1, zones[k]);
+        }
+    };
+    const auto claim = [&](uint32_t numerator, uint32_t denominator, int64_t minArea, int64_t maxArea, Zoning z, LandmarkKind mark, bool landmark) {
         if (!civic.chance(numerator, denominator)) return;
         const size_t pick = civic.below(uint32_t(blocks.size()));
         for (size_t n = 0; n < blocks.size(); ++n) {
             const size_t k = (pick + n) % blocks.size();
             if (area(blocks[k]) < minArea || zones[k].use == LandUse::Public || zones[k].use == LandUse::Green) continue;
+            const Quad before = blocks[k];
+            fit(k, maxArea, (before.x[0] + before.x[2]) / 2, (before.z[0] + before.z[2]) / 2);
             zones[k] = z;
             const Quad& q = blocks[k];
-            if (landmark) sb.landmarks.push_back({(q.x[0] + q.x[2]) / 2 + ox, (q.z[0] + q.z[2]) / 2 + oz, mark});
+            if (landmark) sb.landmarks.push_back({(q.x[0] + q.x[1] + q.x[2] + q.x[3]) / 4 + ox, (q.z[0] + q.z[1] + q.z[2] + q.z[3]) / 4 + oz, mark});
             return;
         }
     };
     // The block holding the centre becomes its square, tower or market.
     for (size_t k = 0; k < blocks.size(); ++k) {
         if (!inside(blocks[k], cell.cx - ox, cell.cz - oz)) continue;
+        fit(k, 2 * Hectare, cell.cx - ox, cell.cz - oz);
         const LandmarkKind mark = region == Region::NewCity ? LandmarkKind::Tower : region == Region::Town ? LandmarkKind::Market : LandmarkKind::Plaza;
         zones[k] = mark == LandmarkKind::Tower ? Zoning{LandUse::Commercial, BuildingType::Office}
                  : mark == LandmarkKind::Market ? Zoning{LandUse::Commercial, BuildingType::Mall}
                                                 : Zoning{LandUse::Green, BuildingType::None};
         sb.landmarks.push_back({cell.cx, cell.cz, mark});
+        break;
     }
     const bool urbanRegion = region == Region::NewCity || region == Region::OldCity;
-    claim(urbanRegion ? 2 : 1, 5, 40000 * 100, {LandUse::Public, BuildingType::School}, LandmarkKind::School, true);
-    if (sb.centrality > fixed(1, 4)) claim(1, urbanRegion ? 5 : 2, 50000 * 100, {LandUse::Public, BuildingType::Hospital}, LandmarkKind::Hospital, true);
-    claim(1, 8, 10000 * 100, {LandUse::Public, BuildingType::Police}, LandmarkKind::Plaza, false);
-    claim(1, urbanRegion ? 4 : 8, 0, {LandUse::Green, BuildingType::None}, LandmarkKind::Plaza, false);
-    if (region == Region::OldCity || region == Region::Town) claim(1, 5, 0, {LandUse::Public, BuildingType::Temple}, LandmarkKind::Temple, true);
-    if (region == Region::Town && sb.centrality > fixed(1, 2)) claim(1, 2, 0, {LandUse::Public, BuildingType::None}, LandmarkKind::WaterTower, true);
+    claim(urbanRegion ? 2 : 1, 5, Hectare, 7 * Hectare / 2, {LandUse::Public, BuildingType::School}, LandmarkKind::School, true);
+    if (sb.centrality > fixed(1, 4)) claim(1, urbanRegion ? 5 : 2, 2 * Hectare, 6 * Hectare, {LandUse::Public, BuildingType::Hospital}, LandmarkKind::Hospital, true);
+    claim(1, 8, Hectare / 5, 3 * Hectare / 5, {LandUse::Public, BuildingType::Police}, LandmarkKind::Plaza, false);
+    claim(1, urbanRegion ? 4 : 8, 0, 5 * Hectare / 2, {LandUse::Green, BuildingType::None}, LandmarkKind::Plaza, false);
+    if (region == Region::OldCity || region == Region::Town) claim(1, 5, 0, Hectare / 2, {LandUse::Public, BuildingType::Temple}, LandmarkKind::Temple, true);
+    if (region == Region::Town && sb.centrality > fixed(1, 2)) claim(1, 2, 0, 3 * Hectare / 10, {LandUse::Public, BuildingType::None}, LandmarkKind::WaterTower, true);
 
     // Alleys through dense blocks and lanes between the towers of an estate.
     std::vector<Quad> leaves;
@@ -279,7 +355,7 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
         const bool lanes = look.alley > 0 && (z.building == BuildingType::Tower || z.building == BuildingType::WalkUp ||
                                               (z.building == BuildingType::Shophouse && region == Region::OldCity));
         const size_t before = leaves.size();
-        if (lanes && (region != Region::OldCity || split.chance(2, 3)))
+        if (lanes)
             subdivide(blocks[k], look.alley, StreetKind::Alley, look.skew, split, leaves, alleys);
         else leaves.push_back(blocks[k]);
         leafZones.insert(leafZones.end(), leaves.size() - before, z);

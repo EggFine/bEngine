@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -339,6 +340,8 @@ void urban() {
     std::array<int64_t, StreetKindCount> streetMetres{};
     std::array<int64_t, LandmarkKindCount> marks{};
     std::vector<int64_t> blockAreas, frontWidths, depths;
+    std::map<std::pair<int64_t, int64_t>, int> ends;
+    int64_t sharedEnds = 0;
     std::array<int64_t, StreetKindCount> steepKinds{};
     int64_t steepestStreet = 0;
     int64_t plots = 0, overlaps = 0, steepStreets = 0, streets = 0, bridges = 0, superblocks = 0, steepestPlot = 0;
@@ -362,6 +365,18 @@ void urban() {
                         for (size_t b = 0; b < all.size(); ++b)
                             if (a != b && (offStreet(all[b], all[a].ax, all[a].az) <= 3 || offStreet(all[b], all[a].bx, all[a].bz) <= 3)) net.join(a, b);
                     for (size_t a = 0; a < all.size(); ++a) check(net.find(a) == net.find(all.size() - 1), "A street does not reach the arterials");
+                    // Local streets ending on a side shared with a built
+                    // neighbour: they should meet a street from across it.
+                    const int64_t ni[4] = {i, i + 1, i, i - 1}, nj[4] = {j - 1, j, j + 1, j};
+                    for (const Street& s : sb.streets) {
+                        if (s.kind != StreetKind::Local) continue;
+                        for (int e = 0; e < 4; ++e) {
+                            if (!g.superblock(ni[e], nj[e]).built) continue;
+                            const Street side{sb.x[size_t(e)], sb.z[size_t(e)], sb.x[size_t((e + 1) % 4)], sb.z[size_t((e + 1) % 4)], StreetKind::Arterial, 0, 0, false, false, false};
+                            if (offStreet(side, s.ax, s.az) <= 2) ++ends[{s.ax, s.az}], ++sharedEnds;
+                            if (offStreet(side, s.bx, s.bz) <= 2) ++ends[{s.bx, s.bz}], ++sharedEnds;
+                        }
+                    }
                     for (const Street& s : sb.streets) {
                         const int64_t len = offStreet({s.ax, s.az, s.ax, s.az}, s.bx, s.bz);
                         streetMetres[size_t(s.kind)] += len;
@@ -429,6 +444,11 @@ void urban() {
     std::printf("\nLandmarks:");
     for (int m = 0; m < LandmarkKindCount; ++m) std::printf(" %.*s %lld", int(name(LandmarkKind(m)).size()), name(LandmarkKind(m)).data(), (long long)marks[size_t(m)]);
     std::printf("\n");
+    int64_t met = 0;
+    for (const auto& [point, n] : ends) met += n >= 2 ? n : 0;
+    std::printf("Local streets ending on a shared arterial that meet one from across it: %lld of %lld (%.0f%%)\n", (long long)met,
+                (long long)sharedEnds, 100.0 * double(met) / double(std::max<int64_t>(sharedEnds, 1)));
+    check(met * 2 > sharedEnds, "Most local streets do not line up across arterials");
     check(overlaps == 0, "Plots overlap");
     check(steepestPlot <= 84, "A plot is steeper than 1 in 12");
 
@@ -545,7 +565,7 @@ void determinism() {
                 if (s.kind == SettlementKind::Village)
                     for (const Plot& p : g.village(s).plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x12ec5914122509dcull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0xb71d1853d4425f62ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {

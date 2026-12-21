@@ -18,7 +18,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 12;
+inline constexpr uint32_t GeneratorVersion = 13;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
