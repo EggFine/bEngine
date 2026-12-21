@@ -106,10 +106,10 @@ void sweep(Kind kind, int32_t target) {
     for (uint64_t seed = 1; households < target; ++seed) {
         Request req;
         req.kind = kind;
-        req.plot = kind == Kind::WalkUp
-                       ? Plot{sizes.range(160, 800) * Grid, sizes.range(110, 200) * Grid, 0}
-                       : Plot{sizes.range(50, 200) * Grid, sizes.range(50, 200) * Grid,
-                              uint8_t(sizes.chance(9, 10) ? bit(Side(sizes.below(4))) : 0)};
+        req.plot = kind == Kind::WalkUp      ? Plot{sizes.range(160, 800) * Grid, sizes.range(110, 200) * Grid, 0}
+                   : kind == Kind::Shophouse ? Plot{sizes.range(45, 80) * Grid, sizes.range(80, 240) * Grid, bit(Side::Front)}
+                                             : Plot{sizes.range(50, 200) * Grid, sizes.range(50, 200) * Grid,
+                                                    uint8_t(sizes.chance(9, 10) ? bit(Side(sizes.below(4))) : 0)};
         if (kind == Kind::WalkUp && sizes.chance(1, 2)) req.plot.streets = bit(Side(sizes.below(4)));
         req.estate = be::det::child(seed, 1);
         req.building = be::det::child(seed, 2);
@@ -124,7 +124,13 @@ void sweep(Kind kind, int32_t target) {
             if (all.example[size_t(r)].empty() && !rep.example[size_t(r)].empty())
                 all.example[size_t(r)] = std::format("seed {}: {}", seed, rep.example[size_t(r)]);
         }
-        if (all.first.empty() && !rep.first.empty()) all.first = std::format("seed {}: {}", seed, rep.first);
+        if (all.first.empty() && !rep.first.empty()) {
+            all.first = std::format("seed {}: {}", seed, rep.first);
+            // Kept for Tools/BuildingPlans.py, to see what went wrong.
+            std::filesystem::create_directories("out/buildings/failed");
+            std::ofstream out(std::format("out/buildings/failed/{}.txt", name(kind)));
+            write(out, b);
+        }
         households += int32_t(b.households.size());
         stats.add(b);
         for (const Household& h : b.households) {
@@ -150,18 +156,20 @@ void sweep(Kind kind, int32_t target) {
 // in every run. The expected value changes only with GeneratorVersion.
 void determinism() {
     uint64_t all = 0;
-    for (uint64_t seed = 1; seed <= 24; ++seed) {
-        const bool walkUp = seed <= 16;
-        const Plot plot = walkUp ? Plot{int32_t(200 + seed * 37 % 500) * Grid, int32_t(120 + seed * 13 % 80) * Grid, 0}
-                                 : Plot{int32_t(60 + seed * 7 % 60) * Grid, int32_t(95 + seed * 11 % 60) * Grid,
-                                        uint8_t(seed % 3 ? bit(Side::Front) : 0)};
-        const Request req{plot, walkUp ? Kind::WalkUp : Kind::SelfBuilt, be::det::child(seed, 1), be::det::child(seed, 2)};
+    for (uint64_t seed = 1; seed <= 28; ++seed) {
+        const Kind kind = seed <= 16 ? Kind::WalkUp : seed <= 24 ? Kind::SelfBuilt : Kind::Shophouse;
+        const Plot plot = kind == Kind::WalkUp ? Plot{int32_t(200 + seed * 37 % 500) * Grid, int32_t(120 + seed * 13 % 80) * Grid, 0}
+                          : kind == Kind::SelfBuilt ? Plot{int32_t(60 + seed * 7 % 60) * Grid, int32_t(95 + seed * 11 % 60) * Grid,
+                                                           uint8_t(seed % 3 ? bit(Side::Front) : 0)}
+                                                    : Plot{int32_t(45 + seed * 7 % 35) * Grid, int32_t(90 + seed * 23 % 150) * Grid,
+                                                           bit(Side::Front)};
+        const Request req{plot, kind, be::det::child(seed, 1), be::det::child(seed, 2)};
         const uint64_t once = digest(generate(req)), twice = digest(generate(req));
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0xd5086992490be918;
-    std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
+    constexpr uint64_t expected = 0x08cb5ac8f6774b69;
+    std::printf("Digest of 16 walk-ups, 8 self-built houses and 4 shophouses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
                                        all));
@@ -243,8 +251,10 @@ void orientation() {
 // Parts cover the model one to one: a part per standing wall piece, door,
 // window and flight, every box solid and every wall on the grid.
 void parts() {
-    for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt}) {
-        const Plot plot = kind == Kind::WalkUp ? Plot{420 * Grid, 160 * Grid, 0} : Plot{90 * Grid, 140 * Grid, bit(Side::Front)};
+    for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt, Kind::Shophouse}) {
+        const Plot plot = kind == Kind::WalkUp      ? Plot{420 * Grid, 160 * Grid, 0}
+                          : kind == Kind::SelfBuilt ? Plot{90 * Grid, 140 * Grid, bit(Side::Front)}
+                                                    : Plot{60 * Grid, 200 * Grid, bit(Side::Front)};
         const Building b = generate({plot, kind, 3, 4});
         const std::vector<Component> list = components(b);
         std::array<int32_t, Parts> count{};
@@ -252,19 +262,22 @@ void parts() {
             ++count[size_t(c.part)];
             check(!c.box.empty() && c.bottom < c.top, std::format("Solid {} part", name(c.part)));
         }
-        int32_t walls = 0, doors = 0, windows = 0;
+        int32_t walls = 0, doors = 0, windows = 0, beams = 0;
         for (const Floor& f : b.floors) {
             for (const Wall& w : f.walls) {
-                walls += !w.removed;
+                walls += !w.removed && !w.open;
+                beams += w.open;
                 check(w.x0 % Grid == 0 && w.y0 % Grid == 0 && w.x1 % Grid == 0 && w.y1 % Grid == 0, "Walls on the grid");
             }
-            for (const Door& d : f.doors) doors += !f.walls[size_t(d.wall)].removed;
+            for (const Door& d : f.doors) doors += !f.walls[size_t(d.wall)].removed && !f.walls[size_t(d.wall)].open;
             windows += int32_t(f.windows.size());
         }
         const auto n = [&](Part p) { return count[size_t(p)]; };
         check(n(Part::BearingWall) + n(Part::Partition) == walls, "A part per wall piece");
         check(n(Part::Door) + n(Part::Opening) + n(Part::Shutter) == doors, "A part per door");
         check(n(Part::Window) == windows && n(Part::Stair) == int32_t(b.flights.size()), "A part per window and flight");
+        check(n(Part::Beam) == beams && n(Part::Column) == 2 * beams, "A beam on two columns per open wall");
+        check(kind != Kind::Shophouse || beams == 1, "A shophouse's arcade front is a beam");
         int32_t balconies = 0;
         for (const Floor& f : b.floors) balconies += int32_t(f.balconies.size());
         check(n(Part::Railing) == n(Part::Stair) + 3 * balconies, "Railings on three sides of each balcony");
@@ -363,6 +376,12 @@ int plans(const std::filesystem::path& dir) {
         {"house_street_left", Kind::SelfBuilt, {140 * Grid, 80 * Grid, bit(Side::Left)}, [](const Building&) { return true; }},
         {"house_street_back", Kind::SelfBuilt, {90 * Grid, 140 * Grid, bit(Side::Back)}, [](const Building& b) { return hasShop(b); }},
         {"house_narrow", Kind::SelfBuilt, {60 * Grid, 120 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
+        {"walkup_narrow", Kind::WalkUp, {60 * Grid, 200 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
+        {"walkup_shallow", Kind::WalkUp, {70 * Grid, 75 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
+        {"shophouse", Kind::Shophouse, {60 * Grid, 200 * Grid, bit(Side::Front)}, [](const Building& b) { return b.households.size() == 1; }},
+        {"shophouse_split", Kind::Shophouse, {75 * Grid, 180 * Grid, bit(Side::Front)},
+         [](const Building& b) { return b.households.size() == 2; }},
+        {"shophouse_shallow", Kind::Shophouse, {55 * Grid, 95 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
     };
     int written = 0;
     for (const Sample& sample : samples)
@@ -391,6 +410,7 @@ int main(int argc, char** argv) {
         check(generate({{20005, 15000, 0}, Kind::WalkUp, 1, 1}).refusal == Refusal::OffGrid, "Off-grid plot stays empty");
         sweep(Kind::WalkUp, 10000);
         sweep(Kind::SelfBuilt, 4000);
+        sweep(Kind::Shophouse, 4000);
         breakages();
         determinism();
         orientation();

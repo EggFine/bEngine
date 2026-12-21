@@ -63,13 +63,21 @@ bb::Side sideOf(uint8_t bit) {
     return bb::Side::Front;
 }
 
+// Plots of the kinds the building generator knows.
+bool ours(const bw::Plot& p) {
+    return p.building == bw::BuildingType::WalkUp || p.building == bw::BuildingType::SelfBuilt ||
+           p.building == bw::BuildingType::Shophouse;
+}
+
 // A world plot as a building request. The world measures in decimetres with
 // the front along -normal; the building generator in millimetres with the
 // front at y = 0, x along the front from the plot's left. Plots of one block
 // share an estate seed, so a block of walk-ups shares one design.
 bb::Request request(const bw::Superblock& sb, const bw::Plot& p) {
     bb::Request r;
-    r.kind = p.building == bw::BuildingType::WalkUp ? bb::Kind::WalkUp : bb::Kind::SelfBuilt;
+    r.kind = p.building == bw::BuildingType::WalkUp      ? bb::Kind::WalkUp
+             : p.building == bw::BuildingType::Shophouse ? bb::Kind::Shophouse
+                                                         : bb::Kind::SelfBuilt;
     r.plot.width = p.width * 100;
     r.plot.depth = p.depth * 100;
     const std::pair<uint8_t, bb::Side> sides[] = {
@@ -102,7 +110,7 @@ struct Tally {
 
 void street() {
     bw::Generator g(Seed);
-    Tally tally[2];
+    Tally tally[3];
     const struct {
         bw::Region region;
         bw::SettlementKind kind;
@@ -117,9 +125,9 @@ void street() {
                     if (!sb.built) continue;
                     ++superblocks;
                     for (const bw::Plot& p : sb.plots) {
-                        if (p.building != bw::BuildingType::WalkUp && p.building != bw::BuildingType::SelfBuilt) continue;
+                        if (!ours(p)) continue;
                         const bb::Request req = request(sb, p);
-                        Tally& t = tally[req.kind == bb::Kind::WalkUp ? 0 : 1];
+                        Tally& t = tally[int(req.kind)];
                         ++t.plots;
                         const auto start = std::chrono::steady_clock::now();
                         const bb::Building b = bb::generate(req);
@@ -140,7 +148,10 @@ void street() {
                         const auto holds = [](int32_t width, int32_t depth) { return width >= 16100 && depth >= 9300; };
                         const bool anyUnit = req.kind == bb::Kind::WalkUp &&
                                              (holds(req.plot.width, req.plot.depth) || holds(req.plot.depth, req.plot.width));
-                        const bool could = anyUnit ? holds(w, d) : (req.plot.streets & req.plot.south) != 0;
+                        // A shophouse keeps its arcade on the main street, the plot's front.
+                        const bool could = req.kind == bb::Kind::Shophouse ? req.plot.south == bb::bit(bb::Side::Front) && req.plot.depth >= 8100
+                                           : anyUnit                        ? holds(w, d)
+                                                                            : (req.plot.streets & req.plot.south) != 0;
                         if (could) {
                             ++t.sunnyCould;
                             t.sunny += b.front == sideOf(req.plot.south);
@@ -151,15 +162,15 @@ void street() {
                             t.firstViolation = std::format("plot at ({}, {}): {}", p.gx, p.gz, rep.first);
                             // Kept for Tools/BuildingPlans.py, to see what went wrong.
                             std::filesystem::create_directories("out/street/failed");
-                            std::ofstream out(std::format("out/street/failed/{}.txt", req.kind == bb::Kind::WalkUp ? "walkup" : "house"));
+                            std::ofstream out(std::format("out/street/failed/{}.txt", bb::name(req.kind)));
                             bb::write(out, b);
                         }
                     }
                 }
         }
     std::printf("Street assembly over %d superblocks\n", superblocks);
-    const char* kinds[] = {"walk-up", "self-built"};
-    for (int k = 0; k < 2; ++k) {
+    const char* kinds[] = {"walk-up", "self-built", "shophouse"};
+    for (int k = 0; k < 3; ++k) {
         const Tally& t = tally[k];
         std::string why;
         for (int r = 1; r < int(bb::Refusal::Count); ++r)
@@ -180,10 +191,13 @@ void street() {
         }
         if (!t.firstViolation.empty()) std::printf("    first violation: %s\n", t.firstViolation.c_str());
     }
-    for (const Tally& t : tally) {
+    for (int k = 0; k < 3; ++k) {
+        const Tally& t = tally[k];
         check(t.plots > 0, "No plots of a kind in the sample");
         check(t.violations == 0, "A building on a real plot breaks a hard rule");
-        check(t.built == t.plots, "A real plot was refused");
+        // Shophouse plots under 8.1 m deep hold no arcade and stair; the world should not lay them out.
+        const int64_t allowed = k == int(bb::Kind::Shophouse) ? t.refused[size_t(bb::Refusal::Shallow)] : 0;
+        check(t.built + allowed == t.plots, "A real plot was refused");
         check(t.sunny == t.sunnyCould, "A building that could face south does not");
     }
 }
@@ -210,8 +224,7 @@ void map(const std::filesystem::path& dir) {
             for (int64_t i = ci - 2; i <= ci + 2; ++i)
                 for (const bw::Plot& p : g.superblock(i, j).plots) {
                     const int64_t dx = p.gx - place->gx, dz = p.gz - place->gz;
-                    const bool ours = p.building == bw::BuildingType::WalkUp || p.building == bw::BuildingType::SelfBuilt;
-                    if (ours && dx * dx + dz * dz < best) best = dx * dx + dz * dz, cx = p.gx, cz = p.gz;
+                    if (ours(p) && p.building != bw::BuildingType::Shophouse && dx * dx + dz * dz < best) best = dx * dx + dz * dz, cx = p.gx, cz = p.gz;
                 }
         const int64_t x0 = cx - size / 2, z0 = cz - size / 2, x1 = x0 + size, z1 = z0 + size;
         std::ofstream out(dir / std::format("{}.txt", k.name));
@@ -234,9 +247,8 @@ void map(const std::filesystem::path& dir) {
                 }
                 for (const bw::Plot& p : sb.plots) {
                     if (p.gx < x0 - 400 || p.gx > x1 + 400 || p.gz < z0 - 400 || p.gz > z1 + 400) continue;
-                    const bool ours = p.building == bw::BuildingType::WalkUp || p.building == bw::BuildingType::SelfBuilt;
                     bb::Building b;
-                    if (ours) b = bb::generate(request(sb, p));
+                    if (ours(p)) b = bb::generate(request(sb, p));
                     ++plots, built += !b.empty();
                     out << "plot " << p.gx << ' ' << p.gz << ' ' << p.dirX << ' ' << p.dirZ << ' ' << p.width << ' ' << p.depth << ' '
                         << int(p.frontage) << ' ' << bw::name(p.building) << ' ' << int(!b.empty()) << '\n';
@@ -245,7 +257,9 @@ void map(const std::filesystem::path& dir) {
                     for (const bb::Room& r : f.rooms)
                         out << "room " << bb::name(r.type) << ' ' << r.box.x0 << ' ' << r.box.y0 << ' ' << r.box.x1 << ' ' << r.box.y1 << '\n';
                     for (const bb::Wall& w : f.walls)
-                        if (!w.removed) out << "wall " << w.x0 << ' ' << w.y0 << ' ' << w.x1 << ' ' << w.y1 << ' ' << int(w.bearing) << '\n';
+                        if (!w.removed)
+                            out << "wall " << w.x0 << ' ' << w.y0 << ' ' << w.x1 << ' ' << w.y1 << ' ' << int(w.bearing) << ' '
+                                << int(w.open) << '\n';
                     // Doors as their span on the wall line; street doors marked apart.
                     for (const bb::Door& d : f.doors) {
                         const bb::Wall& w = f.walls[size_t(d.wall)];

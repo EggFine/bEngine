@@ -37,6 +37,7 @@ Least least(RoomType t) {
     case RoomType::Dining: return {1800, 4'000'000};
     case RoomType::Stair: return {1100, 0}; // A private straight stair in a self-built house.
     case RoomType::Shop: return {2400, 8'000'000};
+    case RoomType::Arcade: return {2400, 0};
     default: return {};
     }
 }
@@ -148,6 +149,12 @@ void checkStructure(const Building& b, Report& rep) {
         for (const Wall& w : b.floors[i].walls) {
             if (w.exterior() && !w.bearing)
                 rep.add(Rule::Bearing, std::format("floor {} outside wall at ({},{}) does not bear", i, w.x0, w.y0));
+            // Only an arcade's street side is open, and it is a beam.
+            const auto arcade = [&](int32_t r) {
+                return r >= 0 && r < int32_t(b.floors[i].rooms.size()) && b.floors[i].rooms[size_t(r)].type == RoomType::Arcade;
+            };
+            if (w.open && (!w.bearing || !w.exterior() || !(arcade(w.low) || arcade(w.high))))
+                rep.add(Rule::Bearing, std::format("floor {} open wall at ({},{}) is not an arcade beam", i, w.x0, w.y0));
             if (i > 0 && w.bearing && !supported(b.floors[i - 1], w))
                 rep.add(Rule::Bearing, std::format("floor {} bearing wall at ({},{}) stands on nothing", i, w.x0, w.y0));
         }

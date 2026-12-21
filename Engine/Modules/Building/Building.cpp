@@ -15,7 +15,7 @@ const char* name(Refusal r) {
 }
 
 const char* name(RoomType t) {
-    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining", "shop", "storage"};
+    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining", "shop", "storage", "arcade"};
     return int(t) < RoomTypes ? names[int(t)] : "?";
 }
 
@@ -45,8 +45,11 @@ Side facing(const Request& req) {
         if (p.width >= StairUnitWidth && p.depth >= 9300)
             return (p.streets & bit(Side::Front)) && !(p.streets & bit(Side::Back)) ? Side::Back : Side::Front;
     }
-    const int32_t least = req.kind == Kind::WalkUp ? TenementWidth : 5400;
-    const int32_t shallowest = req.kind == Kind::WalkUp ? TenementDepth : 9000;
+    // A shophouse keeps its arcade on the main street, the plot's front.
+    if (req.kind == Kind::Shophouse && (p.streets & bit(Side::Front)) && p.width >= TenementWidth && p.depth >= ShallowShophouse)
+        return Side::Front;
+    const int32_t least = req.kind == Kind::SelfBuilt ? 5400 : TenementWidth;
+    const int32_t shallowest = req.kind == Kind::WalkUp ? TenementDepth : req.kind == Kind::Shophouse ? ShallowShophouse : 9000;
     for (Side side : bySun(p.south)) {
         const Plot c = canonical(p, side);
         if ((p.streets & bit(side)) && c.width >= least && c.depth >= shallowest) return side;
@@ -66,6 +69,7 @@ Building generate(const Request& req) {
     switch (req.kind) {
     case Kind::WalkUp: b = generateWalkUp(turned); break;
     case Kind::SelfBuilt: b = generateSelfBuilt(turned); break;
+    case Kind::Shophouse: b = generateShophouse(turned); break;
     default: return refuse(Refusal::UnknownKind);
     }
     orient(b, front, p);

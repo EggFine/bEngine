@@ -6,7 +6,7 @@
 
 namespace be::building {
 
-const char* name(Kind k) { return k == Kind::WalkUp ? "walkup" : "selfbuilt"; }
+const char* name(Kind k) { return k == Kind::WalkUp ? "walkup" : k == Kind::SelfBuilt ? "selfbuilt" : "shophouse"; }
 
 void write(std::ostream& out, const Building& b) {
     const Rect& r = b.footprint;
@@ -23,7 +23,7 @@ void write(std::ostream& out, const Building& b) {
                 << m.box.x1 << ' ' << m.box.y1 << '\n';
         for (const Wall& w : f.walls)
             out << "wall " << w.x0 << ' ' << w.y0 << ' ' << w.x1 << ' ' << w.y1 << ' ' << w.thickness << ' ' << w.low
-                << ' ' << w.high << ' ' << int(w.bearing) << ' ' << int(w.removed) << '\n';
+                << ' ' << w.high << ' ' << int(w.bearing) << ' ' << int(w.removed) << ' ' << int(w.open) << '\n';
         for (const Door& d : f.doors)
             out << "door " << d.wall << ' ' << d.offset << ' ' << d.width << ' ' << d.from << ' ' << d.to << ' '
                 << int(d.leaf) << '\n';
@@ -56,7 +56,8 @@ uint64_t digest(const Building& b) {
         add(f.level), add(f.elevation), add(f.height);
         for (const Room& m : f.rooms) add(int64_t(m.type)), add(m.household), rect(m.box);
         for (const Wall& w : f.walls)
-            for (int64_t v : {w.x0, w.y0, w.x1, w.y1, w.thickness, w.low, w.high, int32_t(w.bearing), int32_t(w.removed)})
+            for (int64_t v : {w.x0, w.y0, w.x1, w.y1, w.thickness, w.low, w.high, int32_t(w.bearing), int32_t(w.removed),
+                               int32_t(w.open)})
                 add(v);
         for (const Door& d : f.doors)
             for (int64_t v : {d.wall, d.offset, d.width, d.from, d.to, int32_t(d.leaf)}) add(v);

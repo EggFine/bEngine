@@ -22,8 +22,11 @@ std::vector<NorthRoom> northRooms(det::Rng& rng, int32_t width, int32_t depth) {
     } else if (rest >= 1800) {
         rooms = {{RoomType::Kitchen, kitchen}, {RoomType::Bath, bath}, {RoomType::Dining, rest}};
     } else {
+        // Share out what is left; short of room, keep the 2.1 m a kitchen needs
+        // for stove and sink and the 1.5 m a bath needs for toilet and basin.
         const int32_t half = rest / 2 / Grid * Grid;
-        rooms = {{RoomType::Kitchen, kitchen + half}, {RoomType::Bath, bath + rest - half}};
+        const int32_t cook = rest >= 0 ? kitchen + half : std::clamp(kitchen + half, 2100, width - 1500);
+        rooms = {{RoomType::Kitchen, cook}, {RoomType::Bath, width - cook}};
     }
     // Kitchen and bath share the wet wall, with the pipe shaft at its outer end.
     if (rng.chance(1, 2)) std::swap(rooms[0], rooms[1]);

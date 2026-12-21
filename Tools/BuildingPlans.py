@@ -25,6 +25,7 @@ ROOMS = {  # Fill colour, Chinese label, English label.
     "dining": ((250, 236, 190), "餐厅", "dining"),
     "shop": ((214, 196, 236), "门面", "shop"),
     "storage": ((214, 214, 200), "杂物间", "storage"),
+    "arcade": ((228, 228, 236), "骑楼廊道", "arcade"),
 }
 ITEMS = {  # Chinese label, English label.
     "bed": ("双人床", "bed"), "single_bed": ("单人床", "bed"), "wardrobe": ("衣柜", "wardrobe"),
@@ -120,7 +121,12 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
         g.rectangle([p(x0, y1), p(x1, y0)], fill=(70, 70, 110))
     # Bearing walls black and to scale, partitions thin and grey.
     for wall in floor["walls"]:
-        x0, y0, x1, y1, thick, low, high, bearing, removed = wall
+        x0, y0, x1, y1, thick, low, high, bearing, removed = wall[:9]
+        if len(wall) > 9 and wall[9]:  # An arcade's open front: a beam on two columns.
+            g.line([p(x0, y0), p(x1, y1)], fill=(60, 80, 160), width=1)
+            for cx, cy in ((x0, y0), (x1, y1)):
+                g.rectangle([p(cx - 200, cy + 200), p(cx + 200, cy - 200)], fill=(40, 40, 40))
+            continue
         if removed:  # Knocked out by a renovation: a dashed trace where it stood.
             n = max(1, int(math.hypot(x1 - x0, y1 - y0) / 200))
             for i in range(0, n, 2):
@@ -183,7 +189,8 @@ LABELS = {  # Sample names the test writes, in Chinese.
     "walkup_street_front": "居民楼 前沿临街（掉头，单元门朝街）", "walkup_renovated": "居民楼 改过户型",
     "house_shop": "自建房 带门面", "house_split": "自建房 上下分户", "house_whole": "自建房 整栋一户",
     "house_street_left": "自建房 左侧临街（转向）", "house_street_back": "自建房 后侧临街（掉头）",
-    "house_narrow": "自建房 窄地块",
+    "house_narrow": "自建房 窄地块", "walkup_narrow": "窄楼（一梯一户）", "walkup_shallow": "浅窄楼（两排）",
+    "shophouse": "骑楼 整栋一户", "shophouse_split": "骑楼 上下分户", "shophouse_shallow": "骑楼 浅地块",
 }
 
 

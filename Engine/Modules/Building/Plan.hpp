@@ -56,6 +56,10 @@ void orient(Building&, Side front, const Plot&);
 inline constexpr int32_t StairUnitWidth = 5400 + 2700 + 6000 + 2000;
 inline constexpr int32_t TenementWidth = 4500, TenementDepth = 5700;
 Building generateTenement(const Request&);
+// A shophouse needs the arcade and three rows behind it; a shallow one a
+// narrower arcade and two rows.
+inline constexpr int32_t ShophouseDepth = 3000 + 3600 + 2400 + 2400, ShallowShophouse = 2400 + 3300 + 2400;
+Building generateShophouse(const Request&);
 
 inline Building refuse(Refusal why) {
     Building b;

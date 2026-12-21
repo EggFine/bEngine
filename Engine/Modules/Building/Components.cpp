@@ -5,12 +5,13 @@ namespace be::building {
 const char* name(Part p) {
     static constexpr const char* names[Parts] = {"bearing_wall", "partition", "slab",   "roof",    "parapet",
                                                   "door",         "opening",   "shutter", "window", "stair",
-                                                  "railing",      "balcony_slab"};
+                                                  "railing",      "balcony_slab", "column",   "beam"};
     return int(p) < Parts ? names[int(p)] : "?";
 }
 
 namespace {
 
+inline constexpr int32_t BeamDepth = 500, ColumnSize = 400;
 inline constexpr int32_t BrickWallHalf = 120, SlabThickness = 120, DoorHeight = 2100, OpeningHeight = 2400, ParapetHeight = 900,
                          RailingHeight = 1100, RailingThickness = 60;
 
@@ -60,6 +61,15 @@ std::vector<Component> components(const Building& b) {
             if (w.removed) continue;
             const Side out_ = w.low == Outside ? (w.vertical() ? Side::Left : Side::Front)
                                                : (w.vertical() ? Side::Right : Side::Back);
+            if (w.open) {
+                // A beam under the floor above, on a column at each end.
+                out.push_back({Part::Beam, fi, i, wallBox(w), ceiling - BeamDepth, ceiling, out_});
+                const Rect box = wallBox(w);
+                const int32_t side = ColumnSize;
+                for (const Rect c : {Rect{box.x0, box.y0, box.x0 + side, box.y0 + side}, Rect{box.x1 - side, box.y0, box.x1, box.y0 + side}})
+                    out.push_back({Part::Column, fi, i, c, floor, ceiling - BeamDepth, out_});
+                continue;
+            }
             out.push_back({w.bearing ? Part::BearingWall : Part::Partition, fi, i, wallBox(w), floor, ceiling,
                            w.exterior() ? out_ : Side::Front});
         }
@@ -67,7 +77,9 @@ std::vector<Component> components(const Building& b) {
             const Door& d = f.doors[size_t(i)];
             const Wall& w = f.walls[size_t(d.wall)];
             if (w.removed) continue;
-            const Part part = d.leaf ? Part::Door : (w.exterior() ? Part::Shutter : Part::Opening);
+            if (w.open) continue; // The arcade's open front is no part of its own.
+            const bool arcade = f.rooms[size_t(d.to >= 0 ? d.to : d.from)].type == RoomType::Arcade;
+            const Part part = d.leaf ? Part::Door : (w.exterior() && !arcade ? Part::Shutter : Part::Opening);
             const int32_t top = floor + (d.leaf ? DoorHeight : part == Part::Shutter ? ceiling - floor - 300 : OpeningHeight);
             out.push_back({part, fi, i, span(w, d.offset, d.width), floor, top, d.to >= 0 ? towards(w, d.to) : Side::Front});
         }

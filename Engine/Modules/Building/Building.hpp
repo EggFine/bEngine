@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 19;
+inline constexpr uint32_t GeneratorVersion = 20;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -33,7 +33,7 @@ Rect intersect(Rect a, Rect b);
 enum class Side : uint8_t { Front, Right, Back, Left };
 constexpr uint8_t bit(Side s) { return uint8_t(1u << uint8_t(s)); }
 
-enum class Kind : uint8_t { WalkUp, SelfBuilt };
+enum class Kind : uint8_t { WalkUp, SelfBuilt, Shophouse };
 
 // A plot in its own coordinates, sized in multiples of the grid.
 struct Plot {
@@ -53,7 +53,7 @@ struct Request {
     uint64_t estate = 0, building = 0;
 };
 
-enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Dining, Shop, Storage, Count };
+enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Dining, Shop, Storage, Arcade, Count };
 inline constexpr int RoomTypes = int(RoomType::Count);
 const char* name(RoomType);
 
@@ -75,6 +75,9 @@ struct Wall {
     int32_t low = Outside, high = Outside;
     bool bearing = false; // Carries the floors above; never removed by a renovation.
     bool removed = false; // Knocked out by a renovation; kept so indices and saved changes still line up.
+    // No wall at all, as along the street side of an arcade: where it bears,
+    // a beam on columns at its ends carries the floor above.
+    bool open = false;
     bool exterior() const { return low == Outside || high == Outside; }
     bool vertical() const { return x0 == x1; }
     int32_t length() const { return (x1 - x0) + (y1 - y0); }
@@ -184,7 +187,8 @@ Building generate(const Request&);
 // be drawn as an instance and replaced on its own, so one wall piece is one
 // part. Derived from the semantic model on demand.
 enum class Part : uint8_t {
-    BearingWall, Partition, Slab, Roof, Parapet, Door, Opening, Shutter, Window, Stair, Railing, BalconySlab, Count
+    BearingWall, Partition, Slab, Roof, Parapet, Door, Opening, Shutter, Window, Stair, Railing, BalconySlab, Column, Beam,
+    Count
 };
 inline constexpr int Parts = int(Part::Count);
 const char* name(Part);

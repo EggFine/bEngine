@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 
 // Furniture slots by room use. Each household's seed decides which optional
 // pieces it owns and where they stand, so neighbours with the same plan still
@@ -88,14 +89,24 @@ void furnish(Floor& f, std::span<const Rect> shafts, std::span<const Household> 
     for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
         const Room& room = f.rooms[size_t(r)];
         if (room.household < 0) continue;
-        det::Rng rng(det::child(households[size_t(room.household)].seed, uint64_t(r)));
-        std::vector<Furniture> placed;
-        for (const Wish& w : wishes(room.type)) {
-            if (!rng.chance(w.chance, 8)) continue;
-            if (!place(f, rng, r, w.type, placed, shafts) && w.fallback != w.type)
-                place(f, rng, r, w.fallback, placed, shafts);
+        // A first piece can stand where it leaves no room for a second one a
+        // small room also needs, so try a few arrangements and keep the first
+        // that holds everything required.
+        std::vector<Furniture> best;
+        int32_t bestMissing = INT32_MAX;
+        for (uint64_t attempt = 0; attempt < 8 && bestMissing > 0; ++attempt) {
+            det::Rng rng(det::child(households[size_t(room.household)].seed, uint64_t(r) + (attempt << 32)));
+            std::vector<Furniture> placed;
+            int32_t missing = 0;
+            for (const Wish& w : wishes(room.type)) {
+                if (!rng.chance(w.chance, 8)) continue;
+                const bool ok = place(f, rng, r, w.type, placed, shafts) ||
+                                (w.fallback != w.type && place(f, rng, r, w.fallback, placed, shafts));
+                missing += !ok && w.chance == 8;
+            }
+            if (missing < bestMissing) bestMissing = missing, best = std::move(placed);
         }
-        f.furniture.insert(f.furniture.end(), placed.begin(), placed.end());
+        f.furniture.insert(f.furniture.end(), best.begin(), best.end());
     }
 }
 
