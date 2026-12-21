@@ -283,7 +283,9 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
             subdivide(blocks[k], look.alley, StreetKind::Alley, look.skew, split, leaves, alleys);
         else leaves.push_back(blocks[k]);
         leafZones.insert(leafZones.end(), leaves.size() - before, z);
-        if (z.use == LandUse::Industrial && split.chance(1, 4))
+        // At most one chimney per superblock, or they stop being landmarks.
+        const bool chimney = std::ranges::any_of(sb.landmarks, [](const Landmark& l) { return l.kind == LandmarkKind::Chimney; });
+        if (z.use == LandUse::Industrial && !chimney && split.chance(1, 3))
             sb.landmarks.push_back({(blocks[k].x[0] + blocks[k].x[2]) / 2 + ox, (blocks[k].z[0] + blocks[k].z[2]) / 2 + oz, LandmarkKind::Chimney});
     }
 

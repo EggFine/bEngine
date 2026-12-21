@@ -427,9 +427,15 @@ void determinism() {
                 d.add(uint64_t(s.gz));
                 d.add(uint64_t(s.kind) << 32 | uint32_t(s.radius));
             }
-    for (int64_t j = -26; j <= -22; ++j)
-        for (int64_t i = -60; i <= -56; ++i)
+    // Superblocks around the centre of an old city.
+    int64_t hashedPlots = 0;
+    for (int64_t j = -61; j <= -57; ++j)
+        for (int64_t i = -59; i <= -55; ++i)
+            for (const Landmark& l : g.superblock(i, j).landmarks) d.add(uint64_t(l.gx) ^ uint64_t(l.gz) << 20 ^ uint64_t(l.kind) << 60);
+    for (int64_t j = -61; j <= -57; ++j)
+        for (int64_t i = -59; i <= -55; ++i)
             for (const Plot& p : g.superblock(i, j).plots) {
+                ++hashedPlots;
                 d.add(uint64_t(p.gx) ^ uint64_t(p.building) << 58);
                 d.add(uint64_t(p.gz) ^ uint64_t(p.width) << 40 ^ uint64_t(p.frontage) << 60);
                 d.add(uint64_t(uint32_t(p.dirX)) << 32 | uint32_t(p.depth));
@@ -446,8 +452,9 @@ void determinism() {
         d.add(uint64_t(r.ax) ^ uint64_t(r.levelA) << 40);
         d.add(uint64_t(r.bz) ^ uint64_t(r.flow) << 40 ^ uint64_t(r.mouth) << 60);
     }
+    check(hashedPlots > 1000, "The digest covers too few plots");
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0xc7503ed2aadc74a6ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x780a7dd24ae014b8ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
