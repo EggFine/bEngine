@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <format>
+#include <set>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -19,6 +20,81 @@ void check(bool ok, const std::string& reason) {
     if (!ok) throw std::runtime_error(reason);
 }
 
+// Diversity and size statistics for the households of one kind.
+struct Stats {
+    std::set<uint64_t> topologies, plans;
+    std::vector<int32_t> areas; // Square metres per household.
+
+    // A Weisfeiler-Lehman style key of the room graph: rooms labelled by type,
+    // refined twice by their neighbours through doors and stairs, then the
+    // sorted labels hashed. Plans that differ only in sizes share a key.
+    void add(const Building& b) {
+        for (size_t h = 0; h < b.households.size(); ++h) {
+            const Household& hh = b.households[h];
+            std::vector<RoomRef> rooms = hh.rooms;
+            auto index = [&](int32_t floor, int32_t room) {
+                for (size_t i = 0; i < rooms.size(); ++i)
+                    if (rooms[i].floor == floor && rooms[i].room == room) return int32_t(i);
+                return -1;
+            };
+            std::vector<std::vector<int32_t>> next(rooms.size());
+            std::vector<uint64_t> label(rooms.size());
+            int64_t area = 0;
+            uint64_t plan = 0;
+            for (size_t i = 0; i < rooms.size(); ++i) {
+                const Floor& f = b.floors[size_t(rooms[i].floor)];
+                const Room& room = f.rooms[size_t(rooms[i].room)];
+                label[i] = uint64_t(room.type) + 1;
+                area += room.box.area();
+                plan = be::det::hash(plan ^ be::det::hash(uint64_t(room.type) << 40 | uint64_t(room.box.width()) << 20 |
+                                                          uint64_t(room.box.depth())));
+                for (const Door& d : f.doors) {
+                    const int32_t other = d.from == rooms[i].room ? d.to : d.to == rooms[i].room ? d.from : -2;
+                    if (other == -2) continue;
+                    const int32_t j = other < 0 ? -1 : index(rooms[i].floor, other);
+                    next[i].push_back(j); // -1 stands for the way in from outside or the stair.
+                }
+            }
+            for (const Flight& s : b.flights) {
+                const int32_t a = index(s.floor, s.lower), c = index(s.floor + 1, s.upper);
+                if (a >= 0 && c >= 0) next[size_t(a)].push_back(c), next[size_t(c)].push_back(a);
+            }
+            for (int round = 0; round < 2; ++round) {
+                std::vector<uint64_t> refined(rooms.size());
+                for (size_t i = 0; i < rooms.size(); ++i) {
+                    std::vector<uint64_t> around;
+                    for (int32_t j : next[i]) around.push_back(j < 0 ? 0 : label[size_t(j)]);
+                    std::ranges::sort(around);
+                    uint64_t k = be::det::hash(label[i]);
+                    for (uint64_t a : around) k = be::det::hash(k ^ a);
+                    refined[i] = k;
+                }
+                label = refined;
+            }
+            std::ranges::sort(label);
+            uint64_t key = 0;
+            for (uint64_t l : label) key = be::det::hash(key ^ l);
+            topologies.insert(key);
+            plans.insert(plan ^ key);
+            areas.push_back(int32_t(area / 1'000'000));
+        }
+    }
+
+    void print() {
+        std::ranges::sort(areas);
+        const auto at = [&](size_t percent) { return areas[std::min(areas.size() - 1, areas.size() * percent / 100)]; };
+        std::printf("  %zu topologies, %zu distinct plans; area m2: min %d, 10%% %d, median %d, 90%% %d, max %d\n",
+                    topologies.size(), plans.size(), areas.front(), at(10), at(50), at(90), areas.back());
+        std::string bars = "  area histogram:";
+        for (int32_t from = areas.front() / 20 * 20; from <= areas.back(); from += 20) {
+            int32_t n = 0;
+            for (int32_t a : areas) n += a >= from && a < from + 20;
+            bars += std::format(" {}-{}:{}", from, from + 20, n);
+        }
+        std::puts(bars.c_str());
+    }
+};
+
 // Generates buildings of a kind on plots of many sizes until `target`
 // households are checked, and fails on any hard-rule violation.
 void sweep(Kind kind, int32_t target) {
@@ -26,6 +102,7 @@ void sweep(Kind kind, int32_t target) {
     int32_t households = 0, buildings = 0, skipped = 0, renovated = 0;
     std::array<int32_t, Archetypes> archetypes{};
     Report all;
+    Stats stats;
     for (uint64_t seed = 1; households < target; ++seed) {
         Request req;
         req.kind = kind;
@@ -48,6 +125,7 @@ void sweep(Kind kind, int32_t target) {
         }
         if (all.first.empty() && !rep.first.empty()) all.first = std::format("seed {}: {}", seed, rep.first);
         households += int32_t(b.households.size());
+        stats.add(b);
         for (const Household& h : b.households) {
             renovated += h.renovations > 0;
             ++archetypes[size_t(h.occupants.archetype)];
@@ -58,6 +136,7 @@ void sweep(Kind kind, int32_t target) {
     }
     std::printf("%s: %d buildings, %d households (%d renovated), %d plots too small\n", name(kind), buildings, households,
                 renovated, skipped);
+    stats.print();
     std::string mix = "  occupants:";
     for (int a = 0; a < Archetypes; ++a) mix += std::format(" {} {}", name(Archetype(a)), archetypes[size_t(a)]);
     std::puts(mix.c_str());
