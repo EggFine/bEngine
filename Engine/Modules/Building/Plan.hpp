@@ -42,6 +42,9 @@ void furnish(Floor&, std::span<const Rect> shafts, std::span<const Household> ho
 // hall. Runs after doors and windows and before furniture.
 void renovate(Floor&, std::span<Household> households);
 
+// Gives every household its occupants, once all its rooms are laid out.
+void settle(Building&);
+
 // A random length in [low, high] on the grid.
 inline int32_t gridRange(det::Rng& rng, int32_t low, int32_t high) {
     return rng.range(low / Grid, high / Grid) * Grid;

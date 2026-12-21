@@ -60,7 +60,7 @@ def parse(path):
             if k == "building":
                 b["kind"], b["footprint"] = v[0], list(map(int, v[1:5]))
             elif k == "household":
-                b["households"].append(list(map(int, v)))
+                b["households"].append(v)
             elif k == "shaft":
                 b["shafts"].append(list(map(int, v)))
             elif k == "flight":

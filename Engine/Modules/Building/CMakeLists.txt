@@ -12,7 +12,8 @@ add_library(bEngineBuilding STATIC EXCLUDE_FROM_ALL
     Space.cpp
     Furniture.cpp
     Renovate.cpp
-    Components.cpp)
+    Components.cpp
+    Occupants.cpp)
 add_library(bEngine::Building ALIAS bEngineBuilding)
 target_include_directories(bEngineBuilding PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 target_compile_features(bEngineBuilding PUBLIC cxx_std_23)

@@ -195,6 +195,7 @@ Building generateSelfBuilt(const Request& req) {
         renovate(f, b.households);
         furnish(f, b.shafts, b.households);
     }
+    settle(b);
     return b;
 }
 

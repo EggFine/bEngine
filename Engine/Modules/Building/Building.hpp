@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 13;
+inline constexpr uint32_t GeneratorVersion = 14;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -124,6 +124,18 @@ struct Floor {
     std::vector<Balcony> balconies;
 };
 
+// Who lives in a household: a placeholder for the family record narrative
+// will build from `seed`. The archetype fits the home's size.
+enum class Archetype : uint8_t { Vacant, Single, YoungCouple, Family, ThreeGenerations, ElderlyCouple, Tenants, Count };
+inline constexpr int Archetypes = int(Archetype::Count);
+const char* name(Archetype);
+
+struct Occupants {
+    Archetype archetype = Archetype::Vacant;
+    int32_t members = 0;
+    uint64_t seed = 0;
+};
+
 struct RoomRef {
     int32_t floor = 0, room = -1;
 };
@@ -135,6 +147,7 @@ struct Household {
     uint64_t seed = 0;
     std::vector<RoomRef> rooms;
     int32_t renovations = 0; // Partitions this household knocked out.
+    Occupants occupants;
 };
 
 // A stair flight from a room on `floor` to a room on the floor above.

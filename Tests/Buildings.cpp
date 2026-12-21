@@ -24,6 +24,7 @@ void check(bool ok, const std::string& reason) {
 void sweep(Kind kind, int32_t target) {
     be::det::Rng sizes(be::det::child(7, 11 + uint64_t(kind)));
     int32_t households = 0, buildings = 0, skipped = 0, renovated = 0;
+    std::array<int32_t, Archetypes> archetypes{};
     Report all;
     for (uint64_t seed = 1; households < target; ++seed) {
         Request req;
@@ -47,11 +48,19 @@ void sweep(Kind kind, int32_t target) {
         }
         if (all.first.empty() && !rep.first.empty()) all.first = std::format("seed {}: {}", seed, rep.first);
         households += int32_t(b.households.size());
-        for (const Household& h : b.households) renovated += h.renovations > 0;
+        for (const Household& h : b.households) {
+            renovated += h.renovations > 0;
+            ++archetypes[size_t(h.occupants.archetype)];
+            check(h.occupants.seed != 0 && (h.occupants.members > 0) == (h.occupants.archetype != Archetype::Vacant),
+                  "Occupants fit their archetype");
+        }
         ++buildings;
     }
     std::printf("%s: %d buildings, %d households (%d renovated), %d plots too small\n", name(kind), buildings, households,
                 renovated, skipped);
+    std::string mix = "  occupants:";
+    for (int a = 0; a < Archetypes; ++a) mix += std::format(" {} {}", name(Archetype(a)), archetypes[size_t(a)]);
+    std::puts(mix.c_str());
     for (int r = 0; r < Rules; ++r)
         std::printf("  %-9s %d  %s\n", name(Rule(r)), all.violations[size_t(r)], all.example[size_t(r)].c_str());
     check(all.total() == 0, "Hard rule broken, " + all.first);
@@ -71,7 +80,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0xbdecda9a5d45430f;
+    constexpr uint64_t expected = 0xce1947b49ceeb611;
     std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",

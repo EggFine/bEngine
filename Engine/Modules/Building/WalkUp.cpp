@@ -239,6 +239,7 @@ Building generateWalkUp(const Request& req) {
     b.plot = {0, 0, plot.width, plot.depth};
     b.footprint = {ox, oy, ox + units * d.width(), oy + d.depth};
     for (int32_t level = 0; level < d.storeys; ++level) storey(b, d, req, level, units, ox, oy);
+    settle(b);
     return b;
 }
 
