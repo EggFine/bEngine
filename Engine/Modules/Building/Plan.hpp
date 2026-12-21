@@ -33,6 +33,11 @@ std::vector<int32_t> split(det::Rng&, int32_t total, int32_t count, int32_t leas
 // and shafts must already be in place.
 void furnish(Floor&, std::span<const Rect> shafts, std::span<const Household> households);
 
+// Knocks out partitions in a few households on the floor, by household seed:
+// an open kitchen, or a north bedroom turned into a dining room open to the
+// hall. Runs after doors and windows and before furniture.
+void renovate(Floor&, std::span<Household> households);
+
 // A random length in [low, high] on the grid.
 inline int32_t gridRange(det::Rng& rng, int32_t low, int32_t high) {
     return rng.range(low / Grid, high / Grid) * Grid;

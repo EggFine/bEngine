@@ -9,7 +9,7 @@
 namespace be::building {
 
 const char* name(Rule r) {
-    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size", "furniture", "passage", "fitted"};
+    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size", "furniture", "passage", "fitted", "removal"};
     return int(r) < Rules ? names[int(r)] : "?";
 }
 
@@ -109,6 +109,19 @@ bool supported(const Floor& below, const Wall& w) {
 }
 
 void checkStructure(const Building& b, Report& rep) {
+    for (size_t i = 0; i < b.floors.size(); ++i) {
+        const Floor& f = b.floors[i];
+        for (int32_t k = 0; k < int32_t(f.walls.size()); ++k) {
+            const Wall& w = f.walls[size_t(k)];
+            if (!w.removed) continue;
+            const bool inside = !w.exterior() && f.rooms[size_t(w.low)].household >= 0 &&
+                                f.rooms[size_t(w.low)].household == f.rooms[size_t(w.high)].household;
+            bool open = false;
+            for (const Door& d : f.doors) open = open || (d.wall == k && !d.leaf && d.offset == 0 && d.width == w.length());
+            if (w.bearing || !inside || !open)
+                rep.add(Rule::Removal, std::format("floor {} wall at ({},{}) knocked out wrongly", i, w.x0, w.y0));
+        }
+    }
     for (size_t i = 0; i < b.floors.size(); ++i)
         for (const Wall& w : b.floors[i].walls) {
             if (w.exterior() && !w.bearing)

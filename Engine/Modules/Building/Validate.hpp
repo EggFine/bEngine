@@ -22,6 +22,7 @@ enum class Rule : uint8_t {
     Furniture, // Furniture stands inside its room, off doors, shafts, windows and other pieces.
     Passage, // Every door and every piece's use strip in a room connect through 600 mm of space.
     Fitted,  // Rooms hold what their use needs: a bed, a sofa, a stove and sink, a toilet and basin.
+    Removal, // Only partitions inside one household are knocked out, and the gap is left open.
     Count
 };
 inline constexpr int Rules = int(Rule::Count);

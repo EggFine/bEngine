@@ -112,7 +112,14 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
         g.rectangle([p(x0, y1), p(x1, y0)], fill=(70, 70, 110))
     # Bearing walls black and to scale, partitions thin and grey.
     for wall in floor["walls"]:
-        x0, y0, x1, y1, thick, low, high, bearing = wall
+        x0, y0, x1, y1, thick, low, high, bearing, removed = wall
+        if removed:  # Knocked out by a renovation: a dashed trace where it stood.
+            n = max(1, int(math.hypot(x1 - x0, y1 - y0) / 200))
+            for i in range(0, n, 2):
+                a = (x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n)
+                c = (x0 + (x1 - x0) * (i + 1) / n, y0 + (y1 - y0) * (i + 1) / n)
+                g.line([p(*a), p(*c)], fill=(200, 60, 60), width=1)
+            continue
         width = max(3, round(thick * SCALE)) if bearing else 2
         g.line([p(x0, y0), p(x1, y1)], fill=(20, 20, 20) if bearing else (130, 130, 130), width=width)
     for win in floor["windows"]:
@@ -124,6 +131,8 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
         wi, offset, width, frm, to, leaf = door
         wall = floor["walls"][wi]
         a, c = along(wall, offset), along(wall, offset + width)
+        if wall[8]:
+            continue
         g.line([p(*a), p(*c)], fill=(255, 255, 255), width=max(3, int(wall[4] * SCALE) + 1))
         if not leaf:
             continue

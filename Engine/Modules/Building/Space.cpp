@@ -86,8 +86,12 @@ bool fits(const Floor& f, const Furniture& item, std::span<const Furniture> othe
         if (meets(item.box, s) || meets(strip, s)) return false;
     for (const Furniture& o : others)
         if (meets(item.box, o.box) || meets(strip, o.box) || meets(item.box, accessStrip(o))) return false;
+    // A knocked-out wall leaves an open span, not a doorway: the passage check
+    // alone decides whether people still get through.
     for (const Door& d : f.doors)
-        if ((d.from == item.room || d.to == item.room) && meets(item.box, doorZone(f, d, item.room))) return false;
+        if ((d.from == item.room || d.to == item.room) && !f.walls[size_t(d.wall)].removed &&
+            meets(item.box, doorZone(f, d, item.room)))
+            return false;
     if (spec(item.type).tall)
         for (const Window& w : f.windows)
             if (meets(grow(item.box, Grid), windowBand(f, w))) return false;

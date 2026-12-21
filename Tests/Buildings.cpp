@@ -22,7 +22,7 @@ void check(bool ok, const std::string& reason) {
 // households are checked, and fails on any hard-rule violation.
 void sweep(Kind kind, int32_t target) {
     be::det::Rng sizes(be::det::child(7, 11 + uint64_t(kind)));
-    int32_t households = 0, buildings = 0, skipped = 0;
+    int32_t households = 0, buildings = 0, skipped = 0, renovated = 0;
     Report all;
     for (uint64_t seed = 1; households < target; ++seed) {
         Request req;
@@ -46,9 +46,11 @@ void sweep(Kind kind, int32_t target) {
         }
         if (all.first.empty() && !rep.first.empty()) all.first = std::format("seed {}: {}", seed, rep.first);
         households += int32_t(b.households.size());
+        for (const Household& h : b.households) renovated += h.renovations > 0;
         ++buildings;
     }
-    std::printf("%s: %d buildings, %d households, %d plots too small\n", name(kind), buildings, households, skipped);
+    std::printf("%s: %d buildings, %d households (%d renovated), %d plots too small\n", name(kind), buildings, households,
+                renovated, skipped);
     for (int r = 0; r < Rules; ++r)
         std::printf("  %-9s %d  %s\n", name(Rule(r)), all.violations[size_t(r)], all.example[size_t(r)].c_str());
     check(all.total() == 0, "Hard rule broken, " + all.first);
@@ -68,7 +70,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x22bdc6dbbd363307;
+    constexpr uint64_t expected = 0x5bf3f248b21bca0b;
     std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -131,6 +133,9 @@ void breakages() {
                                Side::Front});
     });
     broken(Rule::Fitted, [](Building& b) { b.floors[3].furniture.clear(); });
+    broken(Rule::Removal, [](Building& b) {
+        for (Wall& w : b.floors[1].walls) w.removed = w.removed || (w.bearing && !w.exterior());
+    });
 }
 
 // Writes sample buildings as text for Tools/BuildingPlans.py to draw.

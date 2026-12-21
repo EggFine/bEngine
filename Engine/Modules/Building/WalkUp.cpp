@@ -202,6 +202,7 @@ void storey(Building& b, const Design& d, const Request& req, int32_t level, int
         if (room.type == RoomType::Stair && level == 0) continue;
         if (const int32_t w = windowWidth(room.type)) addWindow(f, r, w);
     }
+    renovate(f, b.households);
     furnish(f, b.shafts, b.households);
 }
 

@@ -182,6 +182,7 @@ Building generateSelfBuilt(const Request& req) {
             if (room.household >= 0) b.households[size_t(room.household)].rooms.push_back({level, r});
             if (const int32_t w = windowWidth(room.type)) addWindow(f, r, w);
         }
+        renovate(f, b.households);
         furnish(f, b.shafts, b.households);
     }
     return b;
