@@ -49,15 +49,6 @@ void Buffer::read(void* out, size_t bytes) const {
     std::memcpy(out, mapped_, bytes);
 }
 
-void Buffer::write(const Mesh& mesh) {
-    const size_t vertices = mesh.vertices.size() * sizeof(Vertex);
-    write(mesh.vertices.data(), vertices);
-    write(mesh.indices.data(), mesh.indices.size() * sizeof(uint32_t), vertices);
-    if (!mesh.lodIndices.empty())
-        write(mesh.lodIndices.data(), mesh.lodIndices.size()*sizeof(uint32_t),
-              vertices + mesh.indices.size()*sizeof(uint32_t));
-}
-
 float Buffer::savePng(vk::Extent2D size, vk::Format format, const char* path) const {
     check(vmaInvalidateAllocation(allocator_, memory_, 0, VK_WHOLE_SIZE), "Invalidate readback memory");
     return saveFramePng(mapped_,size,format,path);
@@ -194,6 +185,19 @@ void DeviceTable::fill(vk::DeviceSize offset, vk::DeviceSize bytes, uint32_t val
     ops_.push_back({offset,bytes,0,value,true});
 }
 
+void DeviceTable::uploadNow(vk::DeviceSize offset, const void* data, vk::DeviceSize bytes) {
+    if (!bytes) return;
+    if (offset+bytes>size_) throw std::out_of_range("Device table upload outside allocation");
+    Buffer staging(ctx_,bytes,vk::BufferUsageFlagBits::eTransferSrc,Access::Upload);
+    staging.write(data,size_t(bytes));
+    upload(ctx_,[&](vk::CommandBuffer cmd) {
+        cmd.copyBuffer(staging.handle(),buffer_->handle(),vk::BufferCopy(0,offset,bytes));
+        const vk::MemoryBarrier2 done(vk::PipelineStageFlagBits2::eCopy,vk::AccessFlagBits2::eTransferWrite,
+                                      vk::PipelineStageFlagBits2::eAllCommands,vk::AccessFlagBits2::eMemoryRead);
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(done));
+    });
+}
+
 void DeviceTable::flush(vk::CommandBuffer cmd, Buffer& staging, vk::DeviceSize& at, uint64_t frame) {
     using Stage=vk::PipelineStageFlagBits2;
     using Mask=vk::AccessFlagBits2;
@@ -224,31 +228,6 @@ void DeviceTable::flush(vk::CommandBuffer cmd, Buffer& staging, vk::DeviceSize& 
 
 void DeviceTable::release(uint64_t frame) {
     std::erase_if(retired_,[&](const Old& o){return o.frame+RetireFrames<=frame;});
-}
-
-std::unique_ptr<Buffer> uploadMesh(Context& ctx, const Mesh& mesh, bool rayCapable) {
-    const vk::DeviceSize bytes = mesh.vertices.size() * sizeof(Vertex) +
-        (mesh.indices.size() + mesh.lodIndices.size()) * sizeof(uint32_t);
-    Buffer staging(ctx, bytes, vk::BufferUsageFlagBits::eTransferSrc, Access::Upload);
-    staging.write(mesh);
-    using Usage = vk::BufferUsageFlagBits;
-    auto usage = Usage::eTransferDst | Usage::eVertexBuffer | Usage::eIndexBuffer;
-    if (rayCapable) usage |= Usage::eShaderDeviceAddress | Usage::eAccelerationStructureBuildInputReadOnlyKHR;
-    auto gpu = std::make_unique<Buffer>(ctx,bytes,usage,Access::Device);
-    upload(ctx, [&](vk::CommandBuffer cmd) {
-        cmd.copyBuffer(staging.handle(), gpu->handle(), vk::BufferCopy(0, 0, bytes));
-        vk::MemoryBarrier2 barrier(vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite,
-                                   vk::PipelineStageFlagBits2::eVertexInput,
-                                   vk::AccessFlagBits2::eVertexAttributeRead | vk::AccessFlagBits2::eIndexRead);
-        if (rayCapable) {
-            barrier.dstStageMask |= vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR;
-            barrier.dstAccessMask |= vk::AccessFlagBits2::eShaderRead;
-        }
-        cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(barrier));
-    });
-    ctx.log.info("Uploaded {} vertices, {} base and {} LOD indices ({} bytes)",
-                 mesh.vertices.size(), mesh.indices.size(), mesh.lodIndices.size(), bytes);
-    return gpu;
 }
 
 vk::UniqueImageView makeView(vk::Device device, vk::Image image, vk::Format format, vk::ImageAspectFlags aspect,

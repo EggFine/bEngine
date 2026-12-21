@@ -139,7 +139,6 @@ struct Renderer::Impl {
     Window& window;
     vulkan::Context ctx;
     std::filesystem::path shaders;
-    std::unique_ptr<vulkan::Buffer> geometry;
     std::unique_ptr<vulkan::Atlas> atlas;
     std::unique_ptr<vulkan::RayScene> rays;
     std::unique_ptr<vulkan::Materials> materials;
@@ -148,7 +147,6 @@ struct Renderer::Impl {
     float lastShadowTime{};
     glm::vec4 lastSurface{};
     TemporalHistory history;
-    vk::DeviceSize indexOffset;
     LodStats lodStats{};
     std::unique_ptr<vulkan::Swapchain> swap;
     std::unique_ptr<vulkan::Pipeline> pipeline;
@@ -195,9 +193,14 @@ struct Renderer::Impl {
             ctx.log.warn("GPU-driven culling unavailable: {}. Recording draws on the CPU.",e.what());
         }
     }
-    // A fresh scene: its own parts first, then room for chunks.
-    void adoptScene(const Mesh& mesh){
-        store=std::make_unique<vulkan::PartStore>(materials?&ctx:nullptr,mesh,materialFlags(mesh),materials?streamCapacity:0);
+    // A fresh scene: its geometry and its own parts first, then room for
+    // chunks. Scenes without materials keep no draw records.
+    std::unique_ptr<vulkan::PartStore> makeStore(const Mesh& mesh) {
+        const bool records=!mesh.materials.empty();
+        return std::make_unique<vulkan::PartStore>(ctx,mesh,materialFlags(mesh),records?streamCapacity:0,records,rayCapable);
+    }
+    void adoptScene(std::unique_ptr<vulkan::PartStore> next){
+        store=std::move(next);
         sunPatches.clear();
         farPatches.clear();
         farList.clear();nearList.clear();farSegments.clear();nearSegments.clear();
@@ -426,21 +429,21 @@ struct Renderer::Impl {
 
     Impl(Window& owner, spdlog::logger& log, ValidationLog& validation,
          const RendererOptions& options, const Mesh& mesh)
-        : window(owner), ctx(owner, log, validation, options), shaders(options.shaderDirectory),
-          geometry(vulkan::uploadMesh(ctx, mesh,ctx.rayQueries)), indexOffset(mesh.vertices.size() * sizeof(Vertex)) {
+        : window(owner), ctx(owner, log, validation, options), shaders(options.shaderDirectory) {
         if (!options.atlas.empty()) atlas = std::make_unique<vulkan::Atlas>(ctx, options.atlas);
         rayCapable = ctx.rayQueries;
         ctx.rayQueries = rayCapable && (options.rayShadows||options.rayReflections);
         shadowRays=options.rayShadows;reflectionRays=options.rayReflections;
+        streamCapacity=mesh.materials.empty()?0:options.streamedParts;
+        adoptScene(makeStore(mesh));
         if (ctx.rayQueries && !mesh.materials.empty()) {
             try {
-                rays = std::make_unique<vulkan::RayScene>(ctx,mesh,*geometry);
+                rays = std::make_unique<vulkan::RayScene>(ctx,mesh,store->vertices->handle(),store->indices->handle());
             } catch (const std::exception& error) {
                 ctx.log.warn("Ray scene unavailable: {}. Using raster shadows.",error.what());
                 ctx.rayQueries = false;
             }
         }
-        streamCapacity=mesh.materials.empty()?0:options.streamedParts;
         if (!mesh.materials.empty()) materials = std::make_unique<vulkan::Materials>(
             ctx,mesh,rays?rays->handle():vk::AccelerationStructureKHR{});
         const auto bits=ctx.gpu.getQueueFamilyProperties()[ctx.graphicsFamily].timestampValidBits;
@@ -455,7 +458,6 @@ struct Renderer::Impl {
             statistics=ctx.device->createQueryPoolUnique({{},vk::QueryType::ePipelineStatistics,Counted*vulkan::FramesInFlight,
                 S::eVertexShaderInvocations|S::eClippingPrimitives|S::eFragmentShaderInvocations});
         }
-        adoptScene(mesh);
         makeCulling();
         ctx.log.info("Scene parts | {} | GPU-driven culling {}",store->baseParts(),culling?"available":"unavailable");
         for (auto& frame : frames) {
@@ -475,7 +477,7 @@ struct Renderer::Impl {
         pipeline.reset();
         if (ctx.rayQueries != needRays) {
             std::unique_ptr<vulkan::RayScene> next;
-            if (needRays) next = std::make_unique<vulkan::RayScene>(ctx,mesh,*geometry);
+            if (needRays) next = std::make_unique<vulkan::RayScene>(ctx,mesh,store->vertices->handle(),store->indices->handle());
             // Draw records live in the part store, so streamed parts carry over.
             auto replacement = std::make_unique<vulkan::Materials>(
                 ctx,mesh,next?next->handle():vk::AccelerationStructureKHR{});
@@ -523,21 +525,19 @@ struct Renderer::Impl {
         validate(mesh);
         if (mesh.materials.empty() || !materials) throw std::invalid_argument("Reload expects a material scene");
         const auto before=ctx.validation.errors.load();
-        auto vertices=vulkan::uploadMesh(ctx,mesh,rayCapable);
+        auto next=makeStore(mesh);
         std::unique_ptr<vulkan::RayScene> acceleration;
-        if (ctx.rayQueries) acceleration=std::make_unique<vulkan::RayScene>(ctx,mesh,*vertices);
+        if (ctx.rayQueries) acceleration=std::make_unique<vulkan::RayScene>(ctx,mesh,next->vertices->handle(),next->indices->handle());
         auto surfaces=std::make_unique<vulkan::Materials>(
             ctx,mesh,acceleration?acceleration->handle():vk::AccelerationStructureKHR{});
         if (ctx.validation.errors.load()!=before) throw std::runtime_error("Replacement scene failed GPU validation");
         // Layouts are structurally identical. The old BLAS outlives its descriptors.
         vulkan::check(ctx.presentation.wsi.idle(*ctx.device),"Wait for scene swap");
-        geometry.swap(vertices);
         materials.swap(surfaces);
         rays.swap(acceleration);
-        adoptScene(mesh);
+        adoptScene(std::move(next));
         makeOcclusion();
         lodStats={};
-        indexOffset=mesh.vertices.size()*sizeof(Vertex);
         shadowReady=false;
         history.invalidate();
     }
@@ -1245,8 +1245,6 @@ struct Renderer::Impl {
         if(statistics)cmd.resetQueryPool(*statistics,current*Counted,Counted);
         commands.clear();open=0;
         mark(cmd,0);
-        const vk::DeviceSize offset = 0;
-        const auto buffer = geometry->handle();
         const auto temporal = history.begin(view,{int(size.width),int(size.height)},
             {int(swap->size.width),int(swap->size.height)},ctx.presentation.active());
         // Opaque depth goes first for every surface whose discards the project's
@@ -1282,8 +1280,9 @@ struct Renderer::Impl {
                                                   driven?culling->draws(current):vk::Buffer{}});
         }
         mark(cmd,1);
-        cmd.bindVertexBuffers(0, buffer, offset);
-        cmd.bindIndexBuffer(buffer, indexOffset, vk::IndexType::eUint32);
+        // After the store's flush: a grown table has a new buffer.
+        cmd.bindVertexBuffers(0, store->vertices->handle(), vk::DeviceSize(0));
+        cmd.bindIndexBuffer(store->indices->handle(), 0, vk::IndexType::eUint32);
         if (materials) {
             const std::array sets{materials->scenes[current],materials->skySets[current]};
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline->layout,1,sets,{});

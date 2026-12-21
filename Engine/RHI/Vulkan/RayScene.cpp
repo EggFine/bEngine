@@ -18,7 +18,7 @@ RayScene::Acceleration::~Acceleration() {
     if (handle) destroy(device,handle,nullptr);
 }
 
-RayScene::RayScene(Context& ctx, const Mesh& mesh, const Buffer& geometry) {
+RayScene::RayScene(Context& ctx, const Mesh& mesh, vk::Buffer vertices, vk::Buffer indexBuffer) {
     using Usage = vk::BufferUsageFlagBits;
     const auto device = *ctx.device;
     const auto create = entry<PFN_vkCreateAccelerationStructureKHR>(device,"vkCreateAccelerationStructureKHR");
@@ -31,6 +31,7 @@ RayScene::RayScene(Context& ctx, const Mesh& mesh, const Buffer& geometry) {
     const auto& limits = props.get<vk::PhysicalDeviceAccelerationStructurePropertiesKHR>();
     const VkDeviceSize alignment = limits.minAccelerationStructureScratchOffsetAlignment;
     const auto bda = [&](const Buffer& b) { return device.getBufferAddress(vk::BufferDeviceAddressInfo(b.handle())); };
+    const auto addressOf = [&](vk::Buffer b) { return device.getBufferAddress(vk::BufferDeviceAddressInfo(b)); };
     const auto construct = [&](Acceleration& out, VkAccelerationStructureTypeKHR type,
                                const VkAccelerationStructureGeometryKHR& input, uint32_t count) {
         VkAccelerationStructureBuildGeometryInfoKHR job{};
@@ -82,7 +83,7 @@ RayScene::RayScene(Context& ctx, const Mesh& mesh, const Buffer& geometry) {
         auto& tr=shape.geometry.triangles;
         tr.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         tr.vertexFormat=VK_FORMAT_R32G32B32_SFLOAT;
-        tr.vertexData.deviceAddress=bda(geometry)+offsetof(Vertex,position);
+        tr.vertexData.deviceAddress=addressOf(vertices)+offsetof(Vertex,position);
         tr.vertexStride=sizeof(Vertex);
         tr.maxVertex=uint32_t(mesh.vertices.size()-1);
         tr.indexType=VK_INDEX_TYPE_UINT32;
@@ -126,7 +127,7 @@ RayScene::RayScene(Context& ctx, const Mesh& mesh, const Buffer& geometry) {
         colors[i]=q.x|(q.y<<8)|(q.z<<16);
     }
     std::map<std::pair<uint32_t,uint32_t>,VkDeviceAddress> shared;
-    const auto indexBase=bda(geometry)+mesh.vertices.size()*sizeof(Vertex);
+    const auto indexBase=addressOf(indexBuffer);
     for(const auto& range:mesh.parts){
         const auto& m=mesh.materials.at(range.material);
         if(range.skipShadow||m.waterSurface||m.unlit||m.animatedCaster||m.alpha!=AlphaMode::Opaque)continue;

@@ -6,7 +6,8 @@ namespace be::vulkan {
 // Flat scenes use one BLAS. Prefab scenes share a BLAS per opaque primitive.
 class RayScene {
 public:
-    RayScene(Context&, const Mesh&, const Buffer&);
+    // The mesh's vertices and its indices, as the renderer's geometry tables hold them.
+    RayScene(Context&, const Mesh&, vk::Buffer vertices, vk::Buffer indices);
     vk::AccelerationStructureKHR handle() const { return top_.handle; }
 
 private:

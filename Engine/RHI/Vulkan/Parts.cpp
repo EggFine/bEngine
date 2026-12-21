@@ -54,7 +54,7 @@ size_t PartStore::ShapeHash::operator()(const Shape& s) const {
     return size_t(h^(h>>29));
 }
 
-PartStore::PartStore(Context* ctx, const Mesh& mesh, std::vector<uint32_t> materials, uint32_t streamed)
+PartStore::PartStore(Context& ctx, const Mesh& mesh, std::vector<uint32_t> materials, uint32_t streamed, bool drawRecords, bool rayInput)
     : ctx_(ctx), streaming_(streamed>0), base_(mesh.parts.size()), lodBase_(uint32_t(mesh.indices.size())),
       meshIndices_(uint32_t(mesh.indices.size())), meshLodIndices_(uint32_t(mesh.lodIndices.size())),
       materials_(std::move(materials)) {
@@ -66,16 +66,29 @@ PartStore::PartStore(Context* ctx, const Mesh& mesh, std::vector<uint32_t> mater
         indices_.insert(indices_.end(),mesh.lodIndices.begin(),mesh.lodIndices.end());
     }
     const size_t capacity=base_+streamed;
-    if (ctx_) {
-        using Use=vk::BufferUsageFlagBits;
+    using Use=vk::BufferUsageFlagBits;
+    {
+        // The scene mesh's geometry arrives whole with the scene, as before.
+        const vk::BufferUsageFlags rays=rayInput?Use::eShaderDeviceAddress|Use::eAccelerationStructureBuildInputReadOnlyKHR:vk::BufferUsageFlags{};
+        const auto vertexBytes=mesh.vertices.size()*sizeof(Vertex);
+        const auto indexBytes=(mesh.indices.size()+mesh.lodIndices.size())*sizeof(uint32_t);
+        vertices=std::make_unique<DeviceTable>(ctx_,Use::eVertexBuffer|rays,vertexBytes);
+        indices=std::make_unique<DeviceTable>(ctx_,Use::eIndexBuffer|rays,indexBytes);
+        vertices->uploadNow(0,mesh.vertices.data(),vertexBytes);
+        indices->uploadNow(0,mesh.indices.data(),mesh.indices.size()*sizeof(uint32_t));
+        indices->uploadNow(mesh.indices.size()*sizeof(uint32_t),mesh.lodIndices.data(),mesh.lodIndices.size()*sizeof(uint32_t));
+        ctx_.log.info("Uploaded {} vertices, {} base and {} LOD indices ({} bytes)",mesh.vertices.size(),mesh.indices.size(),
+                      mesh.lodIndices.size(),vertexBytes+indexBytes);
+    }
+    if (drawRecords) {
         const auto storage=Use::eStorageBuffer;
-        records=std::make_unique<DeviceTable>(*ctx_,storage,capacity*sizeof(DrawRecord));
-        instances=std::make_unique<DeviceTable>(*ctx_,storage,capacity*sizeof(Instance));
-        levels=std::make_unique<DeviceTable>(*ctx_,storage,capacity*sizeof(uint32_t));
-        visible=std::make_unique<DeviceTable>(*ctx_,storage,capacity*sizeof(uint32_t));
-        geometries=std::make_unique<DeviceTable>(*ctx_,storage,256*sizeof(GpuGeometry));
-        clusterTable=std::make_unique<DeviceTable>(*ctx_,storage,4096*sizeof(Cluster));
-        materialTable=std::make_unique<DeviceTable>(*ctx_,storage,std::max<size_t>(materials_.size(),1)*sizeof(uint32_t));
+        records=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(DrawRecord));
+        instances=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(Instance));
+        levels=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(uint32_t));
+        visible=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(uint32_t));
+        geometries=std::make_unique<DeviceTable>(ctx_,storage,256*sizeof(GpuGeometry));
+        clusterTable=std::make_unique<DeviceTable>(ctx_,storage,4096*sizeof(Cluster));
+        materialTable=std::make_unique<DeviceTable>(ctx_,storage,std::max<size_t>(materials_.size(),1)*sizeof(uint32_t));
         if (!materials_.empty()) materialTable->write(0,materials_.data(),materials_.size()*sizeof(uint32_t));
     }
     grow(capacity);
@@ -91,7 +104,7 @@ PartStore::PartStore(Context* ctx, const Mesh& mesh, std::vector<uint32_t> mater
     writeGpu(0,mesh.parts);
     segment(0,uint32_t(base_),0,baseSegments_);
     if (streamed) free_.emplace(uint32_t(base_),streamed);
-    if (ctx_) ctx_->log.info("Clusters: {} of up to {} triangles, {} geometries, {} segments, {:.0f} ms",clusters_.size(),
+    if (drawRecords) ctx_.log.info("Clusters: {} of up to {} triangles, {} geometries, {} segments, {:.0f} ms",clusters_.size(),
         ClusterTriangles,shapes_.size(),segments_.size(),
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
@@ -331,7 +344,7 @@ void PartStore::recycle(uint64_t frame) {
 
 vk::DeviceSize PartStore::staged() const {
     vk::DeviceSize n=0;
-    for (const auto* t : {records.get(),instances.get(),levels.get(),visible.get(),geometries.get(),clusterTable.get(),materialTable.get()})
+    for (const auto* t : {vertices.get(),indices.get(),records.get(),instances.get(),levels.get(),visible.get(),geometries.get(),clusterTable.get(),materialTable.get()})
         if (t) n+=t->staged()+16;
     return n;
 }
@@ -339,13 +352,13 @@ vk::DeviceSize PartStore::staged() const {
 bool PartStore::flush(vk::CommandBuffer cmd, Buffer& staging, uint64_t frame) {
     vk::DeviceSize at=0;
     bool recorded=false;
-    for (auto* t : {records.get(),instances.get(),levels.get(),visible.get(),geometries.get(),clusterTable.get(),materialTable.get()})
+    for (auto* t : {vertices.get(),indices.get(),records.get(),instances.get(),levels.get(),visible.get(),geometries.get(),clusterTable.get(),materialTable.get()})
         if (t && t->pending()) { t->flush(cmd,staging,at,frame); recorded=true; }
     return recorded;
 }
 
 void PartStore::release(uint64_t frame) {
-    for (auto* t : {records.get(),instances.get(),levels.get(),visible.get(),geometries.get(),clusterTable.get(),materialTable.get()})
+    for (auto* t : {vertices.get(),indices.get(),records.get(),instances.get(),levels.get(),visible.get(),geometries.get(),clusterTable.get(),materialTable.get()})
         if (t) t->release(frame);
 }
 

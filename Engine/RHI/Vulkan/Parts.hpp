@@ -38,7 +38,9 @@ private:
 // The GPU copy holds per slot a draw record, culling data, the LOD level
 // chosen last frame and last frame's visibility; per geometry the index
 // ranges of each level and their clusters. Instances of one geometry share
-// it. Updates are staged and applied at the start of the next frame.
+// it. The store also holds the vertices and indices every part draws from,
+// the scene mesh's first. Updates are staged and applied at the start of the
+// next frame.
 class PartStore final {
 public:
     static constexpr uint32_t SegmentParts=256;
@@ -57,9 +59,10 @@ public:
         bool alive{};
     };
 
-    // `materials` gives each material's flags. Without a context the store
-    // keeps only CPU copies, for scenes drawn without draw records.
-    PartStore(Context*, const Mesh&, std::vector<uint32_t> materials, uint32_t streamed);
+    // `materials` gives each material's flags. Without `drawRecords` the
+    // store keeps only CPU copies of the parts, for scenes drawn without draw
+    // records. `rayInput` lets ray tracing build from the vertices and indices.
+    PartStore(Context&, const Mesh&, std::vector<uint32_t> materials, uint32_t streamed, bool drawRecords, bool rayInput);
 
     [[nodiscard]] size_t slots() const { return live_.size(); }
     [[nodiscard]] size_t baseParts() const { return base_; }
@@ -87,7 +90,9 @@ public:
     [[nodiscard]] const std::vector<uint32_t>& inSlotOrder() const { return order_; } // Live segments by first slot.
     [[nodiscard]] const std::vector<uint32_t>& segmentsOf(uint32_t chunk) const;
 
-    // GPU tables, present with a context.
+    // Vertices and indices; the scene mesh's indices, then its LOD indices.
+    std::unique_ptr<DeviceTable> vertices, indices;
+    // GPU part tables, present with draw records.
     std::unique_ptr<DeviceTable> records, instances, levels, visible, geometries, clusterTable, materialTable;
     [[nodiscard]] vk::DeviceSize staged() const;
     bool flush(vk::CommandBuffer, Buffer& staging, uint64_t frame); // True if it recorded transfers.
@@ -108,7 +113,7 @@ private:
     void grow(size_t slots);
     void writeGpu(uint32_t first, std::span<const DrawRange>);
 
-    Context* ctx_{};
+    Context& ctx_;
     bool streaming_{};
     size_t base_{};
     uint32_t lodBase_{}, meshIndices_{}, meshLodIndices_{};

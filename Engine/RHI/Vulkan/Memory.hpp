@@ -18,7 +18,6 @@ public:
     Buffer& operator=(const Buffer&) = delete;
 
     vk::Buffer handle() const { return buffer_; }
-    void write(const Mesh& mesh);
     void write(const void* data, size_t bytes, size_t offset = 0);
     void read(void* out, size_t bytes) const; // Readback buffers, after the GPU has finished.
     float savePng(vk::Extent2D size, vk::Format format, const char* path) const;
@@ -51,6 +50,8 @@ public:
     void reserve(vk::DeviceSize bytes);
     void write(vk::DeviceSize offset, const void* data, vk::DeviceSize bytes);
     void fill(vk::DeviceSize offset, vk::DeviceSize bytes, uint32_t value); // Multiples of four bytes.
+    // Copies now and waits for the copy, for data loaded with the scene.
+    void uploadNow(vk::DeviceSize offset, const void* data, vk::DeviceSize bytes);
     [[nodiscard]] vk::DeviceSize staged() const { return bytes_.size(); }
     [[nodiscard]] bool pending() const { return source_ || !ops_.empty(); }
     // Records the growth copy, a transfer barrier, then the staged updates,
@@ -71,7 +72,6 @@ private:
     std::vector<Old> retired_;
 };
 
-std::unique_ptr<Buffer> uploadMesh(Context&, const Mesh&, bool rayCapable);
 void upload(Context&, const std::function<void(vk::CommandBuffer)>&);
 // Device-local copy of immutable data, read by shaders after the upload returns.
 std::unique_ptr<Buffer> uploadBuffer(Context&, const void* data, vk::DeviceSize bytes, vk::BufferUsageFlags);
