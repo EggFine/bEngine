@@ -132,8 +132,10 @@ public:
     std::vector<Placement> plots(ChunkPos);
 
 private:
+    const Patch& ground(ChunkPos);
+
     Generator* world_;
-    std::unordered_map<uint64_t, std::shared_ptr<Patch>> patches_; // Ground of the chunks `height` was asked about.
+    std::unordered_map<uint64_t, std::shared_ptr<Patch>> patches_; // Ground of the chunks `height` and `deck` were asked about.
 };
 
 } // namespace be::world::mesh

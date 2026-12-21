@@ -68,29 +68,34 @@ void seams(Generator& g) {
         for (int level = 0; level < Levels; ++level) {
             const Tile t = tileAt(c, level);
             const TileMesh here = m.build(t), east = m.build(Tile{level, t.x + 1, t.z}), north = m.build(Tile{level, t.x, t.z + 1});
-            const auto same = [&](const auto& a, const auto& b) {
+            const int64_t ox = int64_t(t.origin().x) * ChunkSize, oz = int64_t(t.origin().z) * ChunkSize, size = int64_t(t.size()) * 10;
+            const auto same = [&](const auto& a, const auto& b, bool alongX) {
                 // Points of one side that the other also has must agree; grid points are on both.
                 int64_t found = 0;
                 for (const auto& [key, y] : a) {
                     const auto it = b.find(key);
                     if (it == b.end()) continue;
+                    // A deck may only just touch the edge of one tile.
+                    float over;
+                    if (m.deck(alongX ? WorldPos::at(ox + key / 100, oz + size) : WorldPos::at(ox + size, oz - key / 100), over)) continue;
                     ++found;
                     check(std::abs(it->second.first - y.first) < 2e-3f && std::abs(it->second.second - y.second) < 2e-3f, "Tiles do not meet at their edge");
                 }
-                check(found >= 33, "Tiles share too few points along their edge");
+                check(found >= 25, "Tiles share too few points along their edge");
                 compared += found;
             };
-            same(rim(here, false, t.size()), rim(east, false, 0));
-            same(rim(here, true, -t.size()), rim(north, true, 0));
+            same(rim(here, false, t.size()), rim(east, false, 0), false);
+            same(rim(here, true, -t.size()), rim(north, true, 0), true);
         }
     std::printf("Seams: %lld points on the edges of neighbours agree\n", (long long)compared);
 }
 
-// The solid triangle under a point of a level 0 tile; the highest if several.
+// The ground or road triangle under a point of a level 0 tile; the highest if
+// several, which is the deck on a bridge.
 bool under(const TileMesh& t, float x, float z, float& y) {
     bool found = false;
     for (const Range& r : t.ranges) {
-        if (!r.solid) continue;
+        if (!r.solid || r.surface == Surface::Concrete) continue;
         for (uint32_t k = r.firstIndex; k < r.firstIndex + r.indexCount; k += 3) {
             const glm::vec3 &a = t.vertices[t.indices[k]].position, &b = t.vertices[t.indices[k + 1]].position, &c = t.vertices[t.indices[k + 2]].position;
             const float den = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
@@ -116,7 +121,9 @@ void heights(Generator& g) {
             const WorldPos p{c, rng.range(0, ChunkSize - 1), rng.range(0, ChunkSize - 1)};
             float y;
             check(under(t, float(p.x) / 10, -float(p.z) / 10, y), "The ground has a hole");
-            worst = std::max(worst, double(std::abs(y - m.height(p))));
+            float top = m.height(p), over;
+            if (m.deck(p, over)) top = std::max(top, over);
+            worst = std::max(worst, double(std::abs(y - top)));
         }
     }
     std::printf("Heights: %lld points, at most %.4f m between the mesh and height()\n", (long long)tried, worst);
@@ -139,7 +146,7 @@ void shape(Generator& g) {
                     check(glm::distance(v.position, r.centre) <= r.radius + 0.01f, "A range is bigger than its sphere");
                     check(std::abs(glm::length(v.normal) - 1) < 1e-3f, "A normal is not of length one");
                 }
-                if (!r.solid) continue;
+                if (!r.solid || r.surface == Surface::Concrete) continue; // Walls and the undersides of bridges.
                 for (uint32_t k = r.firstIndex; k < next; k += 3) {
                     const glm::vec3 &a = t.vertices[t.indices[k]].position, &b = t.vertices[t.indices[k + 1]].position, &d = t.vertices[t.indices[k + 2]].position;
                     check(glm::cross(b - a, d - a).y > -1e-3f, "Ground faces down");
@@ -148,6 +155,56 @@ void shape(Generator& g) {
             check(next == t.indices.size(), "Indices outside every range");
         }
     std::printf("Tiles: %lld, on average %lld vertices and %lld triangles\n", (long long)tiles, (long long)(vertices / tiles), (long long)(triangles / tiles));
+}
+
+// Roads between settlements lie on the ground: level across, at the height
+// the layout gave them, and on a deck over water.
+void roads(Generator& g) {
+    Mesher m(g);
+    double worst = 0, tilt = 0, sunk = -100;
+    int64_t besides = 0;
+    int64_t points = 0, decks = 0;
+    for (int64_t cell = 0; cell < 25; ++cell)
+        for (const Link* l : g.links(cell % 5 - 2, cell / 5 - 2)) {
+            // The ends run into towns and villages, where streets decide.
+            for (size_t i = 8; i + 9 < l->points.size(); ++i) {
+                const LinkPoint &a = l->points[i], &b = l->points[i + 1];
+                if ((a.flags | l->points[i - 1].flags | b.flags) & Tunnel) continue;
+                if (!(a.flags & Bridge) && i % 5) continue;
+                const glm::dvec2 d = glm::normalize(glm::dvec2(double(b.gx - a.gx), double(b.gz - a.gz)));
+                const int64_t x = (a.gx + b.gx) / 2, z = (a.gz + b.gz) / 2;
+                const double middle = double(a.height + b.height) / 200;
+                const WorldPos at = WorldPos::at(x, z);
+                float over;
+                if (a.flags & Bridge) {
+                    ++decks;
+                    check(m.deck(at, over), "A bridge has no deck");
+                    check(std::abs(over - middle) < 0.05, "A deck lies at another height than its road");
+                    const Sample s = g.sample(x, z);
+                    if (s.water) sunk = std::max(sunk, double(s.level) / 100 - over);
+                    continue;
+                }
+                const double w = l->kind == LinkKind::Highway ? 5.5 : 2.5;
+                const float here = m.height(at), left = m.height(WorldPos::at(x - int64_t(d.y * w * 10), z + int64_t(d.x * w * 10))),
+                            right = m.height(WorldPos::at(x + int64_t(d.y * w * 10), z - int64_t(d.x * w * 10)));
+                // Where two roads run side by side the bigger one shapes the ground.
+                const bool beside = std::ranges::any_of(g.linksNear(x - 500, z - 500, x + 500, z + 500), [&](const Link* o) {
+                    return o != l && std::ranges::any_of(o->points, [&](const LinkPoint& q) { return std::abs(q.gx - x) < 500 && std::abs(q.gz - z) < 500; });
+                });
+                if (beside) {
+                    ++besides;
+                    continue;
+                }
+                ++points;
+                worst = std::max(worst, std::abs(here - middle));
+                tilt = std::max(tilt, double(std::abs(left - right)));
+            }
+        }
+    std::printf("Roads: %lld points (%lld more beside another road), at most %.2f m off their height and %.2f m between their edges; %lld decks, the lowest %.2f m over the water\n",
+                (long long)points, (long long)besides, worst, tilt, (long long)decks, -sunk);
+    check(points > 200 && decks > 3, "Too few roads to tell");
+    check(worst < 0.6 && tilt < 0.6, "A road hangs in the air or lies in the ground");
+    check(sunk < 0, "A bridge lies under water");
 }
 
 void timing(Generator& g) {
@@ -198,6 +255,7 @@ int main(int argc, char** argv) {
         shape(g);
         seams(g);
         heights(g);
+        roads(g);
         timing(g);
         std::printf("World mesh tests passed.\n");
         return 0;
