@@ -29,7 +29,7 @@ struct Flat {
     Rect shaft;
 };
 
-std::vector<NorthRoom> northRooms(det::Rng&, int32_t width);
+std::vector<NorthRoom> northRooms(det::Rng&, int32_t width, int32_t depth);
 std::vector<int32_t> bays(det::Rng&, int32_t width, int32_t count, int32_t least);
 // Row depths for a flat whose hall meets the strip before the stair (`owner`)
 // or runs past the floor landing to the front door.

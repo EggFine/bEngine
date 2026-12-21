@@ -1,5 +1,7 @@
 #include "Modules/Building/Text.hpp"
 
+#include "Core/Deterministic.hpp"
+
 #include <ostream>
 
 namespace be::building {
@@ -28,6 +30,31 @@ void write(std::ostream& out, const Building& b) {
             out << "item " << name(i.type) << ' ' << i.room << ' ' << i.box.x0 << ' ' << i.box.y0 << ' ' << i.box.x1
                 << ' ' << i.box.y1 << ' ' << int(i.facing) << '\n';
     }
+}
+
+uint64_t digest(const Building& b) {
+    uint64_t h = det::hash(GeneratorVersion);
+    auto add = [&](int64_t v) { h = det::hash(h ^ uint64_t(v)); };
+    auto rect = [&](const Rect& r) {
+        for (int32_t v : {r.x0, r.y0, r.x1, r.y1}) add(v);
+    };
+    add(int64_t(b.kind));
+    rect(b.footprint);
+    for (const Household& x : b.households) add(x.floor), add(x.entrance), add(int64_t(x.seed));
+    for (const Flight& s : b.flights) add(s.floor), add(s.lower), add(s.upper);
+    for (int32_t e : b.entrances) add(e);
+    for (const Rect& s : b.shafts) rect(s);
+    for (const Floor& f : b.floors) {
+        add(f.level);
+        for (const Room& m : f.rooms) add(int64_t(m.type)), add(m.household), rect(m.box);
+        for (const Wall& w : f.walls)
+            for (int64_t v : {w.x0, w.y0, w.x1, w.y1, w.thickness, w.low, w.high, int32_t(w.bearing)}) add(v);
+        for (const Door& d : f.doors)
+            for (int64_t v : {d.wall, d.offset, d.width, d.from, d.to, int32_t(d.leaf)}) add(v);
+        for (const Window& w : f.windows) add(w.wall), add(w.offset), add(w.width);
+        for (const Furniture& i : f.furniture) add(int64_t(i.type)), add(i.room), rect(i.box), add(int64_t(i.facing));
+    }
+    return h;
 }
 
 } // namespace be::building

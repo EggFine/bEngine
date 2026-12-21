@@ -3,6 +3,7 @@
 #include "Modules/Building/Text.hpp"
 #include "Modules/Building/Validate.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <format>
@@ -48,6 +49,42 @@ void sweep(int32_t target) {
     for (int r = 0; r < Rules; ++r)
         std::printf("  %-9s %d  %s\n", name(Rule(r)), all.violations[size_t(r)], all.example[size_t(r)].c_str());
     check(all.total() == 0, "Hard rule broken, " + all.first);
+}
+
+// Fixed requests must build exactly the same buildings on every machine and
+// in every run. The expected value changes only with GeneratorVersion.
+void determinism() {
+    uint64_t all = 0;
+    for (uint64_t seed = 1; seed <= 16; ++seed) {
+        const Request req{{int32_t(200 + seed * 37 % 500) * Grid, int32_t(120 + seed * 13 % 80) * Grid, 0}, Kind::WalkUp,
+                          be::det::child(seed, 1), be::det::child(seed, 2)};
+        const uint64_t once = digest(generate(req)), twice = digest(generate(req));
+        check(once == twice, std::format("Seed {} builds two different buildings", seed));
+        all = be::det::hash(all ^ once);
+    }
+    constexpr uint64_t expected = 0x15a5c91c67f425a9;
+    std::printf("Digest of 16 walk-ups: %016llx\n", static_cast<unsigned long long>(all));
+    check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
+                                       "expected value",
+                                       all));
+}
+
+// Time to generate one six-storey walk-up with every floor laid out and furnished.
+void timing() {
+    Request req{{420 * Grid, 160 * Grid, 0}, Kind::WalkUp, 0, 0};
+    Building sample;
+    for (uint64_t seed = 1; sample.floors.size() != 6; ++seed) {
+        req.estate = be::det::child(seed, 1);
+        req.building = be::det::child(seed, 2);
+        sample = generate(req);
+    }
+    constexpr int runs = 50;
+    const auto start = std::chrono::steady_clock::now();
+    uint64_t sink = 0;
+    for (int i = 0; i < runs; ++i) sink ^= generate(req).floors.size();
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / runs;
+    std::printf("Six-storey walk-up with %zu households: %.2f ms to generate (%llu)\n", sample.households.size(), ms,
+                static_cast<unsigned long long>(sink));
 }
 
 // The validator must catch each kind of broken plan, or a zero count means nothing.
@@ -115,8 +152,10 @@ int main(int argc, char** argv) {
         check(generatorVersion() == GeneratorVersion, "Version");
         check(generate({{150 * Grid, 80 * Grid, 0}, Kind::WalkUp, 1, 1}).empty(), "Too shallow a plot stays empty");
         check(generate({{20005, 15000, 0}, Kind::WalkUp, 1, 1}).empty(), "Off-grid plot stays empty");
-        sweep(1000);
+        sweep(10000);
         breakages();
+        determinism();
+        timing();
     } catch (const std::exception& e) {
         std::printf("Building tests failed: %s\n", e.what());
         return 1;

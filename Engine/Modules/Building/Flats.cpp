@@ -6,11 +6,11 @@ namespace be::building {
 
 // Kitchen and bath always; what width is left becomes a north bedroom, or a
 // dining room open to the hall, or is shared out when too narrow for either.
-std::vector<NorthRoom> northRooms(det::Rng& rng, int32_t width) {
+std::vector<NorthRoom> northRooms(det::Rng& rng, int32_t width, int32_t depth) {
     int32_t kitchen = gridRange(rng, 2100, 2700), bath = gridRange(rng, 1500, 2100);
     const int32_t rest = width - kitchen - bath;
     std::vector<NorthRoom> rooms;
-    if (rest >= 2400) {
+    if (rest >= 2400 && int64_t(rest) * depth >= 6'000'000) {
         rooms = {{RoomType::Kitchen, kitchen}, {RoomType::Bath, bath}, {RoomType::Bedroom, rest}};
     } else if (rest >= 1800) {
         rooms = {{RoomType::Kitchen, kitchen}, {RoomType::Bath, bath}, {RoomType::Dining, rest}};

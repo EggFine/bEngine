@@ -53,8 +53,8 @@ Design design(det::Rng& rng, int32_t maxDepth) {
         d.other.southBays = bays(rng, d.other.width, 2, 2700);
         auto& living = d.other.southBays;
         if (living[0] < 3300) std::swap(living[0], living[1]); // The living room takes the wide bay.
-        d.owner.north = northRooms(rng, d.owner.width);
-        d.other.north = northRooms(rng, d.other.width);
+        d.owner.north = northRooms(rng, d.owner.width, d.depth - d.owner.hallEnd);
+        d.other.north = northRooms(rng, d.other.width, d.depth - d.other.hallEnd);
         return d;
     }
     for (FlatDesign* side : {&d.left, &d.right}) {
@@ -62,7 +62,7 @@ Design design(det::Rng& rng, int32_t maxDepth) {
         rows(rng, *side, d.depth, d.landing(), false);
         side->southBays = bays(rng, side->width, 2, 2700);
         if (side->southBays[0] < 3300) std::swap(side->southBays[0], side->southBays[1]);
-        side->north = northRooms(rng, side->width);
+        side->north = northRooms(rng, side->width, d.depth - side->hallEnd);
     }
     d.kitchenLeft = rng.chance(1, 2);
     const int32_t kitchen = gridRange(rng, 1800, 2400), bath = gridRange(rng, 1500, 2100);
