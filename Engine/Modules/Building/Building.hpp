@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 16;
+inline constexpr uint32_t GeneratorVersion = 17;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -156,8 +156,13 @@ struct Flight {
     int32_t lower = -1, upper = -1;
 };
 
+// Why a plot was left empty.
+enum class Refusal : uint8_t { None, OffGrid, Narrow, Shallow, UnknownKind, Count };
+const char* name(Refusal);
+
 struct Building {
     Kind kind = Kind::WalkUp;
+    Refusal refusal = Refusal::None; // Set when the building is empty.
     Rect plot;      // The plot itself, in its own coordinates.
     Rect footprint; // Outside wall centre lines; balconies stand out past it.
     std::vector<Floor> floors;
@@ -168,7 +173,7 @@ struct Building {
     bool empty() const { return floors.empty(); }
 };
 
-// Empty when the plot cannot hold the kind.
+// Empty, with the reason in `refusal`, when the plot cannot hold the kind.
 Building generate(const Request&);
 
 // Building parts for rendering and destruction: one entry per piece that can

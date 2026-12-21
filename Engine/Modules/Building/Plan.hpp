@@ -51,6 +51,18 @@ void settle(Building&);
 Plot canonical(const Plot&, Side front);
 void orient(Building&, Side front, const Plot&);
 
+// A walk-up plot narrower than this, less its side margins, holds no stair
+// unit with flats either side; it gets a narrow walk-up with one flat a floor.
+inline constexpr int32_t StairUnitWidth = 5400 + 2700 + 6000 + 2000;
+inline constexpr int32_t TenementWidth = 4500, TenementDepth = 5700;
+Building generateTenement(const Request&);
+
+inline Building refuse(Refusal why) {
+    Building b;
+    b.refusal = why;
+    return b;
+}
+
 // A random length in [low, high] on the grid.
 inline int32_t gridRange(det::Rng& rng, int32_t low, int32_t high) {
     return rng.range(low / Grid, high / Grid) * Grid;

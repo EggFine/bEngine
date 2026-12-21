@@ -160,7 +160,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x1d51e1301dcf1b9c;
+    constexpr uint64_t expected = 0xaddb9a05e0bff9a9;
     std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -365,8 +365,11 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--plans") return plans(argv[2]);
     try {
         check(generatorVersion() == GeneratorVersion, "Version");
-        check(generate({{150 * Grid, 80 * Grid, 0}, Kind::WalkUp, 1, 1}).empty(), "Too shallow a plot stays empty");
-        check(generate({{20005, 15000, 0}, Kind::WalkUp, 1, 1}).empty(), "Off-grid plot stays empty");
+        check(generate({{150 * Grid, 50 * Grid, 0}, Kind::WalkUp, 1, 1}).refusal == Refusal::Shallow,
+              "Too shallow a plot stays empty");
+        check(generate({{40 * Grid, 120 * Grid, bit(Side::Front)}, Kind::WalkUp, 1, 1}).refusal == Refusal::Narrow,
+              "Too narrow a plot stays empty");
+        check(generate({{20005, 15000, 0}, Kind::WalkUp, 1, 1}).refusal == Refusal::OffGrid, "Off-grid plot stays empty");
         sweep(Kind::WalkUp, 10000);
         sweep(Kind::SelfBuilt, 4000);
         breakages();
