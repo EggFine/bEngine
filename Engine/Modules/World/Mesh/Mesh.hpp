@@ -110,7 +110,9 @@ struct Placement {
     glm::vec3 corner{};
     float yaw = 0;
     glm::vec2 turn{1, 0};
-    float ground = 0; // Height of the levelled plot; the same as centre.y.
+    // Height of the levelled plot, the same as centre.y: that of the street
+    // at the front door.
+    float ground = 0;
 };
 
 class Mesher {
@@ -132,10 +134,14 @@ public:
     std::vector<Placement> plots(ChunkPos);
 
 private:
-    const Patch& ground(ChunkPos);
+    // The ground of a chunk, with its roads and then with its plots too.
+    std::shared_ptr<Patch> bare(ChunkPos);
+    std::shared_ptr<const Patch> ground(ChunkPos);
+    double plotLevel(const Plot&);
+    void trim();
 
     Generator* world_;
-    std::unordered_map<uint64_t, std::shared_ptr<Patch>> patches_; // Ground of the chunks `height` and `deck` were asked about.
+    std::unordered_map<uint64_t, std::shared_ptr<Patch>> patches_; // Lately asked about.
 };
 
 } // namespace be::world::mesh

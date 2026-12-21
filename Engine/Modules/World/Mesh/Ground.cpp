@@ -85,7 +85,12 @@ Patch patch(Generator& world, Tile tile) {
             for (const auto& road : p.features.corridors) h = shaped(h, road, x, z);
             p.heights[Patch::index(i, j)] = h;
         }
-    p.over.resize(size_t(Patch::Cells * Patch::Cells));
+    sort(p);
+    return p;
+}
+
+void sort(Patch& p) {
+    p.over.assign(size_t(Patch::Cells * Patch::Cells), {});
     const double m = p.metres();
     for (size_t k = 0; k < p.features.areas.size(); ++k) {
         const Area& a = p.features.areas[k];
@@ -96,7 +101,6 @@ Patch patch(Generator& world, Tile tile) {
                 if (!in.empty()) p.over[size_t(j * Patch::Cells + i)].push_back(uint16_t(k));
             }
     }
-    return p;
 }
 
 } // namespace be::world::mesh

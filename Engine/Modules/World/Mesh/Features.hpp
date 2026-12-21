@@ -23,6 +23,8 @@ struct Area {
     glm::dvec2 low{}, high{};
     Surface surface = Surface::Asphalt;
     double lift = 0; // Metres above the ground: pavements.
+    bool pad = false; // Level at `level`, metres above sea, whatever the ground does.
+    double level = 0;
     // For markings: a point on the centre line, its direction, and the
     // metres along the road there.
     bool road = false;
@@ -56,7 +58,13 @@ struct Features {
     std::vector<Area> areas;
     std::vector<Deck> decks;
     std::vector<Stream> streams; // At level 0; further off rivers are areas.
+    std::vector<Plot> plots;     // At level 0, those that reach into the rectangle.
 };
+
+// The rectangle of a plot, and the point outside its door where the street
+// sets its height.
+Polygon outline(const Plot&, int64_t ox, int64_t oz);
+WorldPos doorstep(const Plot&);
 
 // The features that matter to a rectangle of decimetres at a level of detail.
 Features gather(Generator&, int64_t x0, int64_t z0, int64_t x1, int64_t z1, int level);

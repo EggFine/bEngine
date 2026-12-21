@@ -149,6 +149,19 @@ void addRivers(Generator& world, const Box& box, int level, Features& out, std::
 
 } // namespace
 
+Polygon outline(const Plot& p, int64_t ox, int64_t oz) {
+    const glm::dvec2 centre(double(p.gx - ox) / 10, double(p.gz - oz) / 10), along = glm::normalize(glm::dvec2(p.dirX, p.dirZ));
+    const glm::dvec2 w = along * (double(p.width) / 20), d = left(along) * (double(p.depth) / 20);
+    return {centre - w - d, centre + w - d, centre + w + d, centre - w + d};
+}
+
+// A metre and a half out from the middle of the front: plots stand a metre
+// back from the street, so this is on its edge.
+WorldPos doorstep(const Plot& p) {
+    const int64_t out = p.depth / 2 + 15;
+    return WorldPos::at(p.gx + int64_t(p.dirZ) * out / Unit, p.gz - int64_t(p.dirX) * out / Unit);
+}
+
 double Stream::height(glm::dvec2 p) const {
     const glm::dvec2 d = b - a;
     return ha + (hb - ha) * std::clamp(glm::dot(p - a, d) / glm::dot(d, d), 0.0, 1.0);
@@ -214,16 +227,26 @@ Features gather(Generator& world, int64_t x0, int64_t z0, int64_t x1, int64_t z1
                     strip(t, t0, -road, road, surface, 0, plain ? lanes : carriageways);
                     if (walk > 0) {
                         const double lift = level == 0 ? Kerb : 0;
-                        strip(t, t0, -half, -road, Surface::Pavement, lift, pavements);
-                        strip(t, t0, road, half, Surface::Pavement, lift, pavements);
+                        // On to the plots, a metre behind the edge of the street.
+                        strip(t, t0, -half - 1.05, -road, Surface::Pavement, lift, pavements);
+                        strip(t, t0, road, half + 1.05, Surface::Pavement, lift, pavements);
                     }
                 }
                 t = t1;
             }
         }
+    // Plots. A park keeps the lie of the land.
+    std::vector<Area> parks;
+    for (const Superblock* s : places)
+        for (const Plot& p : s->plots) {
+            const int64_t half = (p.width + p.depth) / 2;
+            if (level > 0 || p.gx + half < x0 || p.gx - half > x1 || p.gz + half < z0 || p.gz - half > z1) continue;
+            if (p.use != LandUse::Green) out.plots.push_back(p);
+            else parks.push_back({outline(p, x0, z0), {}, {}, Surface::Grass});
+        }
     // Carriageways cross everything, and alleys cross pavements.
     const glm::dvec2 size = box.at(x1, z1);
-    for (auto* group : {&roads, &carriageways, &lanes, &pavements, &water})
+    for (auto* group : {&roads, &carriageways, &lanes, &pavements, &parks, &water})
         for (Area& r : *group) {
             r.low = r.high = r.ring.front();
             for (const glm::dvec2& p : r.ring) r.low = glm::min(r.low, p), r.high = glm::max(r.high, p);

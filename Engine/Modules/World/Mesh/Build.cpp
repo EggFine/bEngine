@@ -49,6 +49,15 @@ bool alongGrid(const Patch& p, glm::dvec2 a, glm::dvec2 b) {
     return line(a.x, b.x) || line(a.y, b.y) || line(a.x - a.y, b.x - b.y);
 }
 
+// An upright face from a to b where the ground on this side, at `ha` and
+// `hb`, stands above what lies beyond.
+void step(Assembler& parts, glm::dvec2 a, glm::dvec2 b, double ha, double hb, double beyondA, double beyondB) {
+    const double la = std::min(ha, beyondA), lb = std::min(hb, beyondB);
+    if (ha - la < 0.01 && hb - lb < 0.01) return;
+    const glm::vec3 wall[4] = {lifted(a, la), lifted(b, lb), lifted(b, hb), lifted(a, ha)};
+    parts.face(Surface::Concrete, true, wall);
+}
+
 // One piece of ground: bare or part of an area, flat within a triangle of the
 // grid. Where it stands above what lies beyond an edge, a kerb closes the step.
 void piece(const Patch& p, Assembler& parts, const Polygon& ring, const Area* on, Surface bare) {
@@ -75,10 +84,42 @@ void piece(const Patch& p, Assembler& parts, const Polygon& ring, const Area* on
         if (glm::length(b - a) < 1e-3 || alongGrid(p, a, b)) continue;
         const glm::dvec2 d = glm::normalize(b - a);
         const Area* beyond = p.area((a + b) * 0.5 + glm::dvec2(d.y, -d.x) * 0.01);
-        const double ha = p.lie(on, a), hb = p.lie(on, b), la = std::min(ha, p.lie(beyond, a)), lb = std::min(hb, p.lie(beyond, b));
-        if (ha - la < 0.01 && hb - lb < 0.01) continue;
-        const glm::vec3 wall[4] = {lifted(a, la), lifted(b, lb), lifted(b, hb), lifted(a, ha)};
-        parts.face(Surface::Concrete, true, wall);
+        const double ha = p.lie(on, a), hb = p.lie(on, b), ba = p.lie(beyond, a), bb = p.lie(beyond, b);
+        step(parts, a, b, ha, hb, ba, bb);
+        // A pad is one flat sheet and leaves the step up to it to the ground.
+        if (beyond && beyond->pad) step(parts, b, a, bb, ba, hb, ha);
+    }
+}
+
+// A pad, cut at the rim of the tile, with the steps down to other pads.
+void sheet(const Patch& p, Assembler& parts, const Area& pad) {
+    const double size = p.metres() * Patch::Cells;
+    const Polygon tile = {{0, 0}, {size, 0}, {size, size}, {0, size}};
+    Polygon q = pad.ring;
+    for (size_t k = 0; k < 4 && !q.empty(); ++k) q = leftOf(q, tile[k], tile[(k + 1) % 4]);
+    if (q.empty()) return;
+    std::vector<glm::vec3> corners;
+    for (const glm::dvec2& c : q) corners.push_back(lifted(c, pad.level));
+    parts.face(Surface::Pad, true, corners);
+    for (size_t k = 0; k < q.size(); ++k) {
+        const glm::dvec2 a = q[k], b = q[(k + 1) % q.size()];
+        const double length = glm::length(b - a);
+        if (length < 0.01 || alongGrid(p, a, b)) continue;
+        const glm::dvec2 d = (b - a) / length, out(d.y, -d.x);
+        // Neighbours change where their corners lie along the edge.
+        std::vector<double> stops{0, length};
+        for (const Area& o : p.features.areas) {
+            if (!o.pad) break;
+            for (const glm::dvec2& c : o.ring)
+                if (const double t = glm::dot(c - a, d); t > 0.01 && t < length - 0.01 && std::abs(cross(d, c - a)) < 0.3) stops.push_back(t);
+        }
+        std::ranges::sort(stops);
+        for (size_t n = 0; n + 1 < stops.size(); ++n) {
+            if (stops[n + 1] - stops[n] < 0.01) continue;
+            const glm::dvec2 from = a + d * stops[n], to = a + d * stops[n + 1];
+            const Area* beyond = p.area((from + to) * 0.5 + out * 0.03);
+            if (beyond && beyond->pad && beyond != &pad) step(parts, from, to, pad.level, pad.level, beyond->level, beyond->level);
+        }
     }
 }
 
@@ -89,7 +130,7 @@ void cut(const Patch& p, Assembler& parts, const Polygon& triangle, const std::v
         const Area& a = p.features.areas[k];
         rest.clear();
         for (const Polygon& q : left)
-            if (const Polygon in = split(q, a.ring, rest); !in.empty()) piece(p, parts, in, &a, bare);
+            if (const Polygon in = split(q, a.ring, rest); !in.empty() && !a.pad) piece(p, parts, in, &a, bare);
         left.swap(rest);
     }
     for (const Polygon& q : left) piece(p, parts, q, nullptr, bare);
@@ -168,7 +209,9 @@ void lakes(const Patch& p, Assembler& parts) {
 TileMesh Mesher::build(Tile tile) {
     TileMesh out;
     out.tile = tile;
-    const Patch p = patch(*world_, tile);
+    trim();
+    const std::shared_ptr<const Patch> held = tile.level == 0 ? ground(tile.origin()) : std::make_shared<const Patch>(patch(*world_, tile));
+    const Patch& p = *held;
     const double m = p.metres();
     Assembler parts;
     // The layout is read every second cell at level 0, whose cells are finer
@@ -197,6 +240,8 @@ TileMesh Mesher::build(Tile tile) {
                 cut(p, parts, {sw, ne, nw}, over, s);
             }
         }
+    for (const Area& a : p.features.areas)
+        if (a.pad) sheet(p, parts, a);
     for (const Deck& d : p.features.decks) bridge(p, parts, d);
     for (const Stream& w : p.features.streams) river(p, parts, w);
     lakes(p, parts);
@@ -205,7 +250,11 @@ TileMesh Mesher::build(Tile tile) {
     const auto skirt = [&](int ai, int aj, int bi, int bj, int ci, int cj) {
         const Surface s = surfaces[size_t(cj * Patch::Cells + ci)];
         // They keep the normals of the ground above, so the seam is not shaded.
-        const Vertex a = dressed(p.position(ai, aj), p.normal(ai, aj)), b = dressed(p.position(bi, bj), p.normal(bi, bj));
+        Vertex a = dressed(p.position(ai, aj), p.normal(ai, aj)), b = dressed(p.position(bi, bj), p.normal(bi, bj));
+        // Under a pad cut into the ground, or they would stand up through it.
+        for (const uint16_t k : p.over[size_t(cj * Patch::Cells + ci)])
+            if (const Area& over = p.features.areas[k]; over.pad)
+                a.position.y = std::min(a.position.y, float(over.level) - 0.02f), b.position.y = std::min(b.position.y, float(over.level) - 0.02f);
         Vertex c = b, d = a;
         c.position.y -= Skirt[tile.level], d.position.y -= Skirt[tile.level];
         const uint32_t n = parts.loose(s, false, a);

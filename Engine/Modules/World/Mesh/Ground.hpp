@@ -19,6 +19,7 @@ struct Patch {
     std::vector<int32_t> still;   // Level of the lake or sea at a point, centimetres, or INT32_MIN.
     Features features;
     std::vector<std::vector<uint16_t>> over; // Areas that cover part of a cell, in order.
+    bool levelled = false; // Whether the plots have their pads.
 
     static size_t index(int i, int j) { return size_t((j + 1) * Stride + i + 1); }
     double metres() const { return double(step) / 10; }
@@ -32,10 +33,14 @@ struct Patch {
     glm::vec3 slope(glm::dvec2) const; // The normal, smooth between grid points.
     // The area on top at a point, or null for bare ground.
     const Area* area(glm::dvec2) const;
-    double lie(const Area* a, glm::dvec2 p) const { return bare(p) + (a ? a->lift : 0); }
+    double lie(const Area* a, glm::dvec2 p) const { return a && a->pad ? a->level : bare(p) + (a ? a->lift : 0); }
     double at(glm::dvec2 p) const { return lie(area(p), p); }
 };
 
+// The ground of a tile with its roads. Plots wait for `place`, because their
+// height is that of the street at their door, which may lie in another tile.
 Patch patch(Generator&, Tile);
+// Finds the cells the areas lie in; again after adding any.
+void sort(Patch&);
 
 } // namespace be::world::mesh

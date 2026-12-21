@@ -39,7 +39,9 @@ struct Side { int64_t x, z, len, ux, uz; }; // Start, length, unit direction.
 Side side(const Quad& q, int i) {
     const int64_t dx = q.x[(i + 1) % 4] - q.x[i], dz = q.z[(i + 1) % 4] - q.z[i];
     const int64_t len = std::max<int64_t>(1, q.length(i));
-    return {q.x[i], q.z[i], len, dx * Unit / len, dz * Unit / len};
+    Side s{q.x[i], q.z[i], len, 0, 0};
+    direction(dx, dz, s.ux, s.uz);
+    return s;
 }
 int64_t dot(const Side& a, const Side& b) { return (a.ux * b.ux + a.uz * b.uz) / Unit; }
 int64_t cross(const Side& a, const Side& b) { return std::max<int64_t>(1, (a.ux * b.uz - a.uz * b.ux) / Unit); }

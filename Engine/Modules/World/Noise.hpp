@@ -61,6 +61,13 @@ constexpr uint64_t isqrt(uint64_t v) {
 }
 static_assert(isqrt(99) == 9 && isqrt(100) == 10);
 
+// A direction as a vector of length `Unit`, true to one part in ten thousand
+// even for sides a few metres long: the length is taken in 256ths.
+constexpr void direction(int64_t dx, int64_t dz, int64_t& ux, int64_t& uz) {
+    const int64_t len = int64_t(isqrt(uint64_t(dx * dx + dz * dz) << 16));
+    ux = len ? dx * 256 * (1 << 14) / len : 1 << 14, uz = len ? dz * 256 * (1 << 14) / len : 0;
+}
+
 // The radius of the town whose site lies in a region cell, decimetres.
 int32_t townRadius(uint64_t seed, int64_t cellX, int64_t cellZ);
 

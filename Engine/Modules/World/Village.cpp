@@ -82,9 +82,10 @@ const Superblock& Generator::village(const Settlement& v) {
             }
         }
     }
-    const int64_t len = std::max<int64_t>(1, int64_t(isqrt(uint64_t(dx * dx + dz * dz))));
+    int64_t ux, uz;
+    direction(dx, dz, ux, uz);
     const int64_t half = v.radius;
-    const Frame spine{v.gx - dx * Unit / len * half / Unit, v.gz - dz * Unit / len * half / Unit, dx * Unit / len, dz * Unit / len};
+    const Frame spine{v.gx - ux * half / Unit, v.gz - uz * half / Unit, ux, uz};
     const int64_t depth = rng.range(100, 160);
 
     const auto street = [&](int64_t ax, int64_t az, int64_t bx, int64_t bz, StreetKind kind, int32_t width) {

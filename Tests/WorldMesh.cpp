@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
-#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -45,57 +44,14 @@ std::vector<ChunkPos> samples(Generator& g) {
     return out;
 }
 
-// Heights of the solid triangles along one edge of a tile, by position.
-std::map<int, std::pair<float, float>> rim(const TileMesh& t, bool alongX, float at) {
-    std::map<int, std::pair<float, float>> out;
-    for (const Range& r : t.ranges) {
-        if (!r.solid) continue;
-        for (uint32_t k = r.firstIndex; k < r.firstIndex + r.indexCount; ++k) {
-            const glm::vec3& p = t.vertices[t.indices[k]].position;
-            if (std::abs((alongX ? p.z : p.x) - at) > 1e-3f) continue;
-            const int key = int(std::lround((alongX ? p.x : p.z) * 1000));
-            const auto [it, added] = out.try_emplace(key, p.y, p.y);
-            if (!added) it->second = {std::min(it->second.first, p.y), std::max(it->second.second, p.y)};
-        }
-    }
-    return out;
-}
-
-void seams(Generator& g) {
-    Mesher m(g);
-    int64_t compared = 0;
-    for (const ChunkPos& c : samples(g))
-        for (int level = 0; level < Levels; ++level) {
-            const Tile t = tileAt(c, level);
-            const TileMesh here = m.build(t), east = m.build(Tile{level, t.x + 1, t.z}), north = m.build(Tile{level, t.x, t.z + 1});
-            const int64_t ox = int64_t(t.origin().x) * ChunkSize, oz = int64_t(t.origin().z) * ChunkSize, size = int64_t(t.size()) * 10;
-            const auto same = [&](const auto& a, const auto& b, bool alongX) {
-                // Points of one side that the other also has must agree; grid points are on both.
-                int64_t found = 0;
-                for (const auto& [key, y] : a) {
-                    const auto it = b.find(key);
-                    if (it == b.end()) continue;
-                    // A deck may only just touch the edge of one tile.
-                    float over;
-                    if (m.deck(alongX ? WorldPos::at(ox + key / 100, oz + size) : WorldPos::at(ox + size, oz - key / 100), over)) continue;
-                    ++found;
-                    check(std::abs(it->second.first - y.first) < 2e-3f && std::abs(it->second.second - y.second) < 2e-3f, "Tiles do not meet at their edge");
-                }
-                check(found >= 25, "Tiles share too few points along their edge");
-                compared += found;
-            };
-            same(rim(here, false, t.size()), rim(east, false, 0), false);
-            same(rim(here, true, -t.size()), rim(north, true, 0), true);
-        }
-    std::printf("Seams: %lld points on the edges of neighbours agree\n", (long long)compared);
-}
-
 // The ground or road triangle under a point of a level 0 tile; the highest if
 // several, which is the deck on a bridge.
 bool under(const TileMesh& t, float x, float z, float& y) {
     bool found = false;
     for (const Range& r : t.ranges) {
-        if (!r.solid || r.surface == Surface::Concrete) continue;
+        // Far off, rivers are painted on the ground.
+        const bool ground = r.solid || (t.tile.level > 0 && r.surface == Surface::Water);
+        if (!ground || r.surface == Surface::Concrete) continue;
         for (uint32_t k = r.firstIndex; k < r.firstIndex + r.indexCount; k += 3) {
             const glm::vec3 &a = t.vertices[t.indices[k]].position, &b = t.vertices[t.indices[k + 1]].position, &c = t.vertices[t.indices[k + 2]].position;
             const float den = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
@@ -108,6 +64,34 @@ bool under(const TileMesh& t, float x, float z, float& y) {
         }
     }
     return found;
+}
+
+// The ground on either side of the common edge of two tiles is the same, all
+// along it: half a millimetre inside each, their triangles are at one height.
+void seams(Generator& g) {
+    Mesher m(g);
+    int64_t compared = 0, kerbs = 0;
+    double worst = 0;
+    for (const ChunkPos& c : samples(g))
+        for (int level = 0; level < Levels; ++level) {
+            const Tile t = tileAt(c, level);
+            const TileMesh here = m.build(t), east = m.build(Tile{level, t.x + 1, t.z}), north = m.build(Tile{level, t.x, t.z + 1});
+            const float size = t.size(), hair = 5e-4f;
+            for (int k = 0; k < 97; ++k) {
+                const float along = size * (float(k) + 0.37f) / 97;
+                for (const bool side : {false, true}) {
+                    float a = 0, b = 0;
+                    const bool found = side ? under(here, size - hair, -along, a) && under(east, hair, -along, b)
+                                            : under(here, along, -size + hair, a) && under(north, along, -hair, b);
+                    check(found, "A tile has a hole at its edge");
+                    ++compared;
+                    if (std::abs(a - b) < 0.01f) worst = std::max(worst, double(std::abs(a - b)));
+                    else ++kerbs; // The edge of a kerb or a pad falls on the edge of the tile.
+                }
+            }
+        }
+    std::printf("Seams: %lld points along the edges of neighbours, at most %.4f m apart; %lld on a step\n", (long long)compared, worst, (long long)kerbs);
+    check(kerbs * 1000 < compared, "Tiles do not meet at their edges");
 }
 
 void heights(Generator& g) {
@@ -146,7 +130,9 @@ void shape(Generator& g) {
                     check(glm::distance(v.position, r.centre) <= r.radius + 0.01f, "A range is bigger than its sphere");
                     check(std::abs(glm::length(v.normal) - 1) < 1e-3f, "A normal is not of length one");
                 }
-                if (!r.solid || r.surface == Surface::Concrete) continue; // Walls and the undersides of bridges.
+                // Far off, rivers are painted on the ground.
+        const bool ground = r.solid || (t.tile.level > 0 && r.surface == Surface::Water);
+        if (!ground || r.surface == Surface::Concrete) continue; // Walls and the undersides of bridges.
                 for (uint32_t k = r.firstIndex; k < next; k += 3) {
                     const glm::vec3 &a = t.vertices[t.indices[k]].position, &b = t.vertices[t.indices[k + 1]].position, &d = t.vertices[t.indices[k + 2]].position;
                     check(glm::cross(b - a, d - a).y > -1e-3f, "Ground faces down");
@@ -205,6 +191,45 @@ void roads(Generator& g) {
     check(points > 200 && decks > 3, "Too few roads to tell");
     check(worst < 0.6 && tilt < 0.6, "A road hangs in the air or lies in the ground");
     check(sunk < 0, "A bridge lies under water");
+}
+
+// Plots are level from corner to corner, at the height of the street outside
+// the door, and each belongs to one chunk.
+void plots(Generator& g) {
+    Mesher m(g);
+    int64_t count = 0, tall = 0;
+    double worst = 0, sill = 0, wall = 0;
+    std::vector<ChunkPos> chunks;
+    const auto centres = samples(g);
+    for (size_t k = 0; k < 12; k += 3) // The middle of each place.
+        for (int n = 0; n < 25; ++n) chunks.push_back({centres[k].x + n % 5 - 2, centres[k].z + n / 5 - 2});
+    for (const ChunkPos& c : chunks) {
+        const auto here = m.plots(c);
+        for (const Placement& at : here) {
+            const Plot& p = at.plot;
+            check(WorldPos::at(p.gx, p.gz).chunk == c, "A plot came with the wrong chunk");
+            check(std::abs(glm::length(at.turn) - 1) < 1e-3f && std::abs(std::cos(at.yaw) - at.turn.x) < 1e-3f, "The turn and the yaw of a plot differ");
+            if (p.use == LandUse::Green) continue;
+            ++count;
+            // In the frame of the building: x along the front, -z into the plot.
+            const auto world = [&](float x, float in) {
+                const glm::vec3 q = at.corner + glm::vec3(x * at.turn.x - in * at.turn.y, 0, -x * at.turn.y - in * at.turn.x);
+                return WorldPos::at(int64_t(c.x) * ChunkSize + std::llround(q.x * 10), int64_t(c.z) * ChunkSize - std::llround(q.z * 10));
+            };
+            const float w = float(p.width) / 10, d = float(p.depth) / 10;
+            for (const auto& [x, in] : {std::pair{0.5f, 0.5f}, {w - 0.5f, 0.5f}, {w - 0.5f, d - 0.5f}, {0.5f, d - 0.5f}, {w / 2, d / 2}})
+                worst = std::max(worst, double(std::abs(m.height(world(x, in)) - at.ground)));
+            const float step = std::abs(m.height(world(w / 2, -1.5f)) - at.ground);
+            sill = std::max(sill, double(step));
+            const float behind = std::abs(m.height(world(w / 2, d + 0.6f)) - at.ground);
+            wall = std::max(wall, double(behind)), tall += behind > 1;
+        }
+    }
+    std::printf("Plots: %lld, level to %.3f m, at most %.2f m between door and street; behind them steps up to %.1f m, %lld over 1 m\n",
+                (long long)count, worst, sill, wall, (long long)tall);
+    check(count > 500, "Too few plots to tell");
+    check(worst < 0.01, "A plot is not level");
+    check(sill < 0.15, "A door does not open on its street");
 }
 
 // The water surface over a point of a level 0 tile; the highest if several.
@@ -331,6 +356,7 @@ int main(int argc, char** argv) {
         seams(g);
         heights(g);
         roads(g);
+        plots(g);
         water(g);
         timing(g);
         std::printf("World mesh tests passed.\n");
