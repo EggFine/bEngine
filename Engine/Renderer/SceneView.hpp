@@ -50,6 +50,7 @@ struct SceneView {
     std::span<const glm::mat4> pose{}; // Optional object palette for articulated meshes.
     glm::vec2 reflectionPlanes{}; // World-space Y. Equal heights request only one capture.
     Environment environment{};
+    float hazeBase = 0; // World-space Y above which haze thins out.
     uint32_t variant{};
     std::span<const glm::mat4> previousPose{};
     uint32_t diagnostic{}; // Application-defined debug visualization, zero for normal rendering.

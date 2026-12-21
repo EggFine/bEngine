@@ -71,7 +71,7 @@ AtmosphereUniform Atmosphere::constants(const SceneView& view,glm::vec3 sun)cons
     const float match=glm::smoothstep(.56f,.96f,glm::dot(bakedSun,sun));
     return {{w.cover,w.density,w.rain,e.weather.wetness},{e.weather.displacement,w.wind},
         {e.cloudBase,std::max(e.cloudTop,e.cloudBase+2.f),std::max(e.cloudScale,.05f),float(e.clouds)},
-        {w.haze,float(e.enabled),indirect,match},{e.skyTint,1},{e.hazeTint,1},{view.eye,float(view.diagnostic)},gridMin,gridSize};
+        {w.haze,float(e.enabled),indirect,match},{e.skyTint,1},{e.hazeTint,view.hazeBase},{view.eye,float(view.diagnostic)},gridMin,gridSize};
 }
 void Atmosphere::record(vk::CommandBuffer cmd,const SceneView& view,vk::Pipeline pipeline,bool refresh){
     const auto& e=view.environment;

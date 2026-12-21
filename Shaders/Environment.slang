@@ -23,10 +23,21 @@ float2 hemisphereUV(float3 d){
     // Lambert equal-area hemisphere. Inverse mapping is in Clouds.slang.
     return .5+.497*d.xz*rsqrt(1.+saturate(d.y));
 }
+// What distance fades to, looking along a direction.
+float3 hazeLight(float3 viewDir){
+    float facing=pow(saturate(dot(viewDir,lighting.sun.xyz)),5);
+    float3 air=lighting.hazeTint.rgb*lerp(float3(.023,.038,.075),float3(.476,.605,.74),lighting.radianceDay.w);
+    float storm=smoothstep(.68,.98,lighting.climate.x);
+    air*=1.-.74*storm;
+    air*=lerp(float3(1),float3(.89,.52,.42),lighting.sky.x);
+    return air+lighting.radianceDay.rgb*.082*facing*(1.-.94*storm);
+}
 float3 weatherSky(float3 d){
     float4 result=float4(clearAtmosphere(d),1.);
     if(lighting.cloudLayer.w>.5)
         result=atmosphereMap.SampleLevel(hemisphereUV(d),0);
+    // The sky ends at the horizon. Past the edge of the land there is only haze.
+    result=lerp(float4(hazeLight(d),0),result,smoothstep(-.03,0.,d.y));
     float3 sun=lighting.sunBody.xyz,moon=lighting.moonBody.xyz;
     float mu=saturate(dot(d,sun));
     float glow=(.57*pow(mu,256.)+9.*smoothstep(.999927,.999981,mu))*smoothstep(-.009,.014,sun.y);
@@ -86,15 +97,9 @@ float3 diffuseEnvironment(float3 p,float3 n,float3 sunAtReceiver){
 }
 
 float3 weatherFog(float3 c,float3 p,float3 viewDir,float distance){
-    float h=max(0.,.5*(p.y+lighting.observer.y));
+    float h=max(0.,.5*(p.y+lighting.observer.y)-lighting.hazeTint.w);
     float haze=1.-exp(-lighting.air.x*max(0.,distance-3.)*exp(-h*.031));
-    float facing=pow(saturate(dot(viewDir,lighting.sun.xyz)),5);
-    float3 air=lighting.hazeTint.rgb*lerp(float3(.023,.038,.075),float3(.476,.605,.74),lighting.radianceDay.w);
-    float storm=smoothstep(.68,.98,lighting.climate.x);
-    float warm=lighting.sky.x;
-    air*=1.-.74*storm;
-    air*=lerp(float3(1),float3(.89,.52,.42),warm);
-    air+=lighting.radianceDay.rgb*.082*facing*(1.-.94*storm);
+    float3 air=hazeLight(viewDir);
     // Wind-sheared curtains of spray appear between the camera and the
     // object. Keep these in world space so they do not follow the screen.
     float rain=lighting.climate.z;

@@ -39,7 +39,7 @@ struct Lighting
     float4 cloudLayer; // lower height, upper height, scale, volume enabled
     float4 air; // haze, environment enabled, GI strength, baked sun confidence
     float4 skyTint;
-    float4 hazeTint;
+    float4 hazeTint; // and the height above which haze thins
     float4 observer; // camera position and active diagnostic view
     float4 gridMin;
     float4 gridSize;
