@@ -1,0 +1,98 @@
+#pragma once
+
+#include "Audio/Clip.hpp"
+#include "Audio/Reverb.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+
+namespace be::audio {
+
+struct Vec3 {
+    float x = 0, y = 0, z = 0;
+};
+
+enum class Bus : uint8_t { Music, Ambience, Effects, Voice };
+inline constexpr int BusCount = 4;
+
+// Names one started sound. Never reused; zero means nothing was started.
+using Sound = uint32_t;
+
+struct Play {
+    const Clip* clip = nullptr; // Must outlive the mixer.
+    Bus bus = Bus::Effects;
+    float gain = 1;
+    float pitch = 1; // Also changes the speed.
+    bool loop = false;
+    float fadeIn = 0; // Seconds.
+    float delay = 0;  // Seconds before it starts.
+    int priority = 0; // Higher ones are kept when too many play at once.
+    // The rest applies only to sounds placed in the world. Those are heard
+    // from a direction, weaker and duller with distance, and need a mono clip.
+    bool placed = false;
+    Vec3 position, velocity; // Metres, metres per second.
+    float near = 1.5f;       // Full level up to here, then half per doubling.
+    float far = 80;          // Silent from here on.
+    float occlusion = 0;     // 0 free, 1 behind a thick wall.
+    float reverb = 1;        // How much of it reaches the room.
+    bool travel = false;     // Starts late by the time sound takes to arrive.
+};
+
+struct Listener {
+    Vec3 position, velocity;
+    Vec3 forward{0, 0, -1}, up{0, 1, 0};
+};
+
+struct MixerStats {
+    int playing = 0;   // Every sound under way, heard or not.
+    int heard = 0;     // Those computed in the last block.
+    int refused = 0;   // Sounds and changes lost because a table was full.
+    int starved = 0;   // Blocks in which a file was not read in time.
+    float peak = 0;    // Before the limiter, since the last call.
+    float duck = 0;    // 0 to 1.
+};
+
+// Mixes many sounds into one stereo signal at 48 kHz.
+//
+// Three threads may take part, one each: the owner calls everything up to
+// `feed`, a helper calls `feed` to read files ahead, and the audio callback
+// calls `render`, which never allocates, locks or touches a file. Without a
+// device all of it can run on one thread, which is how the tests hear it.
+class Mixer final {
+public:
+    static constexpr int Rate = 48000, Block = 128;
+    static constexpr int MaxPlaying = 256, MaxHeard = 64, MaxStreams = 8;
+
+    Mixer();
+    ~Mixer();
+    Mixer(const Mixer&) = delete;
+    Mixer& operator=(const Mixer&) = delete;
+
+    Sound play(const Play&);
+    // Plays an Ogg Vorbis file while reading it. `clip` and the placement in
+    // the world are ignored. Throws when the file cannot be opened.
+    Sound stream(const std::filesystem::path& file, const Play& how);
+    void stop(Sound, float fade = .03f);
+    void stopAll(float fade = .1f);
+    void move(Sound, Vec3 position, Vec3 velocity = {});
+    void occlude(Sound, float amount);
+    void tune(Sound, float gain, float pitch = 1);
+    bool playing(Sound) const;
+
+    void listener(const Listener&);
+    void room(const Room&, float seconds = .7f);
+    void master(float gain);
+    void volume(Bus, float gain);
+    void mono(bool);
+    MixerStats stats();
+
+    void feed();
+    void render(float* stereo, int frames) noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace be::audio
