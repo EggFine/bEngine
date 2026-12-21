@@ -1,0 +1,30 @@
+#pragma once
+
+#include "Core/Deterministic.hpp"
+#include "Modules/Building/Building.hpp"
+
+// Helpers the generators share. Not part of the public interface.
+namespace be::building {
+
+// Wall thicknesses: a 240 mm brick bearing wall and a 120 mm partition.
+inline constexpr int32_t BrickWall = 240, Partition = 120;
+
+// The longest wall piece between two spaces that is at least `minLength`, or -1.
+int32_t findWall(const Floor&, int32_t a, int32_t b, int32_t minLength);
+
+enum class DoorAt : uint8_t { Start, Middle, End };
+// A door on the longest wall between the spaces. Returns its index, or -1 when no wall fits it.
+int32_t addDoor(Floor&, int32_t from, int32_t to, int32_t width, bool leaf, DoorAt at);
+// A window on the room's longest facade wall. Returns its index, or -1.
+int32_t addWindow(Floor&, int32_t room, int32_t width);
+
+// Splits `total` grid cells into `count` parts of at least `least` cells each,
+// spreading the rest at random. The caller checks that `count * least <= total`.
+std::vector<int32_t> split(det::Rng&, int32_t total, int32_t count, int32_t least);
+
+// A random length in [low, high] on the grid.
+inline int32_t gridRange(det::Rng& rng, int32_t low, int32_t high) {
+    return rng.range(low / Grid, high / Grid) * Grid;
+}
+
+} // namespace be::building

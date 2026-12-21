@@ -1,0 +1,32 @@
+#pragma once
+
+#include "Modules/Building/Building.hpp"
+
+#include <array>
+#include <string>
+
+// Hard rules every generated building must pass. The tests run them over many
+// thousands of households; a plan that breaks one is a generator bug.
+namespace be::building {
+
+enum class Rule : uint8_t {
+    Reach,   // Every room of a flat can be reached from its entrance door.
+    Window,  // Bedrooms and living rooms have a window on an outside wall.
+    Overlap, // Rooms on a floor do not overlap.
+    Tiling,  // A floor's rooms cover the footprint exactly.
+    Door,    // A door sits on a wall between the two spaces it connects.
+    Count
+};
+inline constexpr int Rules = int(Rule::Count);
+const char* name(Rule);
+
+struct Report {
+    std::array<int32_t, Rules> violations{};
+    std::string first; // The first violation found, for the test log.
+    int32_t total() const;
+    void add(Rule, std::string what);
+};
+
+Report validate(const Building&);
+
+} // namespace be::building

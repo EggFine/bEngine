@@ -1,0 +1,113 @@
+#include "Modules/Building/Plan.hpp"
+
+#include <algorithm>
+#include <map>
+
+namespace be::building {
+
+Rect intersect(Rect a, Rect b) {
+    Rect r{std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1)};
+    return r.empty() ? Rect{} : r;
+}
+
+namespace {
+// One room edge on a grid line: the span it covers and which side the room is on.
+struct Edge {
+    int32_t from, to, room;
+    bool high; // The room lies on the high side of the line.
+};
+
+// Splits every line into pieces with one space on each side, so a wall piece
+// never changes neighbour along its length.
+void sweep(Floor& f, const std::map<int32_t, std::vector<Edge>>& lines, bool vertical, int32_t exterior,
+           int32_t interior) {
+    for (const auto& [at, edges] : lines) {
+        std::vector<int32_t> cuts;
+        for (const Edge& e : edges) cuts.insert(cuts.end(), {e.from, e.to});
+        std::ranges::sort(cuts);
+        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+        Wall open{};
+        bool running = false;
+        auto flush = [&] {
+            if (running) f.walls.push_back(open);
+            running = false;
+        };
+        for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+            const int32_t a = cuts[i], b = cuts[i + 1];
+            int32_t low = Outside, high = Outside;
+            for (const Edge& e : edges)
+                if (e.from <= a && b <= e.to) (e.high ? high : low) = e.room;
+            if (low == Outside && high == Outside) {
+                flush();
+                continue;
+            }
+            if (running && open.low == low && open.high == high && (vertical ? open.y1 : open.x1) == a) {
+                (vertical ? open.y1 : open.x1) = b;
+                continue;
+            }
+            flush();
+            open = vertical ? Wall{at, a, at, b} : Wall{a, at, b, at};
+            open.low = low;
+            open.high = high;
+            open.thickness = (low == Outside || high == Outside) ? exterior : interior;
+            running = true;
+        }
+        flush();
+    }
+}
+} // namespace
+
+void buildWalls(Floor& f, int32_t exterior, int32_t interior) {
+    std::map<int32_t, std::vector<Edge>> columns, rows;
+    for (int32_t i = 0; i < int32_t(f.rooms.size()); ++i) {
+        const Rect& r = f.rooms[size_t(i)].box;
+        columns[r.x0].push_back({r.y0, r.y1, i, true});
+        columns[r.x1].push_back({r.y0, r.y1, i, false});
+        rows[r.y0].push_back({r.x0, r.x1, i, true});
+        rows[r.y1].push_back({r.x0, r.x1, i, false});
+    }
+    f.walls.clear();
+    sweep(f, columns, true, exterior, interior);
+    sweep(f, rows, false, exterior, interior);
+}
+
+int32_t findWall(const Floor& f, int32_t a, int32_t b, int32_t minLength) {
+    int32_t best = -1;
+    for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
+        const Wall& w = f.walls[size_t(i)];
+        const bool pair = (w.low == a && w.high == b) || (w.low == b && w.high == a);
+        if (pair && w.length() >= minLength && (best < 0 || w.length() > f.walls[size_t(best)].length())) best = i;
+    }
+    return best;
+}
+
+int32_t addDoor(Floor& f, int32_t from, int32_t to, int32_t width, bool leaf, DoorAt at) {
+    const int32_t margin = 2 * Grid;
+    const int32_t w = findWall(f, from, to, width + 2 * margin);
+    if (w < 0) return -1;
+    const int32_t length = f.walls[size_t(w)].length();
+    int32_t offset = margin;
+    if (at == DoorAt::Middle) offset = (length - width) / 2 / Grid * Grid;
+    if (at == DoorAt::End) offset = length - width - margin;
+    f.doors.push_back({w, offset, width, from, to, leaf});
+    return int32_t(f.doors.size()) - 1;
+}
+
+int32_t addWindow(Floor& f, int32_t room, int32_t width) {
+    int32_t best = -1;
+    for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
+        const Wall& w = f.walls[size_t(i)];
+        if (!w.exterior() || (w.low != room && w.high != room)) continue;
+        // Facades before gable ends: old walk-ups keep their end walls blind.
+        const auto score = [&](const Wall& c) { return int64_t(c.length()) + (c.vertical() ? 0 : 1'000'000); };
+        if (best < 0 || score(w) > score(f.walls[size_t(best)])) best = i;
+    }
+    if (best < 0) return -1;
+    const int32_t length = f.walls[size_t(best)].length();
+    const int32_t fit = std::min(width, (length - 6 * Grid) / Grid * Grid);
+    if (fit < 6 * Grid) return -1;
+    f.windows.push_back({best, (length - fit) / 2 / Grid * Grid, fit});
+    return int32_t(f.windows.size()) - 1;
+}
+
+} // namespace be::building

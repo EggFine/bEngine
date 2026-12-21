@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 // Procedural buildings: structure, floor plans and components generated from a
 // seed, with a semantic model that navigation, AI, narrative and collapse
@@ -10,7 +11,110 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 0;
+inline constexpr uint32_t GeneratorVersion = 1;
 uint32_t generatorVersion();
+
+// Lengths are integer millimetres in plot coordinates: x along the plot's
+// width, y along its depth, y = 0 on the front edge. Plans snap to a 100 mm
+// grid, the building module used by Chinese residential design.
+inline constexpr int32_t Grid = 100;
+
+// Half-open box [x0, x1) x [y0, y1).
+struct Rect {
+    int32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    int32_t width() const { return x1 - x0; }
+    int32_t depth() const { return y1 - y0; }
+    int64_t area() const { return int64_t(width()) * depth(); }
+    bool empty() const { return x1 <= x0 || y1 <= y0; }
+    bool operator==(const Rect&) const = default;
+};
+Rect intersect(Rect a, Rect b);
+
+enum class Side : uint8_t { Front, Right, Back, Left };
+constexpr uint8_t bit(Side s) { return uint8_t(1u << uint8_t(s)); }
+
+enum class Kind : uint8_t { WalkUp, SelfBuilt };
+
+// A plot in its own coordinates, sized in multiples of the grid.
+struct Plot {
+    int32_t width = 0, depth = 0;
+    uint8_t streets = 0; // Bits from `bit(Side)` for edges on a street.
+};
+
+// The estate seed fixes the design every building of an estate shares; the
+// building seed varies one building of it. Household seeds derive from the
+// building seed, so renovations never move a neighbour's walls.
+struct Request {
+    Plot plot;
+    Kind kind = Kind::WalkUp;
+    uint64_t estate = 0, building = 0;
+};
+
+enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Count };
+inline constexpr int RoomTypes = int(RoomType::Count);
+const char* name(RoomType);
+
+inline constexpr int32_t Outside = -1;
+
+struct Room {
+    RoomType type = RoomType::Hall;
+    int32_t household = -1; // -1 for shared space such as the stair.
+    Rect box;               // Along wall centre lines.
+};
+
+// A straight piece of wall between two spaces, split wherever a neighbour
+// changes, so each piece is one component and one door or window host.
+struct Wall {
+    int32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; // Centre line, axis aligned, x0 <= x1 and y0 <= y1.
+    int32_t thickness = 0;
+    // Spaces on the low side (smaller x for a vertical wall, smaller y for a
+    // horizontal one) and the high side; Outside past the facade.
+    int32_t low = Outside, high = Outside;
+    bool exterior() const { return low == Outside || high == Outside; }
+    bool vertical() const { return x0 == x1; }
+    int32_t length() const { return (x1 - x0) + (y1 - y0); }
+};
+
+// An opening in a wall. Doors without a leaf are plain openings.
+struct Door {
+    int32_t wall = -1;
+    int32_t offset = 0, width = 0; // Start along the wall from (x0, y0).
+    int32_t from = Outside, to = Outside; // Swings into `to`.
+    bool leaf = true;
+};
+
+struct Window {
+    int32_t wall = -1;
+    int32_t offset = 0, width = 0;
+};
+
+struct Floor {
+    int32_t level = 0;
+    std::vector<Room> rooms;
+    std::vector<Wall> walls;
+    std::vector<Door> doors;
+    std::vector<Window> windows;
+};
+
+struct Household {
+    int32_t floor = 0;
+    int32_t entrance = -1; // Door index on that floor.
+    uint64_t seed = 0;
+    std::vector<int32_t> rooms;
+};
+
+struct Building {
+    Kind kind = Kind::WalkUp;
+    Rect footprint;
+    std::vector<Floor> floors;
+    std::vector<Household> households;
+    bool empty() const { return floors.empty(); }
+};
+
+// Empty when the plot cannot hold the kind.
+Building generate(const Request&);
+
+// Splits the boundaries of a floor's rooms into wall pieces.
+void buildWalls(Floor&, int32_t exterior, int32_t interior);
 
 } // namespace be::building

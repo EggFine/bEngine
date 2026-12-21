@@ -1,6 +1,10 @@
 # Procedural buildings are pure generation logic: no renderer, physics or
 # third-party dependency, so every configuration can build them.
-add_library(bEngineBuilding STATIC EXCLUDE_FROM_ALL Building.cpp)
+add_library(bEngineBuilding STATIC EXCLUDE_FROM_ALL
+    Building.cpp
+    Walls.cpp
+    WalkUp.cpp
+    Validate.cpp)
 add_library(bEngine::Building ALIAS bEngineBuilding)
 target_include_directories(bEngineBuilding PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 target_compile_features(bEngineBuilding PUBLIC cxx_std_23)
