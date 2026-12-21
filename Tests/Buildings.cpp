@@ -48,7 +48,8 @@ void sweep(int32_t target) {
 // The validator must catch each kind of broken plan, or a zero count means nothing.
 void breakages() {
     const Building good = generate({{300 * Grid, 140 * Grid, 0}, Kind::WalkUp, 5, 6});
-    check(!good.empty() && good.floors.size() >= 5 && validate(good).total() == 0, "Sample walk-up is valid");
+    check(!good.empty() && good.floors.size() >= 5, "Sample walk-up");
+    check(validate(good).total() == 0, "Sample walk-up is valid, " + validate(good).first);
     auto broken = [&](Rule rule, auto&& edit) {
         Building b = good;
         edit(b);
@@ -71,6 +72,17 @@ void breakages() {
     broken(Rule::Bearing, [](Building& b) { b.floors[0].walls[0].bearing = false; });
     broken(Rule::Wet, [](Building& b) { b.shafts.pop_back(); });
     broken(Rule::Size, [](Building& b) { b.floors[0].rooms[3].box.x1 = b.floors[0].rooms[3].box.x0 + 1000; });
+    broken(Rule::Furniture, [](Building& b) { b.floors[1].furniture[1].box = b.floors[1].furniture[0].box; });
+    broken(Rule::Passage, [](Building& b) {
+        // A wardrobe across the doorway side of the room, inside its walls.
+        Floor& f = b.floors[2];
+        const Furniture first = f.furniture[0];
+        const Rect c = f.rooms[size_t(first.room)].box;
+        f.furniture.clear();
+        f.furniture.push_back({FurnitureType::Wardrobe, first.room, {c.x0 + 200, c.y0 + 700, c.x1 - 200, c.y1 - 700},
+                               Side::Front});
+    });
+    broken(Rule::Fitted, [](Building& b) { b.floors[3].furniture.clear(); });
 }
 
 // Writes sample buildings as text for Tools/BuildingPlans.py to draw.
@@ -98,8 +110,8 @@ int main(int argc, char** argv) {
         check(generatorVersion() == GeneratorVersion, "Version");
         check(generate({{150 * Grid, 80 * Grid, 0}, Kind::WalkUp, 1, 1}).empty(), "Too shallow a plot stays empty");
         check(generate({{20005, 15000, 0}, Kind::WalkUp, 1, 1}).empty(), "Off-grid plot stays empty");
-        breakages();
         sweep(1000);
+        breakages();
     } catch (const std::exception& e) {
         std::printf("Building tests failed: %s\n", e.what());
         return 1;

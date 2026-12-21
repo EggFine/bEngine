@@ -1,12 +1,14 @@
 #include "Modules/Building/Validate.hpp"
 
+#include "Modules/Building/Space.hpp"
+
 #include <algorithm>
 #include <format>
 
 namespace be::building {
 
 const char* name(Rule r) {
-    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size"};
+    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size", "furniture", "passage", "fitted"};
     return int(r) < Rules ? names[int(r)] : "?";
 }
 
@@ -211,6 +213,36 @@ void checkStructure(const Building& b, Report& rep) {
         }
 }
 
+void checkFurniture(const Building& b, const Floor& f, Report& rep) {
+    std::vector<std::vector<Furniture>> byRoom(f.rooms.size());
+    for (const Furniture& item : f.furniture) {
+        if (item.room < 0 || item.room >= int32_t(f.rooms.size())) {
+            rep.add(Rule::Furniture, std::format("floor {} {} in no room", f.level, name(item.type)));
+            continue;
+        }
+        byRoom[size_t(item.room)].push_back(item);
+    }
+    for (size_t r = 0; r < f.rooms.size(); ++r) {
+        const std::vector<Furniture>& items = byRoom[r];
+        for (size_t i = 0; i < items.size(); ++i) {
+            std::vector<Furniture> others = items;
+            others.erase(others.begin() + std::ptrdiff_t(i));
+            if (!fits(f, items[i], others, b.shafts))
+                rep.add(Rule::Furniture, std::format("floor {} {} in room {} at ({},{}) does not fit", f.level,
+                                                     name(items[i].type), r, items[i].box.x0, items[i].box.y0));
+        }
+        if (!passable(f, int32_t(r), items, b.shafts))
+            rep.add(Rule::Passage, std::format("floor {} {} {} is blocked", f.level, name(f.rooms[r].type), r));
+        for (const auto& need : requirements(f.rooms[r].type)) {
+            bool met = false;
+            for (const Furniture& item : items) met = met || std::ranges::find(need, item.type) != need.end();
+            if (!met)
+                rep.add(Rule::Fitted, std::format("floor {} {} {} lacks a {}", f.level, name(f.rooms[r].type), r,
+                                                  name(need[0])));
+        }
+    }
+}
+
 } // namespace
 
 Report validate(const Building& b) {
@@ -218,6 +250,7 @@ Report validate(const Building& b) {
     for (const Floor& f : b.floors) {
         checkDoors(f, rep);
         checkRooms(b, f, rep);
+        checkFurniture(b, f, rep);
     }
     checkReach(b, rep);
     checkStoreys(b, rep);

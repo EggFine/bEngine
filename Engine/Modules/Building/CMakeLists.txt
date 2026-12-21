@@ -5,7 +5,9 @@ add_library(bEngineBuilding STATIC EXCLUDE_FROM_ALL
     Walls.cpp
     WalkUp.cpp
     Validate.cpp
-    Text.cpp)
+    Text.cpp
+    Space.cpp
+    Furniture.cpp)
 add_library(bEngine::Building ALIAS bEngineBuilding)
 target_include_directories(bEngineBuilding PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 target_compile_features(bEngineBuilding PUBLIC cxx_std_23)

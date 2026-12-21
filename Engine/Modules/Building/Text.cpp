@@ -24,6 +24,9 @@ void write(std::ostream& out, const Building& b) {
             out << "door " << d.wall << ' ' << d.offset << ' ' << d.width << ' ' << d.from << ' ' << d.to << ' '
                 << int(d.leaf) << '\n';
         for (const Window& w : f.windows) out << "window " << w.wall << ' ' << w.offset << ' ' << w.width << '\n';
+        for (const Furniture& i : f.furniture)
+            out << "item " << name(i.type) << ' ' << i.room << ' ' << i.box.x0 << ' ' << i.box.y0 << ' ' << i.box.x1
+                << ' ' << i.box.y1 << ' ' << int(i.facing) << '\n';
     }
 }
 

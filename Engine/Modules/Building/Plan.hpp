@@ -3,6 +3,8 @@
 #include "Core/Deterministic.hpp"
 #include "Modules/Building/Building.hpp"
 
+#include <span>
+
 // Helpers the generators share. Not part of the public interface.
 namespace be::building {
 
@@ -21,6 +23,10 @@ int32_t addWindow(Floor&, int32_t room, int32_t width);
 // Splits `total` grid cells into `count` parts of at least `least` cells each,
 // spreading the rest at random. The caller checks that `count * least <= total`.
 std::vector<int32_t> split(det::Rng&, int32_t total, int32_t count, int32_t least);
+
+// Places furniture in every room of a household on the floor; doors, windows
+// and shafts must already be in place.
+void furnish(Floor&, std::span<const Rect> shafts, std::span<const Household> households);
 
 // A random length in [low, high] on the grid.
 inline int32_t gridRange(det::Rng& rng, int32_t low, int32_t high) {

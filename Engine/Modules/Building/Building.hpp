@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 5;
+inline constexpr uint32_t GeneratorVersion = 6;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -89,12 +89,29 @@ struct Window {
     int32_t offset = 0, width = 0;
 };
 
+enum class FurnitureType : uint8_t {
+    Bed, SingleBed, Wardrobe, Desk, Sofa, TvStand, Table, Stove, Sink, Fridge, Toilet, Basin, Shower, ShoeCabinet,
+    Count
+};
+inline constexpr int FurnitureTypes = int(FurnitureType::Count);
+const char* name(FurnitureType);
+
+// A furniture slot: a typed box standing against a wall. People use it from
+// the `facing` side, where a strip is kept clear.
+struct Furniture {
+    FurnitureType type = FurnitureType::Bed;
+    int32_t room = -1;
+    Rect box;
+    Side facing = Side::Front; // Front is towards smaller y, Right towards larger x.
+};
+
 struct Floor {
     int32_t level = 0;
     std::vector<Room> rooms;
     std::vector<Wall> walls;
     std::vector<Door> doors;
     std::vector<Window> windows;
+    std::vector<Furniture> furniture;
 };
 
 struct Household {

@@ -24,6 +24,12 @@ ROOMS = {  # Fill colour, Chinese label, English label.
     "hall": ((236, 232, 214), "过厅", "hall"),
     "dining": ((250, 236, 190), "餐厅", "dining"),
 }
+ITEMS = {  # Chinese label, English label.
+    "bed": ("双人床", "bed"), "single_bed": ("单人床", "bed"), "wardrobe": ("衣柜", "wardrobe"),
+    "desk": ("书桌", "desk"), "sofa": ("沙发", "sofa"), "tv_stand": ("电视柜", "tv"), "table": ("餐桌", "table"),
+    "stove": ("灶台", "stove"), "sink": ("水槽", "sink"), "fridge": ("冰箱", "fridge"), "toilet": ("马桶", "wc"),
+    "basin": ("洗手盆", "basin"), "shower": ("淋浴", "shower"), "shoe_cabinet": ("鞋柜", "shoes"),
+}
 FONTS = [
     "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf",
     "/System/Library/Fonts/PingFang.ttc",
@@ -57,7 +63,7 @@ def parse(path):
             elif k == "flight":
                 b["flights"].append(list(map(int, v)))
             elif k == "floor":
-                floor = {"level": int(v[0]), "rooms": [], "walls": [], "doors": [], "windows": []}
+                floor = {"level": int(v[0]), "rooms": [], "walls": [], "doors": [], "windows": [], "items": []}
                 b["floors"].append(floor)
             elif k == "room":
                 floor["rooms"].append({"type": v[0], "household": int(v[1]), "box": list(map(int, v[2:6]))})
@@ -67,12 +73,15 @@ def parse(path):
                 floor["doors"].append(list(map(int, v)))
             elif k == "window":
                 floor["windows"].append(list(map(int, v)))
+            elif k == "item":
+                floor["items"].append([v[0]] + list(map(int, v[1:])))
     return b
 
 
 def signature(floor):
     return (tuple((r["type"], r["household"] >= 0, tuple(r["box"])) for r in floor["rooms"]),
-            tuple(tuple(d) for d in floor["doors"]), tuple(tuple(w) for w in floor["windows"]))
+            tuple(tuple(d) for d in floor["doors"]), tuple(tuple(w) for w in floor["windows"]),
+            tuple(tuple(i) for i in floor["items"]))
 
 
 def along(wall, offset):
@@ -80,7 +89,7 @@ def along(wall, offset):
     return (x0, y0 + offset) if x0 == x1 else (x0 + offset, y0)
 
 
-def draw_floor(b, floor, font, small, cjk, title):
+def draw_floor(b, floor, font, small, tiny, cjk, title):
     fx0, fy0, fx1, fy1 = b["footprint"]
     w = int((fx1 - fx0) * SCALE) + 2 * MARGIN
     h = int((fy1 - fy0) * SCALE) + 2 * MARGIN + 30
@@ -130,6 +139,13 @@ def draw_floor(b, floor, font, small, cjk, title):
             ex, ey = (tip[0] - a[0]), (tip[1] - a[1])
             pts.append(p(a[0] + dx * math.cos(t) + ex * math.sin(t), a[1] + dy * math.cos(t) + ey * math.sin(t)))
         g.line(pts, fill=(150, 60, 30), width=1)
+    # Furniture: a white box, with its use side drawn heavy.
+    for kind, room, x0, y0, x1, y1, facing in floor["items"]:
+        g.rectangle([p(x0, y1), p(x1, y0)], fill=(255, 255, 255), outline=(110, 90, 70))
+        side = {0: [(x0, y0), (x1, y0)], 1: [(x1, y0), (x1, y1)], 2: [(x0, y1), (x1, y1)], 3: [(x0, y0), (x0, y1)]}
+        g.line([p(*q) for q in side[facing]], fill=(200, 80, 30), width=2)
+        label = ITEMS.get(kind, (kind, kind))[0 if cjk else 1]
+        g.text(p((x0 + x1) / 2, (y0 + y1) / 2), label, fill=(110, 90, 70), font=tiny, anchor="mm")
     for r in floor["rooms"]:
         x0, y0, x1, y1 = r["box"]
         info = ROOMS.get(r["type"], (None, r["type"], r["type"]))
@@ -149,7 +165,8 @@ def main():
     args = ap.parse_args()
     font, cjk = load_font(args.font, 20)
     small, _ = load_font(args.font, 13)
-    images = []
+    tiny, _ = load_font(args.font, 10)
+    images, atlas_images = [], []
     for name in sorted(os.listdir(args.dir)):
         if not name.endswith(".txt"):
             continue
@@ -168,16 +185,18 @@ def main():
                 continue
             names = ", ".join(str(l + 1) for l in levels)
             title = f"{stem}  {'层' if cjk else 'floors'} {names}"
-            img = draw_floor(b, floor, font, small, cjk, title)
+            img = draw_floor(b, floor, font, small, tiny, cjk, title)
             img.save(os.path.join(args.dir, f"{stem}_f{floor['level'] + 1}.png"))
             images.append(img)
+            if floor["level"] < 2:  # The atlas shows the ground floor and one upper floor of each building.
+                atlas_images.append(img)
     if not images:
         print("No plans found", file=sys.stderr)
         return 1
-    width = max(i.width for i in images)
-    atlas = Image.new("RGB", (width, sum(i.height for i in images)), "white")
+    width = max(i.width for i in atlas_images)
+    atlas = Image.new("RGB", (width, sum(i.height for i in atlas_images)), "white")
     y = 0
-    for i in images:
+    for i in atlas_images:
         atlas.paste(i, (0, y))
         y += i.height
     atlas.save(os.path.join(args.dir, "atlas.png"))

@@ -19,6 +19,9 @@ enum class Rule : uint8_t {
     Bearing, // Outside walls bear, and every bearing wall stands on bearing walls below.
     Wet,     // Kitchens and baths touch a pipe shaft.
     Size,    // Rooms meet the least area and width of their type.
+    Furniture, // Furniture stands inside its room, off doors, shafts, windows and other pieces.
+    Passage, // Every door and every piece's use strip in a room connect through 600 mm of space.
+    Fitted,  // Rooms hold what their use needs: a bed, a sofa, a stove and sink, a toilet and basin.
     Count
 };
 inline constexpr int Rules = int(Rule::Count);
