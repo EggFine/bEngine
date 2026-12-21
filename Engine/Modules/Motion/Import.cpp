@@ -85,7 +85,15 @@ Recording readBvh(std::string_view text, float metres) {
             in.expect("Site");
             in.expect("{");
             in.expect("OFFSET");
-            for (int i = 0; i < 3; ++i) in.number();
+            if (open.empty() || r.skeleton.size() >= size_t(MaxJoints)) throw std::runtime_error("BVH has a misplaced end");
+            Joint j;
+            j.name = r.skeleton.joints[size_t(open.back())].name + "End";
+            j.parent = open.back();
+            j.offset.x = in.number();
+            j.offset.y = in.number();
+            j.offset.z = in.number();
+            j.offset *= metres;
+            r.skeleton.joints.push_back(std::move(j));
             in.expect("}");
         } else if (word == "OFFSET") {
             if (open.empty()) throw std::runtime_error("BVH offset outside a joint");
@@ -147,11 +155,18 @@ Retarget::Retarget(const Skeleton& source, const Skeleton& target, std::span<con
         const int t = required(to, pair.target), s = required(from, pair.source);
         auto& link = links[size_t(t)];
         link.source = s;
-        link.align = pair.extra;
         if (!pair.aim.empty()) {
             const Vec3 own = restPosition(to, required(to, pair.aim)) - restPosition(to, t);
             const Vec3 theirs = restPosition(from, required(from, pair.sourceAim)) - restPosition(from, s);
-            link.align = between(own, theirs) * pair.extra;
+            link.align = between(own, theirs);
+            // Roll about the limb until the side axes agree.
+            const Vec3 along = normalize(theirs);
+            const auto across = [&](Vec3 v) { return v - along * dot(v, along); };
+            const Vec3 mine = across(rotate(link.align, pair.side)), goal = across(pair.sourceSide);
+            if (length(mine) > .1f && length(goal) > .1f) {
+                const float roll = std::atan2(dot(cross(mine, goal), along), dot(mine, goal));
+                link.align = axisAngle(along, roll) * link.align;
+            }
         }
         const float drop = restPosition(from, 0).y - restPosition(from, s).y;
         if (drop > legFrom) {

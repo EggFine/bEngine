@@ -13,18 +13,21 @@ struct Recording {
     std::vector<Pose> poses;
     float rate = 60;
 };
-// `metres` is the length of one unit in the file. Throws on malformed text.
+// `metres` is the length of one unit in the file. The end of a chain becomes a
+// joint too, called after its parent with "End" added. Throws on malformed text.
 Recording readBvh(std::string_view text, float metres);
 
 // Which source joint drives a target joint. With `aim`, the limb is first
 // turned from the target's rest direction, towards its joint `aim`, onto the
 // source's rest direction towards `sourceAim`: that is what reconciles an
-// A-pose body with a T-pose recording. Without it the two rest poses are taken
-// to mean the same posture. Target joints left out keep their rest rotation.
+// A-pose body with a T-pose recording. `side` and `sourceSide`, axes in the two
+// rest poses such as the hinge of an elbow, also settle the limb's roll. Without
+// `aim` the two rest poses are taken to mean the same posture. Target joints
+// left out keep their rest rotation.
 struct BonePair {
     std::string target, source;
     std::string aim, sourceAim;
-    Quat extra; // Applied to the target limb first, in the character's axes, to correct its roll.
+    Vec3 side, sourceSide;
 };
 
 class Retarget {

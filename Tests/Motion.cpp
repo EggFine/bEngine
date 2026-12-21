@@ -127,17 +127,16 @@ Skeleton target() {
     return s;
 }
 std::vector<BonePair> pairs() {
-    std::vector<BonePair> p{{"pelvis", "Hips", "", "", {}}, {"spine", "Chest", "", "", {}}, {"head", "Head", "", "", {}}};
+    std::vector<BonePair> p{{"pelvis", "Hips", "", "", {}, {}}, {"spine", "Chest", "", "", {}, {}}, {"head", "Head", "", "", {}, {}}};
     for (bool left : {true, false}) {
         const std::string t = left ? "_l" : "_r", s = left ? "Left" : "Right";
-        p.push_back({"arm" + t, s + "Shoulder", "elbow" + t, s + "Elbow", {}});
-        p.push_back({"elbow" + t, s + "Elbow", "hand" + t, s + "Wrist", {}});
-        p.push_back({"hand" + t, s + "Wrist", "finger" + t, s + "Wrist", {}});
-        p.back().aim.clear();
-        p.push_back({"thigh" + t, s + "Hip", "calf" + t, s + "Knee", {}});
-        p.push_back({"calf" + t, s + "Knee", "foot" + t, s + "Ankle", {}});
-        p.push_back({"foot" + t, s + "Ankle", "", "", {}});
-        p.push_back({"ball" + t, s + "Toe", "", "", {}});
+        p.push_back({"arm" + t, s + "Shoulder", "elbow" + t, s + "Elbow", {}, {}});
+        p.push_back({"elbow" + t, s + "Elbow", "hand" + t, s + "Wrist", {}, {}});
+        p.push_back({"hand" + t, s + "Wrist", "finger" + t, s + "WristEnd", {0, 0, 1}, {0, 0, 1}});
+        p.push_back({"thigh" + t, s + "Hip", "calf" + t, s + "Knee", {}, {}});
+        p.push_back({"calf" + t, s + "Knee", "foot" + t, s + "Ankle", {}, {}});
+        p.push_back({"foot" + t, s + "Ankle", "", "", {}, {}});
+        p.push_back({"ball" + t, s + "Toe", "", "", {}, {}});
     }
     return p;
 }
@@ -181,6 +180,16 @@ void testImport() {
     check(std::abs(speed - 1.3f * ratio) < .03f, "Walking speed after retargeting");
     check(std::abs(b.root.x) < .02f && std::abs(b.root.yaw) < .02f, "A straight walk drifts");
     Placement p;
+    {
+        // The recording's rest pose stretches the arms out, palms down and thumbs ahead.
+        const auto recording = readBvh(figure({.seconds = 1}), .01f);
+        const auto still = Retarget(recording.skeleton, body, pairs()).apply({});
+        place(body, still, p);
+        const auto at = [&](const char* name) { return p.position[size_t(body.find(name))]; };
+        const Vec3 arm = normalize(at("hand_l") - at("arm_l")), finger = normalize(at("finger_r") - at("hand_r"));
+        check(arm.x > .999f && finger.x < -.999f, "The A-pose does not open to the recording's T-pose");
+        check(rotate(p.rotation[size_t(body.find("hand_l"))], {0, 0, 1}).z > .999f, "The hand rolls");
+    }
     place(body, a.pose, p);
     check(p.position[size_t(body.find("hand_l"))].y < p.position[size_t(body.find("elbow_l"))].y - .1f &&
               p.position[size_t(body.find("hand_l"))].x > .1f, "Arms from a T-pose recording do not hang");
