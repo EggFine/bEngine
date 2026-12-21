@@ -1,0 +1,368 @@
+#include "Modules/BuildingKit/Pieces.hpp"
+
+#include <algorithm>
+#include <map>
+#include <utility>
+
+namespace be::building::kit {
+namespace {
+
+// How far away each kind of piece is worth drawing, in metres.
+inline constexpr float ShellReach = 600, FacadeReach = 260, InsideReach = 110, SmallReach = 60;
+// Foundations reach below the street.
+inline constexpr int32_t Footing = 100;
+
+glm::vec3 local(int32_t x, int32_t y, int32_t height) { return {metres(x), metres(height), -metres(y)}; }
+
+// Quarter turns about +Y: 0 leaves +X along the plan's x, 1 points it along y.
+glm::vec2 quarter(int32_t q) {
+    static constexpr glm::vec2 turns[] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+    return turns[q & 3];
+}
+// The quarter turn that points +Z out of a side, and the one that points +X out of it.
+int32_t facingZ(Side s) {
+    static constexpr int32_t turns[] = {0, 1, 2, 3}; // Front is -y, which is +Z.
+    return turns[int(s)];
+}
+int32_t alongX(Side s) {
+    static constexpr int32_t turns[] = {3, 0, 1, 2};
+    return turns[int(s)];
+}
+
+Surface lining(const Floor& f, int32_t space) {
+    if (space < 0) return Surface::Facade;
+    switch (f.rooms[size_t(space)].type) {
+    case RoomType::Kitchen:
+    case RoomType::Bath: return Surface::Tile;
+    case RoomType::Stair: return Surface::StairWall;
+    case RoomType::Arcade: return Surface::Facade;
+    default: return Surface::Plaster;
+    }
+}
+Surface flooring(RoomType t) {
+    switch (t) {
+    case RoomType::Kitchen:
+    case RoomType::Bath: return Surface::FloorWet;
+    case RoomType::Stair:
+    case RoomType::Arcade: return Surface::FloorStair;
+    default: return Surface::FloorMain;
+    }
+}
+
+// The walls that meet at one end of a wall.
+struct Corner {
+    int32_t low = 0, high = 0, on = 0; // Thickness of the walls to its low side, to its high side and straight on; zero for none.
+    // Where the face on one side ends short of the corner, or runs past it.
+    int32_t stop(bool highSide) const {
+        const int32_t mine = highSide ? high : low, other = highSide ? low : high;
+        if (mine) return mine / 2;
+        if (on) return 0;
+        return -other / 2;
+    }
+    bool open(int32_t thickness) const { return (!low && !high && !on) || (on && on < thickness); }
+};
+
+struct Assembler {
+    Library& library;
+    const Building& building;
+    const std::vector<Component> table;
+    const std::vector<StairPlan> flights;
+    const int32_t raised;
+    const Options options;
+    std::vector<Instance> out;
+    int32_t floor = 0, component = -1; // Of the piece being made.
+
+    void put(uint32_t shape, glm::vec3 position, glm::vec2 turn, float reach) {
+        out.push_back({shape, floor, component, position, turn, reach});
+    }
+
+    // The flight that leaves a stairwell, or reaches it.
+    const StairPlan* from(int32_t storey, int32_t room) const {
+        for (const StairPlan& p : flights)
+            if (p.floor == storey && building.flights[size_t(p.flight)].lower == room) return &p;
+        return nullptr;
+    }
+    const StairPlan* into(int32_t storey, int32_t room) const {
+        for (const StairPlan& p : flights)
+            if (p.floor + 1 == storey && building.flights[size_t(p.flight)].upper == room) return &p;
+        return nullptr;
+    }
+    // How far below the storey's floor the ground of a stairwell lies.
+    int32_t sunken(int32_t storey, int32_t room) const {
+        const StairPlan* p = room >= 0 ? from(storey, room) : nullptr;
+        return p ? p->sunken : 0;
+    }
+
+    Corner corner(const Floor& f, int32_t self, bool end) const {
+        const Wall& w = f.walls[size_t(self)];
+        const int32_t x = end ? w.x1 : w.x0, y = end ? w.y1 : w.y0;
+        Corner c;
+        for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
+            const Wall& o = f.walls[size_t(i)];
+            if (i == self || o.removed || o.open) continue;
+            const bool first = o.x0 == x && o.y0 == y, last = o.x1 == x && o.y1 == y;
+            if (!first && !last) continue;
+            // One that starts here reaches up the axis, one that ends here comes from below.
+            if (o.vertical() == w.vertical()) c.on = o.thickness;
+            else (first ? c.high : c.low) = o.thickness;
+        }
+        return c;
+    }
+
+    // The faces, ends and place of a wall piece. A wall along x is seen from
+    // the front, its low side, along +Z; one along y from its high side.
+    WallSpec shell(const Floor& f, int32_t i) const {
+        const Wall& w = f.walls[size_t(i)];
+        const Corner a = corner(f, i, false), b = corner(f, i, true);
+        WallSpec s;
+        s.length = w.length();
+        s.thickness = w.thickness;
+        for (int k = 0; k < 2; ++k) {
+            const bool high = w.vertical() == (k == 0);
+            WallSpec::Face& face = s.faces[size_t(k)];
+            face.start = a.stop(high);
+            face.end = b.stop(high);
+            face.surface = face.low = lining(f, high ? w.high : w.low);
+        }
+        s.capStart = a.open(w.thickness);
+        s.capEnd = b.open(w.thickness);
+        return s;
+    }
+    void stand(const Wall& w, const WallSpec& s, int32_t height, float reach) {
+        const Placed p = wall(library, s);
+        put(p.shape, local((w.x0 + w.x1) / 2, (w.y0 + w.y1) / 2, height), quarter((w.vertical() ? 1 : 0) + (p.flipped ? 2 : 0)), reach);
+    }
+
+    void wallPiece(const Floor& f, const Component& c, const std::vector<Hole>& holes) {
+        const Wall& w = f.walls[size_t(c.source)];
+        WallSpec s = shell(f, c.source);
+        s.height = c.top - c.bottom;
+        s.holes = holes;
+        for (int k = 0; k < 2; ++k) {
+            const bool high = w.vertical() == (k == 0);
+            const int32_t space = high ? w.high : w.low;
+            WallSpec::Face& face = s.faces[size_t(k)];
+            if (space == Outside) {
+                // The facade covers the slab's edge, and the plinth down to the street.
+                face.base = -(floor == 0 ? raised + Footing : SlabThickness);
+                if (floor == 0) face.band = 0, face.low = Surface::Plinth;
+            } else if (f.rooms[size_t(space)].type == RoomType::Stair) {
+                // No slab hides the wall between storeys in a stairwell.
+                face.base = floor == 0 ? -sunken(floor, space) : -SlabThickness;
+            }
+        }
+        stand(w, s, f.elevation, w.exterior() ? ShellReach : InsideReach);
+    }
+
+    void parapet(const Floor& f, const Component& c) {
+        const Wall& w = f.walls[size_t(c.source)];
+        WallSpec s = shell(f, c.source);
+        s.height = c.top - c.bottom - CopingHeight;
+        for (int k = 0; k < 2; ++k) {
+            const bool high = w.vertical() == (k == 0);
+            s.faces[size_t(k)].base = (high ? w.high : w.low) == Outside ? -SlabThickness : 0;
+            s.faces[size_t(k)].surface = s.faces[size_t(k)].low = Surface::Facade;
+        }
+        // Only the walls round the roof carry it, so its corners are theirs.
+        const auto turnsAt = [&](bool end) {
+            const int32_t x = end ? w.x1 : w.x0, y = end ? w.y1 : w.y0;
+            Corner k;
+            for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
+                const Wall& o = f.walls[size_t(i)];
+                if (i == c.source || !o.exterior()) continue;
+                const bool first = o.x0 == x && o.y0 == y, last = o.x1 == x && o.y1 == y;
+                if (!first && !last) continue;
+                if (o.vertical() == w.vertical()) k.on = o.thickness;
+                else (first ? k.high : k.low) = o.thickness;
+            }
+            return k;
+        };
+        const Corner a = turnsAt(false), b = turnsAt(true);
+        for (int k = 0; k < 2; ++k) {
+            const bool high = w.vertical() == (k == 0);
+            s.faces[size_t(k)].start = a.stop(high);
+            s.faces[size_t(k)].end = b.stop(high);
+        }
+        s.capStart = a.open(w.thickness);
+        s.capEnd = b.open(w.thickness);
+        s.coping = true;
+        // Copings along x take the corners, those along y stop against them.
+        const int32_t over = w.thickness / 2 + 30;
+        s.copingStart = a.on ? 0 : w.vertical() ? -over : over;
+        s.copingEnd = b.on ? 0 : w.vertical() ? -over : over;
+        stand(w, s, c.bottom, ShellReach);
+    }
+
+    void slabPiece(const Rect& r, int32_t top, const SlabSpec& spec, float reach) {
+        put(slab(library, spec), local((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, top), {1, 0}, reach);
+    }
+
+    void floorPiece(const Floor& f, const Component& c) {
+        const Room& room = f.rooms[size_t(c.source)];
+        if (room.type == RoomType::Stair) {
+            const StairPlan* below = into(floor, c.source);
+            const StairPlan* p = below ? below : from(floor, c.source);
+            if (p) {
+                put(landing(library, *p, below != nullptr), p->at(0, below ? metres(p->storey) : 0.f, 0), p->turn, InsideReach);
+                return;
+            }
+        }
+        const bool open = room.type == RoomType::Arcade;
+        slabPiece(c.box, c.top, {c.box.width(), c.box.depth(), flooring(room.type), Surface::Ceiling, floor == 0,
+                                 open && floor == 0 ? raised + Footing : 0}, ShellReach);
+    }
+
+    void doorPiece(const Floor& f, const Component& c) {
+        const Door& d = f.doors[size_t(c.source)];
+        const Wall& w = f.walls[size_t(d.wall)];
+        const bool outside = d.from == Outside || d.to == Outside;
+        const int32_t inner = d.to >= 0 ? d.to : d.from;
+        const bool shared = d.from >= 0 && f.rooms[size_t(d.from)].household < 0 && f.rooms[size_t(d.to)].household >= 0;
+        const bool balcony = std::ranges::any_of(f.balconies, [&](const Balcony& k) { return k.door == c.source; });
+        const Leaf kind = balcony ? Leaf::Glazed : outside || shared ? Leaf::Steel : Leaf::Wood;
+        const int32_t drop = outside ? sunken(floor, inner) : 0;
+        const int32_t height = c.top - c.bottom, bottom = c.bottom - drop;
+        const Surface surface = kind == Leaf::Wood ? Surface::DoorWood : kind == Leaf::Steel ? Surface::DoorSteel : Surface::WindowFrame;
+        const int32_t x = (c.box.x0 + c.box.x1) / 2, y = (c.box.y0 + c.box.y1) / 2;
+        const float reach = outside ? FacadeReach : SmallReach;
+        put(doorway(library, d.width, height, w.thickness, surface), local(x, y, bottom), quarter(w.vertical() ? 1 : 0), reach);
+        // It swings to its facing side. A street door under a half landing has
+        // no room inside, so it opens outwards.
+        Side swing = c.facing;
+        if (drop) swing = Side((int(swing) + 2) % 4);
+        // Leaves stand open. A single one hangs from the jamb nearer the end
+        // of the wall, so it stands beside the wall there.
+        const bool two = d.width >= 1200;
+        const int32_t clear = d.width - 2 * Lining, wide = two ? clear / 2 : clear;
+        const bool nearStart = d.offset <= w.length() - d.offset - d.width;
+        for (const bool start : {true, false}) {
+            if (!two && start != nearStart) continue;
+            const int32_t at = d.offset + (start ? Lining : d.width - Lining);
+            // The hinge is at the face of the wall it swings from.
+            const int32_t half = w.thickness / 2;
+            const int32_t sx = swing == Side::Right ? half : swing == Side::Left ? -half : 0;
+            const int32_t sy = swing == Side::Back ? half : swing == Side::Front ? -half : 0;
+            const int32_t px = w.x0 + (w.vertical() ? 0 : at) + sx, py = w.y0 + (w.vertical() ? at : 0) + sy;
+            // Its thickness lies towards the opening: on the side of +Z once
+            // turned, or of -Z.
+            const glm::vec2 turn = quarter(alongX(swing));
+            const glm::vec3 z = rotate(turn, {0, 0, 1});
+            const glm::vec3 into = (start ? 1.f : -1.f) * (w.vertical() ? glm::vec3(0, 0, -1) : glm::vec3(1, 0, 0));
+            put(leaf(library, wide, height - Lining, kind, glm::dot(z, into) > 0), local(px, py, bottom), turn, reach);
+        }
+    }
+
+    void windowPiece(const Floor& f, const Component& c, int32_t top) {
+        const Window& v = f.windows[size_t(c.source)];
+        const Wall& w = f.walls[size_t(v.wall)];
+        put(window(library, v.width, top - c.bottom, w.thickness),
+            local((c.box.x0 + c.box.x1) / 2, (c.box.y0 + c.box.y1) / 2, c.bottom), quarter(facingZ(c.facing)), FacadeReach);
+    }
+
+    void balconySlab(const Component& c) {
+        // From the face of the wall, not its middle.
+        Rect r = c.box;
+        const Rect& fp = building.footprint;
+        const int32_t half = 120;
+        if (r.y0 == fp.y1) r.y0 += half;
+        if (r.y1 == fp.y0) r.y1 -= half;
+        if (r.x0 == fp.x1) r.x0 += half;
+        if (r.x1 == fp.x0) r.x1 -= half;
+        slabPiece(r, c.top, {r.width(), r.depth(), Surface::Concrete, Surface::Concrete, false, SlabThickness}, ShellReach);
+    }
+    void balconyRail(const Component& c) {
+        Rect r = c.box;
+        const Rect& fp = building.footprint;
+        const int32_t half = 120;
+        if (r.y0 == fp.y1) r.y0 += half;
+        if (r.y1 == fp.y0) r.y1 -= half;
+        if (r.x0 == fp.x1) r.x0 += half;
+        if (r.x1 == fp.x0) r.x1 -= half;
+        const bool alongY = r.depth() > r.width();
+        put(railing(library, alongY ? r.depth() : r.width(), c.top - c.bottom), local((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, c.bottom),
+            quarter(alongY ? 1 : 0), FacadeReach);
+    }
+
+    void run() {
+        // The openings of every wall, from the table's own doors and windows.
+        std::map<std::pair<int32_t, int32_t>, std::vector<Hole>> holes;
+        std::vector<int32_t> tops(table.size(), 0); // Of windows, once they fit under the ceiling.
+        for (size_t i = 0; i < table.size(); ++i) {
+            const Component& c = table[i];
+            const Floor& f = building.floors[size_t(c.floor)];
+            if (c.part == Part::Window) {
+                const Window& v = f.windows[size_t(c.source)];
+                tops[i] = std::min(c.top, f.elevation + f.height - SlabThickness - 100);
+                holes[{c.floor, v.wall}].push_back({v.offset, v.width, c.bottom - f.elevation, tops[i] - f.elevation});
+            } else if (c.part == Part::Door || c.part == Part::Opening || c.part == Part::Shutter) {
+                const Door& d = f.doors[size_t(c.source)];
+                const int32_t drop = d.from == Outside || d.to == Outside ? sunken(c.floor, d.to >= 0 ? d.to : d.from) : 0;
+                holes[{c.floor, d.wall}].push_back({d.offset, d.width, c.bottom - f.elevation - drop, c.top - f.elevation - drop});
+            }
+        }
+        for (auto& [where, list] : holes) std::ranges::sort(list, {}, &Hole::offset);
+
+        for (size_t i = 0; i < table.size(); ++i) {
+            const Component& c = table[i];
+            if (c.floor < options.firstFloor || c.floor > options.lastFloor) continue;
+            const Floor& f = building.floors[size_t(c.floor)];
+            floor = c.floor;
+            component = int32_t(i);
+            const int32_t x = (c.box.x0 + c.box.x1) / 2, y = (c.box.y0 + c.box.y1) / 2;
+            switch (c.part) {
+            case Part::BearingWall:
+            case Part::Partition: {
+                const auto it = holes.find({c.floor, c.source});
+                wallPiece(f, c, it == holes.end() ? std::vector<Hole>{} : it->second);
+                break;
+            }
+            case Part::Slab: floorPiece(f, c); break;
+            case Part::Roof:
+                slabPiece(c.box, c.top, {c.box.width(), c.box.depth(), Surface::Roof, Surface::Ceiling}, ShellReach);
+                break;
+            case Part::Parapet: parapet(f, c); break;
+            case Part::Door: doorPiece(f, c); break;
+            case Part::Opening: break; // Only a hole in its wall.
+            case Part::Shutter:
+                put(shutter(library, std::max(c.box.width(), c.box.depth()), c.top - c.bottom, std::min(c.box.width(), c.box.depth())),
+                    local(x, y, c.bottom), quarter(facingZ(c.facing) + 2), FacadeReach);
+                break;
+            case Part::Window: windowPiece(f, c, tops[i]); break;
+            case Part::Stair: {
+                const StairPlan& p = flights[size_t(c.source)];
+                put(flight(library, p), p.origin, p.turn, InsideReach);
+                break;
+            }
+            case Part::Railing:
+                // A flight's railing is part of its shape.
+                if (c.source < int32_t(f.balconies.size()) && c.top - c.bottom < f.height) balconyRail(c);
+                break;
+            case Part::BalconySlab: balconySlab(c); break;
+            case Part::Column:
+            case Part::Beam:
+                put(block(library, c.box.width(), c.top - c.bottom, c.box.depth(), Surface::Facade), local(x, y, c.bottom), {1, 0}, ShellReach);
+                break;
+            default: break;
+            }
+        }
+        // Pipe shafts run through every storey. The table does not list them.
+        component = -1;
+        for (floor = std::max(0, options.firstFloor); floor < int32_t(building.floors.size()) && floor <= options.lastFloor; ++floor) {
+            const Floor& f = building.floors[size_t(floor)];
+            for (const Rect& s : building.shafts)
+                put(block(library, s.width(), f.height - SlabThickness, s.depth(), Surface::Tile),
+                    local((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2, f.elevation), {1, 0}, InsideReach);
+        }
+    }
+};
+
+} // namespace
+
+std::vector<Instance> assemble(Library& library, const Building& building, const Options& options) {
+    if (building.empty()) return {};
+    Assembler a{library, building, components(building), stairs(building), plinth(building), options, {}};
+    a.run();
+    return std::move(a.out);
+}
+
+} // namespace be::building::kit

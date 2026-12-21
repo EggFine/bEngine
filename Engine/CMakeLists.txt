@@ -56,6 +56,7 @@ endif()
 if(NOT BENGINE_3D)
     return()
 endif()
+add_subdirectory(Modules/BuildingKit)
 target_sources(bEngine PRIVATE
     Assets/Gltf.cpp
     Assets/AutoLod.cpp

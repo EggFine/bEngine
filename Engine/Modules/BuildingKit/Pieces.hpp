@@ -1,0 +1,72 @@
+#pragma once
+
+#include "Modules/BuildingKit/Builder.hpp"
+
+// The kit's pieces by specification, in millimetres. Each call returns the
+// index of a shape in the library. Not part of the public interface.
+namespace be::building::kit {
+
+inline constexpr int32_t SlabThickness = 120, CopingHeight = 60;
+
+// An opening through a wall. `offset` runs along +X from the wall's -X end;
+// heights are from the storey's floor.
+struct Hole {
+    int32_t offset = 0, width = 0, bottom = 0, top = 0;
+};
+
+// A piece of wall, standing along X with its middle at the origin.
+struct WallSpec {
+    struct Face {
+        int32_t base = 0;           // Lowest edge, from the storey's floor.
+        int32_t start = 0, end = 0; // How far it stops short of the wall's -X and +X ends; negative runs past them.
+        int32_t band = INT32_MIN;   // Below this height it is made of `low`.
+        Surface surface = Surface::Plaster, low = Surface::Plaster;
+    };
+    int32_t length = 0, thickness = 0, height = 0;
+    std::array<Face, 2> faces; // Seen from +Z and from -Z.
+    bool capStart = false, capEnd = false; // Closed at the ends, where no other wall covers them.
+    // A parapet's coping, and how far it runs past the ends.
+    bool coping = false;
+    int32_t copingStart = 0, copingEnd = 0;
+    std::vector<Hole> holes;
+};
+struct Placed {
+    uint32_t shape = 0;
+    bool flipped = false; // Turned by half a turn: a wall and its reverse share a shape.
+};
+Placed wall(Library&, const WallSpec&);
+
+// A slab about the origin with its top at zero, `depth` along Z. Without a
+// `bottom` it is the ground floor. `edge` is how far down its sides show.
+struct SlabSpec {
+    int32_t width = 0, depth = 0;
+    Surface top = Surface::Concrete, bottom = Surface::Ceiling;
+    bool ground = false;
+    int32_t edge = 0;
+};
+uint32_t slab(Library&, const SlabSpec&);
+
+// A plain block standing on the origin.
+uint32_t block(Library&, int32_t width, int32_t height, int32_t depth, Surface);
+
+enum class Leaf : uint8_t { Wood, Steel, Glazed };
+// The lining and casing of a doorway: X along the wall, standing on the origin.
+uint32_t doorway(Library&, int32_t width, int32_t height, int32_t wall, Surface);
+// A door leaf that hangs from the Y axis and reaches along +X, its thickness
+// on the side of +Z, or of -Z for the other `hand`.
+uint32_t leaf(Library&, int32_t width, int32_t height, Leaf, bool hand);
+inline constexpr int32_t Lining = 15; // Of the opening's width, each side.
+// A window for a hole in a wall of that thickness: X along the wall, +Z outwards.
+uint32_t window(Library&, int32_t width, int32_t height, int32_t wall);
+// A railing along X. Its bars are drawn; a sheet stands in for them when solid.
+uint32_t railing(Library&, int32_t length, int32_t height);
+// A roller shutter wound up in its housing at the head of a shop front.
+uint32_t shutter(Library&, int32_t width, int32_t height, int32_t wall);
+
+// A flight with its railings, and the floor of the well: the landing of the
+// storey the flight starts from, or of the one above the last flight. In the
+// frame of the StairPlan.
+uint32_t flight(Library&, const StairPlan&);
+uint32_t landing(Library&, const StairPlan&, bool above);
+
+} // namespace be::building::kit
