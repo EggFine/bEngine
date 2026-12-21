@@ -81,10 +81,27 @@ int32_t findWall(const Floor& f, int32_t a, int32_t b, int32_t minLength) {
     return best;
 }
 
+int32_t facadeWall(const Floor& f, int32_t room, Side side, Rect fp) {
+    int32_t best = -1;
+    for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
+        const Wall& w = f.walls[size_t(i)];
+        if (!w.exterior() || (w.low != room && w.high != room)) continue;
+        const bool on = side == Side::Front ? !w.vertical() && w.y0 == fp.y0
+                        : side == Side::Back ? !w.vertical() && w.y0 == fp.y1
+                        : side == Side::Left ? w.vertical() && w.x0 == fp.x0
+                                             : w.vertical() && w.x0 == fp.x1;
+        if (on && (best < 0 || w.length() > f.walls[size_t(best)].length())) best = i;
+    }
+    return best;
+}
+
 int32_t addDoor(Floor& f, int32_t from, int32_t to, int32_t width, bool leaf, DoorAt at) {
+    return addDoorOn(f, findWall(f, from, to, width + 4 * Grid), from, to, width, leaf, at);
+}
+
+int32_t addDoorOn(Floor& f, int32_t w, int32_t from, int32_t to, int32_t width, bool leaf, DoorAt at) {
     const int32_t margin = 2 * Grid;
-    const int32_t w = findWall(f, from, to, width + 2 * margin);
-    if (w < 0) return -1;
+    if (w < 0 || f.walls[size_t(w)].length() < width + 2 * margin) return -1;
     const int32_t length = f.walls[size_t(w)].length();
     int32_t offset = margin;
     if (at == DoorAt::Middle) offset = (length - width) / 2 / Grid * Grid;

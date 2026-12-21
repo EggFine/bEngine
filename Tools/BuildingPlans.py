@@ -23,12 +23,15 @@ ROOMS = {  # Fill colour, Chinese label, English label.
     "bath": ((168, 222, 214), "卫生间", "bath"),
     "hall": ((236, 232, 214), "过厅", "hall"),
     "dining": ((250, 236, 190), "餐厅", "dining"),
+    "shop": ((214, 196, 236), "门面", "shop"),
+    "storage": ((214, 214, 200), "杂物间", "storage"),
 }
 ITEMS = {  # Chinese label, English label.
     "bed": ("双人床", "bed"), "single_bed": ("单人床", "bed"), "wardrobe": ("衣柜", "wardrobe"),
     "desk": ("书桌", "desk"), "sofa": ("沙发", "sofa"), "tv_stand": ("电视柜", "tv"), "table": ("餐桌", "table"),
     "stove": ("灶台", "stove"), "sink": ("水槽", "sink"), "fridge": ("冰箱", "fridge"), "toilet": ("马桶", "wc"),
     "basin": ("洗手盆", "basin"), "shower": ("淋浴", "shower"), "shoe_cabinet": ("鞋柜", "shoes"),
+    "counter": ("柜台", "counter"), "shelf": ("货架", "shelf"),
 }
 FONTS = [
     "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf",

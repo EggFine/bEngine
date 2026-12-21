@@ -12,7 +12,7 @@ namespace be::building {
 const char* name(FurnitureType t) {
     static constexpr const char* names[FurnitureTypes] = {
         "bed",    "single_bed", "wardrobe", "desk",   "sofa",   "tv_stand", "table",
-        "stove",  "sink",       "fridge",   "toilet", "basin",  "shower",   "shoe_cabinet"};
+        "stove",  "sink",       "fridge",   "toilet", "basin",  "shower",   "shoe_cabinet", "counter", "shelf"};
     return int(t) < FurnitureTypes ? names[int(t)] : "?";
 }
 
@@ -32,6 +32,8 @@ std::vector<Wish> wishes(RoomType t) {
     case RoomType::Bath: return {{F::Toilet, F::Toilet, 8}, {F::Basin, F::Basin, 8}, {F::Shower, F::Shower, 5}};
     case RoomType::Dining: return {{F::Table, F::Table, 8}};
     case RoomType::Hall: return {{F::Table, F::Table, 4}, {F::ShoeCabinet, F::ShoeCabinet, 5}};
+    case RoomType::Shop: return {{F::Counter, F::Counter, 8}, {F::Shelf, F::Shelf, 7}, {F::Shelf, F::Shelf, 5}};
+    case RoomType::Storage: return {{F::Shelf, F::Shelf, 6}};
     default: return {};
     }
 }

@@ -20,6 +20,8 @@ FurnitureSpec spec(FurnitureType t) {
     case FurnitureType::Basin: return {600, 450};
     case FurnitureType::Shower: return {900, 900};
     case FurnitureType::ShoeCabinet: return {900, 350};
+    case FurnitureType::Counter: return {1500, 600, 800};
+    case FurnitureType::Shelf: return {1200, 400, 700, true};
     default: return {};
     }
 }

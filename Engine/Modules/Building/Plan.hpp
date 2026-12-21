@@ -17,6 +17,11 @@ int32_t findWall(const Floor&, int32_t a, int32_t b, int32_t minLength);
 enum class DoorAt : uint8_t { Start, Middle, End };
 // A door on the longest wall between the spaces. Returns its index, or -1 when no wall fits it.
 int32_t addDoor(Floor&, int32_t from, int32_t to, int32_t width, bool leaf, DoorAt at);
+// The longest outside wall of the room on one face of the footprint, or -1.
+int32_t facadeWall(const Floor&, int32_t room, Side, Rect footprint);
+// A door on a given wall, from the outside or between its two spaces. Returns
+// its index, or -1 when the wall is too short.
+int32_t addDoorOn(Floor&, int32_t wall, int32_t from, int32_t to, int32_t width, bool leaf, DoorAt at);
 // A window on the room's longest facade wall. Returns its index, or -1.
 int32_t addWindow(Floor&, int32_t room, int32_t width);
 

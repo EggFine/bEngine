@@ -35,7 +35,8 @@ Least least(RoomType t) {
     case RoomType::Bath: return {1200, 2'500'000};
     case RoomType::Hall: return {1200, 0};
     case RoomType::Dining: return {1800, 4'000'000};
-    case RoomType::Stair: return {2400, 0};
+    case RoomType::Stair: return {1100, 0}; // A private straight stair in a self-built house.
+    case RoomType::Shop: return {2400, 8'000'000};
     default: return {};
     }
 }

@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 8;
+inline constexpr uint32_t GeneratorVersion = 9;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -50,7 +50,7 @@ struct Request {
     uint64_t estate = 0, building = 0;
 };
 
-enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Dining, Count };
+enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Dining, Shop, Storage, Count };
 inline constexpr int RoomTypes = int(RoomType::Count);
 const char* name(RoomType);
 
@@ -91,7 +91,7 @@ struct Window {
 
 enum class FurnitureType : uint8_t {
     Bed, SingleBed, Wardrobe, Desk, Sofa, TvStand, Table, Stove, Sink, Fridge, Toilet, Basin, Shower, ShoeCabinet,
-    Count
+    Counter, Shelf, Count
 };
 inline constexpr int FurnitureTypes = int(FurnitureType::Count);
 const char* name(FurnitureType);

@@ -3,11 +3,12 @@
 namespace be::building {
 
 Building generateWalkUp(const Request&);
+Building generateSelfBuilt(const Request&);
 
 uint32_t generatorVersion() { return GeneratorVersion; }
 
 const char* name(RoomType t) {
-    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining"};
+    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining", "shop", "storage"};
     return int(t) < RoomTypes ? names[int(t)] : "?";
 }
 
@@ -16,6 +17,7 @@ Building generate(const Request& req) {
     if (p.width <= 0 || p.depth <= 0 || p.width % Grid || p.depth % Grid) return {};
     switch (req.kind) {
     case Kind::WalkUp: return generateWalkUp(req);
+    case Kind::SelfBuilt: return generateSelfBuilt(req);
     default: return {};
     }
 }

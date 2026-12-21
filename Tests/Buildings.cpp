@@ -18,16 +18,19 @@ void check(bool ok, const std::string& reason) {
     if (!ok) throw std::runtime_error(reason);
 }
 
-// Generates walk-ups on plots of many sizes until `target` households are
-// checked, and fails on the first hard-rule violation.
-void sweep(int32_t target) {
-    be::det::Rng sizes(be::det::child(7, 11));
+// Generates buildings of a kind on plots of many sizes until `target`
+// households are checked, and fails on any hard-rule violation.
+void sweep(Kind kind, int32_t target) {
+    be::det::Rng sizes(be::det::child(7, 11 + uint64_t(kind)));
     int32_t households = 0, buildings = 0, skipped = 0;
     Report all;
     for (uint64_t seed = 1; households < target; ++seed) {
         Request req;
-        req.kind = Kind::WalkUp;
-        req.plot = {sizes.range(160, 800) * Grid, sizes.range(110, 200) * Grid, 0};
+        req.kind = kind;
+        req.plot = kind == Kind::WalkUp
+                       ? Plot{sizes.range(160, 800) * Grid, sizes.range(110, 200) * Grid, 0}
+                       : Plot{sizes.range(50, 140) * Grid, sizes.range(85, 200) * Grid,
+                              uint8_t(sizes.chance(7, 10) ? bit(Side::Front) : 0)};
         req.estate = be::det::child(seed, 1);
         req.building = be::det::child(seed, 2);
         const Building b = generate(req);
@@ -45,7 +48,7 @@ void sweep(int32_t target) {
         households += int32_t(b.households.size());
         ++buildings;
     }
-    std::printf("Walk-ups: %d buildings, %d households, %d plots too small\n", buildings, households, skipped);
+    std::printf("%s: %d buildings, %d households, %d plots too small\n", name(kind), buildings, households, skipped);
     for (int r = 0; r < Rules; ++r)
         std::printf("  %-9s %d  %s\n", name(Rule(r)), all.violations[size_t(r)], all.example[size_t(r)].c_str());
     check(all.total() == 0, "Hard rule broken, " + all.first);
@@ -55,15 +58,18 @@ void sweep(int32_t target) {
 // in every run. The expected value changes only with GeneratorVersion.
 void determinism() {
     uint64_t all = 0;
-    for (uint64_t seed = 1; seed <= 16; ++seed) {
-        const Request req{{int32_t(200 + seed * 37 % 500) * Grid, int32_t(120 + seed * 13 % 80) * Grid, 0}, Kind::WalkUp,
-                          be::det::child(seed, 1), be::det::child(seed, 2)};
+    for (uint64_t seed = 1; seed <= 24; ++seed) {
+        const bool walkUp = seed <= 16;
+        const Plot plot = walkUp ? Plot{int32_t(200 + seed * 37 % 500) * Grid, int32_t(120 + seed * 13 % 80) * Grid, 0}
+                                 : Plot{int32_t(60 + seed * 7 % 60) * Grid, int32_t(95 + seed * 11 % 60) * Grid,
+                                        uint8_t(seed % 3 ? bit(Side::Front) : 0)};
+        const Request req{plot, walkUp ? Kind::WalkUp : Kind::SelfBuilt, be::det::child(seed, 1), be::det::child(seed, 2)};
         const uint64_t once = digest(generate(req)), twice = digest(generate(req));
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x15a5c91c67f425a9;
-    std::printf("Digest of 16 walk-ups: %016llx\n", static_cast<unsigned long long>(all));
+    constexpr uint64_t expected = 0x22bdc6dbbd363307;
+    std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
                                        all));
@@ -131,9 +137,13 @@ void breakages() {
 int plans(const std::filesystem::path& dir) {
     std::filesystem::create_directories(dir);
     const Plot plots[] = {{300 * Grid, 140 * Grid, 0}, {420 * Grid, 160 * Grid, 0}, {560 * Grid, 150 * Grid, 0}};
+    const Plot houses[] = {{70 * Grid, 140 * Grid, bit(Side::Front)}, {96 * Grid, 130 * Grid, bit(Side::Front)},
+                           {120 * Grid, 160 * Grid, 0}};
     int written = 0;
-    for (uint64_t seed = 1; seed <= 6; ++seed) {
-        const Request req{plots[seed % 3], Kind::WalkUp, be::det::child(seed, 1), be::det::child(seed, 2)};
+    for (uint64_t seed = 1; seed <= 12; ++seed) {
+        const bool walkUp = seed <= 6;
+        const Request req{walkUp ? plots[seed % 3] : houses[seed % 3], walkUp ? Kind::WalkUp : Kind::SelfBuilt,
+                          be::det::child(seed, 1), be::det::child(seed, 2)};
         const Building b = generate(req);
         if (b.empty()) continue;
         std::ofstream out(dir / std::format("{}_{:02}.txt", name(req.kind), seed));
@@ -152,7 +162,8 @@ int main(int argc, char** argv) {
         check(generatorVersion() == GeneratorVersion, "Version");
         check(generate({{150 * Grid, 80 * Grid, 0}, Kind::WalkUp, 1, 1}).empty(), "Too shallow a plot stays empty");
         check(generate({{20005, 15000, 0}, Kind::WalkUp, 1, 1}).empty(), "Off-grid plot stays empty");
-        sweep(10000);
+        sweep(Kind::WalkUp, 10000);
+        sweep(Kind::SelfBuilt, 4000);
         breakages();
         determinism();
         timing();
