@@ -270,6 +270,8 @@ TileMesh Mesher::build(Tile tile) {
         skirt(0, k + 1, 0, k, 0, k);              // West.
     }
     parts.finish(out);
+    out.ground = held;
+    if (tile.level == 0) out.plots = plots(tile.origin());
     return out;
 }
 

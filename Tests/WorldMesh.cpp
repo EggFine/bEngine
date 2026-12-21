@@ -11,6 +11,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace {
 using namespace be::world;
@@ -105,11 +106,28 @@ void heights(Generator& g) {
             const WorldPos p{c, rng.range(0, ChunkSize - 1), rng.range(0, ChunkSize - 1)};
             float y;
             check(under(t, float(p.x) / 10, -float(p.z) / 10, y), "The ground has a hole");
+            const float x = float(p.x) / 10, z = -float(p.z) / 10;
+            float mine = 0, theirs = 0;
+            check(std::abs(t.height(x, z) - m.height(p)) < 0.005f && t.deck(x, z, mine) == m.deck(p, theirs) && std::abs(mine - theirs) < 0.005f, "A tile and its mesher answer differently");
             float top = m.height(p), over;
             if (m.deck(p, over)) top = std::max(top, over);
             worst = std::max(worst, double(std::abs(y - top)));
         }
     }
+    // A tile answers for itself: on other threads, with the mesher at work.
+    const auto places = samples(g);
+    const TileMesh kept = m.build(places.front());
+    std::vector<float> before, after(1000);
+    const auto ask = [&](int k) { return kept.height(float(k % 64), -float(k * 7 % 64)); };
+    for (int k = 0; k < 1000; ++k) before.push_back(ask(k));
+    std::thread reader([&] {
+        for (int round = 0; round < 20; ++round)
+            for (int k = 0; k < 1000; ++k) after[size_t(k)] = ask(k);
+    });
+    for (const ChunkPos& c : places) m.build(c);
+    reader.join();
+    check(before == after, "A tile changed while its mesher worked");
+    check(kept.plots.size() == m.plots(places.front()).size(), "A tile lacks its plots");
     std::printf("Heights: %lld points, at most %.4f m between the mesh and height()\n", (long long)tried, worst);
     check(worst < 0.005, "The ground height differs from the mesh");
 }

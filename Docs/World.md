@@ -137,12 +137,12 @@
 be::world::Generator world(seed);
 be::world::mesh::Mesher mesher(world);
 const auto tile = mesher.build(be::world::mesh::tileAt(chunk, 0)); // 顶点、索引、按地表材质分的绘制范围
-const float y = mesher.height(position);                           // 地面海拔，和 level 0 的网格严格一致
-const auto plots = mesher.plots(chunk);                            // 地块和楼的摆放位置
+const float y = tile.height(x, z);                                 // 地面海拔，和这块网格严格一致，任何线程都能查
+for (const auto& plot : tile.plots) { /* 地块和楼的摆放位置 */ }
 ```
 
 - 坐标：米，+X 东、+Y 上、+Z 南（右手系），x 和 z 从瓦片西南角量起，瓦片占 x 从 0 到边长、z 从负的边长到 0；y 是海拔。
-- 线程：`Generator` 和 `Mesher` 都带缓存、不加锁，一个世界对象同一时间只能由一个线程用，包括只读的查询。要并行就给每个线程各自的 `Generator`，同一个种子算出的结果完全相同。返回的数据都是值，不引用世界对象，可以交给别的线程。
+- 线程：`Generator` 和 `Mesher` 都带缓存、不加锁，一个世界对象同一时间只能由一个线程用，包括只读的查询。要并行就给每个线程各自的 `Generator`，同一个种子算出的结果完全相同。返回的瓦片不引用世界对象，可以交给别的线程；`TileMesh::height` 和 `deck` 只读瓦片自己带的数据，几个线程同时查、后台同时在生成都没问题。`Mesher::height` 和 `deck` 是同样的答案，但要用世界对象，只能在后台线程里调。
 - 细节级别：
 
 | 级别 | 瓦片边长 | 格距 | 内容 |

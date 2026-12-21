@@ -21,8 +21,8 @@
 // level and does not depend on the tile.
 //
 // Threads: a Generator, and so a Mesher over it, belongs to one thread at a
-// time. Everything returned is a value of its own: it holds no pointer into
-// the generator and may go to another thread. The first tile of an area
+// time. What they return holds no pointer into the generator and may go to
+// another thread; a finished tile may be read by several at once. The first tile of an area
 // takes a second or so, because its roads need the settlements far around.
 namespace be::world::mesh {
 
@@ -85,19 +85,6 @@ struct Range {
     float radius = 0;
 };
 
-// Texture coordinates are metres from the tile's origin, `uv` = (x, z), so a
-// texture runs on across tiles when its repeat divides 64 m. On Asphalt, Lane
-// and Ballast `uv1` holds metres to the right of the centre line and metres
-// along the road, for lane markings and tracks; on rivers the same downstream,
-// and zero on lakes and the sea. Tangents point east. Vertex colour is white.
-struct TileMesh {
-    Tile tile;
-    std::vector<Vertex> vertices;
-    std::vector<uint32_t> indices;
-    std::vector<Range> ranges;
-    glm::vec3 minimum{}, maximum{};
-};
-
 // A building plot as it lies in a chunk. Every plot belongs to exactly one:
 // the chunk its centre lies in.
 struct Placement {
@@ -113,6 +100,29 @@ struct Placement {
     // Height of the levelled plot, the same as centre.y: that of the street
     // at the front door.
     float ground = 0;
+};
+
+// Texture coordinates are metres from the tile's origin, `uv` = (x, z), so a
+// texture runs on across tiles when its repeat divides 64 m. On Asphalt, Lane
+// and Ballast `uv1` holds metres to the right of the centre line and metres
+// along the road, for lane markings and tracks; on rivers the same downstream,
+// and zero on lakes and the sea. Tangents point east. Vertex colour is white.
+struct TileMesh {
+    Tile tile;
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<Range> ranges;
+    glm::vec3 minimum{}, maximum{};
+    std::vector<Placement> plots; // At level 0, the plots of the chunk.
+
+    // Height of the ground under a point of the tile, as its solid triangles
+    // lie, and of a bridge deck over it. They read only what the tile keeps,
+    // so any thread may ask, without the generator and while it works. Points
+    // outside the tile read as its nearest edge.
+    [[nodiscard]] float height(float x, float z) const;
+    bool deck(float x, float z, float& height) const;
+
+    std::shared_ptr<const Patch> ground; // Never changes once a tile has it.
 };
 
 class Mesher {

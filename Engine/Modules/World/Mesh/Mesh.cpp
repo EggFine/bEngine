@@ -62,11 +62,11 @@ float Mesher::height(const WorldPos& at) {
     return float(ground(at.chunk)->at({double(at.x) / 10, double(at.z) / 10}));
 }
 
-bool Mesher::deck(const WorldPos& at, float& height) {
-    trim();
-    const glm::dvec2 q(double(at.x) / 10, double(at.z) / 10);
+namespace {
+
+bool deckOver(const Patch& p, glm::dvec2 q, float& height) {
     bool found = false;
-    for (const Deck& d : bare(at.chunk)->features.decks) {
+    for (const Deck& d : p.features.decks) {
         if (!contains(d.ring(), q)) continue;
         const float h = float(d.height(q));
         height = found ? std::max(height, h) : h;
@@ -74,6 +74,22 @@ bool Mesher::deck(const WorldPos& at, float& height) {
     }
     return found;
 }
+
+glm::dvec2 within(const Patch& p, float x, float z) {
+    const double size = p.metres() * Patch::Cells;
+    return {std::clamp(double(x), 0.0, size), std::clamp(-double(z), 0.0, size)};
+}
+
+} // namespace
+
+bool Mesher::deck(const WorldPos& at, float& height) {
+    trim();
+    return deckOver(*bare(at.chunk), {double(at.x) / 10, double(at.z) / 10}, height);
+}
+
+float TileMesh::height(float x, float z) const { return ground ? float(ground->at(within(*ground, x, z))) : 0; }
+
+bool TileMesh::deck(float x, float z, float& height) const { return ground && deckOver(*ground, within(*ground, x, z), height); }
 
 std::vector<Placement> Mesher::plots(ChunkPos c) {
     trim();
