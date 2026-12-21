@@ -1,9 +1,12 @@
 #include "Core/Deterministic.hpp"
 #include "Modules/Building/Building.hpp"
+#include "Modules/Building/Text.hpp"
 #include "Modules/Building/Validate.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 
@@ -64,9 +67,27 @@ void breakages() {
     broken(Rule::Storey, [](Building& b) { b.entrances.clear(); });
 }
 
+// Writes sample buildings as text for Tools/BuildingPlans.py to draw.
+int plans(const std::filesystem::path& dir) {
+    std::filesystem::create_directories(dir);
+    const Plot plots[] = {{300 * Grid, 140 * Grid, 0}, {420 * Grid, 160 * Grid, 0}, {560 * Grid, 150 * Grid, 0}};
+    int written = 0;
+    for (uint64_t seed = 1; seed <= 6; ++seed) {
+        const Request req{plots[seed % 3], Kind::WalkUp, be::det::child(seed, 1), be::det::child(seed, 2)};
+        const Building b = generate(req);
+        if (b.empty()) continue;
+        std::ofstream out(dir / std::format("{}_{:02}.txt", name(req.kind), seed));
+        write(out, b);
+        ++written;
+    }
+    std::printf("Wrote %d plans to %s\n", written, dir.string().c_str());
+    return written > 0 ? 0 : 1;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--plans") return plans(argv[2]);
     try {
         check(generatorVersion() == GeneratorVersion, "Version");
         check(generate({{150 * Grid, 80 * Grid, 0}, Kind::WalkUp, 1, 1}).empty(), "Too shallow a plot stays empty");

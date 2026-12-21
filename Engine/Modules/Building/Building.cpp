@@ -7,7 +7,7 @@ Building generateWalkUp(const Request&);
 uint32_t generatorVersion() { return GeneratorVersion; }
 
 const char* name(RoomType t) {
-    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall"};
+    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining"};
     return int(t) < RoomTypes ? names[int(t)] : "?";
 }
 
