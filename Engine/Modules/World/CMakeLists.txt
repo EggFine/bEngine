@@ -10,3 +10,8 @@ bengine_target(bEngineWorld)
 add_executable(bEngineWorldMap EXCLUDE_FROM_ALL Map.cpp)
 target_link_libraries(bEngineWorldMap PRIVATE bEngine::World)
 bengine_target(bEngineWorldMap)
+
+# Meshes need glm and the renderer's vertex layout.
+if(BENGINE_3D)
+    add_subdirectory(Mesh)
+endif()
