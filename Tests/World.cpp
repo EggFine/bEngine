@@ -151,7 +151,7 @@ void links() {
     // Every link owned by a 21 by 21 cell window, about 65 km on a side.
     constexpr int64_t cells = 10;
     std::array<int64_t, LinkKindCount> count{}, metres{};
-    int64_t bridges = 0, culverts = 0, tunnels = 0, steepest = 0, inDistricts = 0, totalPoints = 0, latticeMetres = 0;
+    int64_t bridges = 0, culverts = 0, tunnels = 0, steepest = 0, inDistricts = 0, inForeign = 0, totalPoints = 0, latticeMetres = 0;
     Unions roads;
     std::vector<uint64_t> inner;
     for (int64_t z = -cells; z <= cells; ++z)
@@ -163,8 +163,10 @@ void links() {
                 if (l->kind != LinkKind::Rail) roads.join(l->from, l->to);
                 check(l->points.size() >= 2 && l->from < l->to, "A link has fewer than two points");
                 for (size_t i = 0; i < l->points.size(); ++i)
-                    if (i > 0 && i + 1 < l->points.size())
+                    if (i > 0 && i + 1 < l->points.size()) {
                         inDistricts += g.superblock(be::world::floorDiv(l->points[i].gx, SuperblockSize), be::world::floorDiv(l->points[i].gz, SuperblockSize)).built;
+                        inForeign += g.foreign(l->points[i].gx, l->points[i].gz, l->from, l->to);
+                    }
                 totalPoints += l->points.size();
                 for (size_t i = 0; i + 1 < l->points.size(); ++i) {
                     const LinkPoint &a = l->points[i], &b = l->points[i + 1];
@@ -200,7 +202,9 @@ void links() {
                 double(metres[0] + metres[1]) / 1e4 / area, double(metres[0]) / 1e4 / area, double(metres[2]) / 1e4 / area,
                 (long long)apart, inner.size());
     check(apart == 0, "Settlements are not all connected by road");
-    std::printf("Link vertices inside built districts after trimming the ends: %lld of %lld\n", (long long)inDistricts, (long long)totalPoints);
+    std::printf("Link vertices inside built districts after trimming the ends: %lld of %lld, %lld of them in towns the link does not serve\n",
+                (long long)inDistricts, (long long)totalPoints, (long long)inForeign);
+    check(inDistricts * 100 < totalPoints, "Links run over built districts");
     const int64_t allMetres = metres[0] + metres[1] + metres[2];
     std::printf("Link length running exactly along lattice directions: %.1f%%\n", 100.0 * double(latticeMetres) / double(allMetres));
     check(latticeMetres * 4 < allMetres, "Most links still follow the search lattice");
@@ -541,7 +545,7 @@ void determinism() {
                 if (s.kind == SettlementKind::Village)
                     for (const Plot& p : g.village(s).plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x99146f83ee675e71ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x54f0a50a9afc066aull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {

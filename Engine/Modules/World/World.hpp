@@ -18,7 +18,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 10;
+inline constexpr uint32_t GeneratorVersion = 11;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -161,6 +161,9 @@ public:
     void latticeNode(int64_t i, int64_t j, int64_t& x, int64_t& z);
     // The streets, blocks and plots of one lattice cell; empty outside towns.
     const Superblock& superblock(int64_t i, int64_t j);
+    // Whether a point lies in a built district of a town other than the two
+    // given settlements.
+    bool foreign(int64_t gx, int64_t gz, uint64_t a, uint64_t b);
     // The lanes and houses of a village, in the same form as a superblock.
     const Superblock& village(const Settlement&);
     // Villages whose lanes and houses may reach into a rectangle of decimetres.

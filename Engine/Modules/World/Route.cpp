@@ -18,13 +18,17 @@ constexpr Rule rules[LinkKindCount] = {
     {1000, 10, 14}, // Rail: flat is worth a long way round.
 };
 
+// Extra cost per unit of length inside another town's district: dearer than
+// water, so lines go round towns they do not serve.
+constexpr int64_t BypassCost = 40;
+
 // How deep below the ground the line may run before it is a tunnel, and how
 // high a bridge deck stands over the water.
 constexpr int32_t TunnelDepth = 1500, BridgeClearance = 600;
 
 } // namespace
 
-std::vector<LinkPoint> route(Generator& g, LinkKind kind, int64_t ax, int64_t az, int64_t bx, int64_t bz) {
+std::vector<LinkPoint> route(Generator& g, LinkKind kind, int64_t ax, int64_t az, int64_t bx, int64_t bz, uint64_t keyA, uint64_t keyB) {
     const Rule rule = rules[int(kind)];
     const int32_t grade = MaxGrade[int(kind)];
     // A lattice fixed to the world, so links that meet near a settlement share
@@ -40,6 +44,13 @@ std::vector<LinkPoint> route(Generator& g, LinkKind kind, int64_t ax, int64_t az
     const int64_t start = nearest(ax, az), goal = nearest(bx, bz);
     // Heights with the lowest bit marking water.
     std::vector<int32_t> heights(size_t(w * h), INT32_MIN);
+    // Districts of other towns: the line goes round them.
+    std::vector<int8_t> foreign(size_t(w * h), -1);
+    const auto through = [&](int64_t i) {
+        int8_t& f = foreign[size_t(i)];
+        if (f < 0) f = int8_t(g.foreign((x0 + i % w) * rule.step, (z0 + i / w) * rule.step, keyA, keyB));
+        return f != 0;
+    };
     const auto height = [&](int64_t i) {
         int32_t& v = heights[size_t(i)];
         if (v == INT32_MIN) {
@@ -77,6 +88,7 @@ std::vector<LinkPoint> route(Generator& g, LinkKind kind, int64_t ax, int64_t az
             int64_t step = run + climb / 2;
             if (permille > grade) step += run * rule.steep * (permille - grade) / grade;
             if ((hn & 1) || (hi & 1)) step += run * rule.water;
+            if (through(n)) step += run * BypassCost;
             if (cost[size_t(i)] + step < cost[size_t(n)]) {
                 cost[size_t(n)] = cost[size_t(i)] + step;
                 parent[size_t(n)] = i;
@@ -92,7 +104,7 @@ std::vector<LinkPoint> route(Generator& g, LinkKind kind, int64_t ax, int64_t az
     }
     points.push_back({ax, az, 0, 0});
     std::ranges::reverse(points);
-    return profile(g, kind, smooth(g, kind, std::move(points)));
+    return profile(g, kind, smooth(g, kind, std::move(points), keyA, keyB));
 }
 
 namespace {
@@ -110,14 +122,15 @@ constexpr int32_t Straying[LinkKindCount] = {500, 300, 300};
 // A straight run from a to b can replace the lattice path between them when
 // it climbs within the grade limit, the ground under it stays near a straight
 // slope, and it meets water only where the path did.
-bool straight(Generator& g, LinkKind kind, const LinkPoint& a, const LinkPoint& b, bool wetPath) {
+bool straight(Generator& g, LinkKind kind, const LinkPoint& a, const LinkPoint& b, bool wetPath, uint64_t keyA, uint64_t keyB) {
     const int64_t dx = b.gx - a.gx, dz = b.gz - a.gz;
     const int64_t run = std::max<int64_t>(1, int64_t(isqrt(uint64_t(dx * dx + dz * dz))));
     const Ground ga = ground(g, a.gx, a.gz), gb = ground(g, b.gx, b.gz);
     if (int64_t(std::abs(gb.height - ga.height)) * 1000 > int64_t(MaxGrade[int(kind)]) * run * 10) return false;
     for (int64_t t = 250; t < run; t += 250) {
-        const Ground s = ground(g, a.gx + dx * t / run, a.gz + dz * t / run);
-        if (s.water && !wetPath) return false;
+        const int64_t x = a.gx + dx * t / run, z = a.gz + dz * t / run;
+        const Ground s = ground(g, x, z);
+        if ((s.water && !wetPath) || g.foreign(x, z, keyA, keyB)) return false;
         const int64_t line = ga.height + (int64_t(gb.height) - ga.height) * t / run;
         if (std::abs(s.height - line) > Straying[int(kind)]) return false;
     }
@@ -126,7 +139,7 @@ bool straight(Generator& g, LinkKind kind, const LinkPoint& a, const LinkPoint& 
 
 } // namespace
 
-std::vector<LinkPoint> smooth(Generator& g, LinkKind kind, std::vector<LinkPoint> path) {
+std::vector<LinkPoint> smooth(Generator& g, LinkKind kind, std::vector<LinkPoint> path, uint64_t keyA, uint64_t keyB) {
     if (path.size() < 3) return path;
     // Pull the string: from each kept point, the furthest lattice point that a
     // straight run can reach.
@@ -140,21 +153,24 @@ std::vector<LinkPoint> smooth(Generator& g, LinkKind kind, std::vector<LinkPoint
         // succeed further on.
         for (size_t j = i + 2, misses = 0; j < path.size() && misses < 4; ++j) {
             wetPath = wetPath || wet[j];
-            if (straight(g, kind, path[i], path[j], wetPath)) best = j, misses = 0;
+            if (straight(g, kind, path[i], path[j], wetPath, keyA, keyB)) best = j, misses = 0;
             else ++misses;
         }
         kept.push_back(path[best]);
         i = best;
     }
     // Cut each corner three times (Chaikin), which rounds the bends into
-    // curves. A cut that would put the road in water keeps the corner.
+    // curves. A cut that would put the road in water or in another town
+    // keeps the corner.
     for (int round = 0; round < 3; ++round) {
         std::vector<LinkPoint> next{kept.front()};
         for (size_t i = 1; i + 1 < kept.size(); ++i) {
             const LinkPoint &p = kept[i - 1], &c = kept[i], &n = kept[i + 1];
             const LinkPoint in{c.gx + (p.gx - c.gx) / 4, c.gz + (p.gz - c.gz) / 4, 0, 0};
             const LinkPoint out{c.gx + (n.gx - c.gx) / 4, c.gz + (n.gz - c.gz) / 4, 0, 0};
-            if (!ground(g, c.gx, c.gz).water && (ground(g, in.gx, in.gz).water || ground(g, out.gx, out.gz).water)) next.push_back(c);
+            const bool drowns = !ground(g, c.gx, c.gz).water && (ground(g, in.gx, in.gz).water || ground(g, out.gx, out.gz).water);
+            const bool town = !g.foreign(c.gx, c.gz, keyA, keyB) && (g.foreign(in.gx, in.gz, keyA, keyB) || g.foreign(out.gx, out.gz, keyA, keyB));
+            if (drowns || town) next.push_back(c);
             else next.push_back(in), next.push_back(out);
         }
         next.push_back(kept.back());

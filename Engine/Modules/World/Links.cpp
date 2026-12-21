@@ -89,11 +89,15 @@ const Link& Generator::routed(const Pair& p) {
     l.kind = p.kind;
     l.from = p.a.key;
     l.to = p.b.key;
-    l.points = route(*this, p.kind, p.a.gx, p.a.gz, p.b.gx, p.b.gz);
+    l.points = route(*this, p.kind, p.a.gx, p.a.gz, p.b.gx, p.b.gz, p.a.key, p.b.key);
     // Inside a built district its arterials carry the traffic: each end of
-    // the line stops where it enters the district, on the nearest corner of
+    // the line stops where it leaves the district, on the nearest corner of
     // the arterial lattice.
-    const auto built = [&](const LinkPoint& q) { return urbanCell(floorDiv(q.gx, SuperblockSize), floorDiv(q.gz, SuperblockSize)).built; };
+    // Built districts of the settlement at either end.
+    const auto own = [&](const LinkPoint& q, uint64_t settlement) {
+        const UrbanCell& c = urbanCell(floorDiv(q.gx, SuperblockSize), floorDiv(q.gz, SuperblockSize));
+        return c.built && c.settlement == settlement;
+    };
     const auto corner = [&](const LinkPoint& inside, const LinkPoint& outside) {
         LinkPoint best = inside;
         int64_t nearest = INT64_MAX;
@@ -106,9 +110,14 @@ const Link& Generator::routed(const Pair& p) {
         }
         return best;
     };
-    size_t first = 0, last = l.points.size();
-    while (first < last && built(l.points[first])) ++first;
-    while (last > first && built(l.points[last - 1])) --last;
+    // Each end is cut after the last point in its own town's districts, so a
+    // line through a patchy suburb does not run on over the built parts.
+    const size_t n = l.points.size();
+    size_t first = 0, last = n;
+    for (size_t i = 0; i < n / 2; ++i)
+        if (own(l.points[i], p.a.key)) first = i + 1;
+    for (size_t i = n; i-- > n / 2;)
+        if (own(l.points[i], p.b.key)) last = i;
     if (first < last && (first > 0 || last < l.points.size())) {
         std::vector<LinkPoint> kept;
         if (first > 0) kept.push_back(corner(l.points[first - 1], l.points[first]));

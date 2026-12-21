@@ -325,6 +325,11 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
     return superblocks_.emplace(key, std::move(sb)).first->second;
 }
 
+bool Generator::foreign(int64_t gx, int64_t gz, uint64_t a, uint64_t b) {
+    const UrbanCell& c = urbanCell(floorDiv(gx, SuperblockSize), floorDiv(gz, SuperblockSize));
+    return c.built && c.settlement != a && c.settlement != b;
+}
+
 void Generator::measure(Street& s) {
     const int64_t dx = s.bx - s.ax, dz = s.bz - s.az;
     const int64_t run = std::max<int64_t>(1, int64_t(isqrt(uint64_t(dx * dx + dz * dz))));
