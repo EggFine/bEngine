@@ -3,6 +3,7 @@
 #include "Modules/Building/Text.hpp"
 #include "Modules/Building/Validate.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -70,7 +71,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x7725667a5737fe7e;
+    constexpr uint64_t expected = 0xbdecda9a5d45430f;
     std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -91,8 +92,46 @@ void timing() {
     uint64_t sink = 0;
     for (int i = 0; i < runs; ++i) sink ^= generate(req).floors.size();
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / runs;
-    std::printf("Six-storey walk-up with %zu households: %.2f ms to generate (%llu)\n", sample.households.size(), ms,
-                static_cast<unsigned long long>(sink));
+    const auto parts = std::chrono::steady_clock::now();
+    for (int i = 0; i < runs; ++i) sink ^= components(sample).size();
+    const double partMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - parts).count() / runs;
+    std::printf("Six-storey walk-up with %zu households: %.2f ms to generate, %.2f ms for its %zu parts (%llu)\n",
+                sample.households.size(), ms, partMs, components(sample).size(), static_cast<unsigned long long>(sink));
+}
+
+// Parts cover the model one to one: a part per standing wall piece, door,
+// window and flight, every box solid and every wall on the grid.
+void parts() {
+    for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt}) {
+        const Plot plot = kind == Kind::WalkUp ? Plot{420 * Grid, 160 * Grid, 0} : Plot{90 * Grid, 140 * Grid, bit(Side::Front)};
+        const Building b = generate({plot, kind, 3, 4});
+        const std::vector<Component> list = components(b);
+        std::array<int32_t, Parts> count{};
+        for (const Component& c : list) {
+            ++count[size_t(c.part)];
+            check(!c.box.empty() && c.bottom < c.top, std::format("Solid {} part", name(c.part)));
+        }
+        int32_t walls = 0, doors = 0, windows = 0;
+        for (const Floor& f : b.floors) {
+            for (const Wall& w : f.walls) {
+                walls += !w.removed;
+                check(w.x0 % Grid == 0 && w.y0 % Grid == 0 && w.x1 % Grid == 0 && w.y1 % Grid == 0, "Walls on the grid");
+            }
+            for (const Door& d : f.doors) doors += !f.walls[size_t(d.wall)].removed;
+            windows += int32_t(f.windows.size());
+        }
+        const auto n = [&](Part p) { return count[size_t(p)]; };
+        check(n(Part::BearingWall) + n(Part::Partition) == walls, "A part per wall piece");
+        check(n(Part::Door) + n(Part::Opening) + n(Part::Shutter) == doors, "A part per door");
+        check(n(Part::Window) == windows && n(Part::Stair) == int32_t(b.flights.size()), "A part per window and flight");
+        int32_t balconies = 0;
+        for (const Floor& f : b.floors) balconies += int32_t(f.balconies.size());
+        check(n(Part::Railing) == n(Part::Stair) + 3 * balconies, "Railings on three sides of each balcony");
+        std::string line = std::format("{} parts for a {}-storey {}:", list.size(), b.floors.size(), name(kind));
+        for (int p = 0; p < Parts; ++p)
+            if (count[size_t(p)]) line += std::format(" {} {}", name(Part(p)), count[size_t(p)]);
+        std::puts(line.c_str());
+    }
 }
 
 // The validator must catch each kind of broken plan, or a zero count means nothing.
@@ -176,6 +215,7 @@ int main(int argc, char** argv) {
         sweep(Kind::SelfBuilt, 4000);
         breakages();
         determinism();
+        parts();
         timing();
     } catch (const std::exception& e) {
         std::printf("Building tests failed: %s\n", e.what());

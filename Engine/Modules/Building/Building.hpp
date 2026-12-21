@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 12;
+inline constexpr uint32_t GeneratorVersion = 13;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -115,6 +115,7 @@ struct Balcony {
 
 struct Floor {
     int32_t level = 0;
+    int32_t elevation = 0, height = 2800; // Finished floor level and floor-to-floor height, millimetres.
     std::vector<Room> rooms;
     std::vector<Wall> walls;
     std::vector<Door> doors;
@@ -156,6 +157,25 @@ struct Building {
 
 // Empty when the plot cannot hold the kind.
 Building generate(const Request&);
+
+// Building parts for rendering and destruction: one entry per piece that can
+// be drawn as an instance and replaced on its own, so one wall piece is one
+// part. Derived from the semantic model on demand.
+enum class Part : uint8_t {
+    BearingWall, Partition, Slab, Roof, Parapet, Door, Opening, Shutter, Window, Stair, Railing, BalconySlab, Count
+};
+inline constexpr int Parts = int(Part::Count);
+const char* name(Part);
+
+struct Component {
+    Part part = Part::Slab;
+    int32_t floor = 0;
+    int32_t source = -1; // Index of the wall, door, window, room, flight or balcony it comes from.
+    Rect box;            // Plan extent in millimetres.
+    int32_t bottom = 0, top = 0; // Elevations in millimetres.
+    Side facing = Side::Front;   // Doors: the side the leaf swings to; windows and railings: outwards; stairs: up.
+};
+std::vector<Component> components(const Building&);
 
 // Splits the boundaries of a floor's rooms into wall pieces.
 void buildWalls(Floor&, int32_t exterior, int32_t interior);

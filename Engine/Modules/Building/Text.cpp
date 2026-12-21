@@ -15,7 +15,7 @@ void write(std::ostream& out, const Building& b) {
     for (const Rect& s : b.shafts) out << "shaft " << s.x0 << ' ' << s.y0 << ' ' << s.x1 << ' ' << s.y1 << '\n';
     for (const Flight& s : b.flights) out << "flight " << s.floor << ' ' << s.lower << ' ' << s.upper << '\n';
     for (const Floor& f : b.floors) {
-        out << "floor " << f.level << '\n';
+        out << "floor " << f.level << ' ' << f.elevation << ' ' << f.height << '\n';
         for (const Room& m : f.rooms)
             out << "room " << name(m.type) << ' ' << m.household << ' ' << m.box.x0 << ' ' << m.box.y0 << ' '
                 << m.box.x1 << ' ' << m.box.y1 << '\n';
@@ -48,7 +48,7 @@ uint64_t digest(const Building& b) {
     for (int32_t e : b.entrances) add(e);
     for (const Rect& s : b.shafts) rect(s);
     for (const Floor& f : b.floors) {
-        add(f.level);
+        add(f.level), add(f.elevation), add(f.height);
         for (const Room& m : f.rooms) add(int64_t(m.type)), add(m.household), rect(m.box);
         for (const Wall& w : f.walls)
             for (int64_t v : {w.x0, w.y0, w.x1, w.y1, w.thickness, w.low, w.high, int32_t(w.bearing), int32_t(w.removed)})

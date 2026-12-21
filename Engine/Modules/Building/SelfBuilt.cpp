@@ -122,6 +122,9 @@ Building generateSelfBuilt(const Request& req) {
     for (int32_t level = 0; level < h.storeys; ++level) {
         Floor& f = b.floors.emplace_back();
         f.level = level;
+        // A shop floor stands taller than the rooms above it.
+        f.height = level == 0 && h.shop ? 3300 : 3000;
+        f.elevation = level == 0 ? 0 : b.floors[size_t(level - 1)].elevation + b.floors[size_t(level - 1)].height;
         Layout l = storey(f, h, level, ox, oy, upper);
         if (!h.stairLeft) {
             for (Room& r : f.rooms) r.box = mirrored(r.box, ox, h.width);

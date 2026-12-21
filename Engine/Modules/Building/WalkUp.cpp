@@ -172,6 +172,8 @@ void storey(Building& b, const Design& d, const Request& req, int32_t level, int
     det::Rng rng(det::child(req.estate, 2));
     Floor& f = b.floors.emplace_back();
     f.level = level;
+    f.height = 2800;
+    f.elevation = level * f.height;
     std::vector<Pending> pending;
     for (int32_t u = 0; u < units; ++u) {
         const int32_t first = int32_t(b.households.size());
