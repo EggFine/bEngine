@@ -86,7 +86,7 @@ int32_t facadeWall(const Floor& f, int32_t room, Side side, Rect fp) {
     int32_t best = -1;
     for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
         const Wall& w = f.walls[size_t(i)];
-        if (!w.exterior() || (w.low != room && w.high != room)) continue;
+        if (!f.facade(w) || (w.low != room && w.high != room)) continue;
         const bool on = side == Side::Front ? !w.vertical() && w.y0 == fp.y0
                         : side == Side::Back ? !w.vertical() && w.y0 == fp.y1
                         : side == Side::Left ? w.vertical() && w.x0 == fp.x0
@@ -109,6 +109,12 @@ int32_t addDoorOn(Floor& f, int32_t w, int32_t from, int32_t to, int32_t width, 
     if (at == DoorAt::End) offset = length - width - margin;
     f.doors.push_back({w, offset, width, from, to, leaf});
     return int32_t(f.doors.size()) - 1;
+}
+
+int32_t addArch(Floor& f, int32_t a, int32_t b, int32_t most) {
+    const int32_t wall = findWall(f, a, b, 1100);
+    if (wall < 0) return -1;
+    return addDoorOn(f, wall, a, b, std::min(most, f.walls[size_t(wall)].length() - 4 * Grid), false, DoorAt::Middle);
 }
 
 int32_t addBalcony(Floor& f, int32_t room, Side side, const Building& b, int32_t depth) {
@@ -169,7 +175,7 @@ int32_t addWindow(Floor& f, int32_t room, int32_t width) {
     };
     for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
         const Wall& w = f.walls[size_t(i)];
-        if (!w.exterior() || (w.low != room && w.high != room)) continue;
+        if (!f.facade(w) || w.party || (w.low != room && w.high != room)) continue;
         const auto s = freeSpan(f, i);
         if (s.second - s.first < 6 * Grid) continue;
         if (best < 0 || score(i, s) > score(best, span)) best = i, span = s;

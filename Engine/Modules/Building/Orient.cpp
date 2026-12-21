@@ -41,9 +41,12 @@ struct Turn {
 // rotations, so the sides keep their order round the plot.
 Plot canonical(const Plot& plot, Side front) {
     const bool quarter = front == Side::Left || front == Side::Right;
-    Plot c{quarter ? plot.depth : plot.width, quarter ? plot.width : plot.depth, bit(Side::Front), 0};
-    for (int s = 0; s < 4; ++s)
-        if (plot.south == bit(Side(s))) c.south = bit(Side((s - int(front) + 4) % 4));
+    Plot c{quarter ? plot.depth : plot.width, quarter ? plot.width : plot.depth, 0, 0};
+    for (int s = 0; s < 4; ++s) {
+        const uint8_t turned = bit(Side((s - int(front) + 4) % 4));
+        if (plot.streets & bit(Side(s))) c.streets |= turned;
+        if (plot.south == bit(Side(s))) c.south = turned;
+    }
     return c;
 }
 
@@ -55,6 +58,7 @@ void orient(Building& b, Side front, const Plot& plot) {
     b.footprint = t.rect(b.footprint);
     for (Rect& s : b.shafts) s = t.rect(s);
     for (Floor& f : b.floors) {
+        for (Rect& r : f.outline) r = t.rect(r);
         for (Room& r : f.rooms) r.box = t.rect(r.box);
         std::vector<char> flipped(f.walls.size(), 0);
         for (size_t i = 0; i < f.walls.size(); ++i) {

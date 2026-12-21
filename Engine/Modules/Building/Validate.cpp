@@ -38,6 +38,8 @@ Least least(RoomType t) {
     case RoomType::Stair: return {1100, 0}; // A private straight stair in a self-built house.
     case RoomType::Shop: return {2400, 8'000'000};
     case RoomType::Arcade: return {2400, 0};
+    case RoomType::Courtyard: return {2100, 5'000'000}; // Enough sky for the rooms round it.
+    case RoomType::Yard: return {1000, 0};
     default: return {};
     }
 }
@@ -82,20 +84,40 @@ void checkDoors(const Floor& f, Report& rep) {
 }
 
 void checkRooms(const Building& b, const Floor& f, Report& rep) {
-    int64_t area = 0;
+    int64_t area = 0, covered = 0;
+    for (size_t i = 0; i < f.outline.size(); ++i) {
+        covered += f.outline[i].area();
+        if (f.outline[i].empty() || intersect(f.outline[i], b.plot) != f.outline[i])
+            rep.add(Rule::Tiling, std::format("floor {} outline {} leaves the plot", f.level, i));
+        for (size_t j = i + 1; j < f.outline.size(); ++j)
+            if (!intersect(f.outline[i], f.outline[j]).empty())
+                rep.add(Rule::Overlap, std::format("floor {} outlines {} and {}", f.level, i, j));
+    }
     for (size_t i = 0; i < f.rooms.size(); ++i) {
         const Rect& r = f.rooms[i].box;
         area += r.area();
-        if (r.empty() || intersect(r, b.footprint) != r)
-            rep.add(Rule::Tiling, std::format("floor {} room {} ({},{})-({},{}) outside the footprint ({},{})-({},{})", f.level, i,
-                                              r.x0, r.y0, r.x1, r.y1, b.footprint.x0, b.footprint.y0, b.footprint.x1,
-                                              b.footprint.y1));
+        int64_t inside = 0;
+        for (const Rect& o : f.outline) inside += intersect(r, o).area();
+        const bool house = !openAir(f.rooms[i].type);
+        if (r.empty() || inside != r.area() || (house && intersect(r, b.footprint) != r))
+            rep.add(Rule::Tiling, std::format("floor {} room {} ({},{})-({},{}) outside the outline", f.level, i, r.x0, r.y0, r.x1, r.y1));
         for (size_t j = i + 1; j < f.rooms.size(); ++j)
             if (!intersect(r, f.rooms[j].box).empty())
                 rep.add(Rule::Overlap, std::format("floor {} rooms {} and {}", f.level, i, j));
     }
-    if (area != b.footprint.area())
-        rep.add(Rule::Tiling, std::format("floor {} rooms cover {} of {} mm2", f.level, area, b.footprint.area()));
+    if (area != covered) rep.add(Rule::Tiling, std::format("floor {} rooms cover {} of {} mm2", f.level, area, covered));
+
+    // Nothing opens through a wall shared with the neighbours, but for the
+    // arches of an arcade; windows sit in the house's own facades.
+    const auto arcade = [&](int32_t r) { return r >= 0 && f.rooms[size_t(r)].type == RoomType::Arcade; };
+    for (const Window& w : f.windows)
+        if (w.wall >= 0 && w.wall < int32_t(f.walls.size()))
+            if (const Wall& wall = f.walls[size_t(w.wall)]; wall.party || !f.facade(wall))
+                rep.add(Rule::Window, std::format("floor {} window in a blind wall at ({},{})", f.level, wall.x0, wall.y0));
+    for (const Door& d : f.doors)
+        if (d.wall >= 0 && d.wall < int32_t(f.walls.size()))
+            if (const Wall& wall = f.walls[size_t(d.wall)]; wall.party && !arcade(wall.low) && !arcade(wall.high))
+                rep.add(Rule::Door, std::format("floor {} door through the neighbour's wall at ({},{})", f.level, wall.x0, wall.y0));
 
     for (size_t i = 0; i < f.rooms.size(); ++i) {
         const Room& room = f.rooms[i];
@@ -111,7 +133,7 @@ void checkRooms(const Building& b, const Floor& f, Report& rep) {
         for (const Window& w : f.windows) {
             if (w.wall < 0 || w.wall >= int32_t(f.walls.size())) continue;
             const Wall& wall = f.walls[size_t(w.wall)];
-            lit = lit || (wall.exterior() && touches(wall, int32_t(i)));
+            lit = lit || (f.facade(wall) && touches(wall, int32_t(i)));
         }
         if (!lit) rep.add(Rule::Window, std::format("floor {} {} {} has no outside window", f.level, name(t), i));
     }
@@ -147,9 +169,13 @@ void checkStructure(const Building& b, Report& rep) {
     }
     for (size_t i = 0; i < b.floors.size(); ++i)
         for (const Wall& w : b.floors[i].walls) {
-            if (w.exterior() && !w.bearing)
+            const Floor& f = b.floors[i];
+            if (f.facade(w) && !w.bearing)
                 rep.add(Rule::Bearing, std::format("floor {} outside wall at ({},{}) does not bear", i, w.x0, w.y0));
-            // Only an arcade's street side is open, and it is a beam.
+            if (w.fence && (w.bearing || !w.exterior() || f.facade(w)))
+                rep.add(Rule::Bearing, std::format("floor {} garden wall at ({},{}) is part of the house", i, w.x0, w.y0));
+            // Only an arcade's street side is open, and it is a beam; or the ground between two yards.
+            if (w.open && f.outdoors(w.low) && f.outdoors(w.high) && !w.exterior()) continue;
             const auto arcade = [&](int32_t r) {
                 return r >= 0 && r < int32_t(b.floors[i].rooms.size()) && b.floors[i].rooms[size_t(r)].type == RoomType::Arcade;
             };

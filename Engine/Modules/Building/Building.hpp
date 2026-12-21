@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 23;
+inline constexpr uint32_t GeneratorVersion = 24;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -53,7 +53,9 @@ struct Request {
     uint64_t estate = 0, building = 0;
 };
 
-enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Dining, Shop, Storage, Arcade, Count };
+enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Dining, Shop, Storage, Arcade, Courtyard, Yard, Count };
+// Spaces under the open sky. Walls towards them take windows like any facade.
+constexpr bool openAir(RoomType t) { return t == RoomType::Courtyard || t == RoomType::Yard; }
 inline constexpr int RoomTypes = int(RoomType::Count);
 const char* name(RoomType);
 
@@ -75,9 +77,11 @@ struct Wall {
     int32_t low = Outside, high = Outside;
     bool bearing = false; // Carries the floors above; never removed by a renovation.
     bool removed = false; // Knocked out by a renovation; kept so indices and saved changes still line up.
-    // No wall at all, as along the street side of an arcade: where it bears,
-    // a beam on columns at its ends carries the floor above.
+    // No wall at all, as along the street side of an arcade or between two
+    // parts of one yard: where it bears, a beam on columns carries the floor above.
     bool open = false;
+    bool party = false; // On the plot's edge against a neighbour: no windows, no doors.
+    bool fence = false; // A garden wall round a yard, lower than a storey and carrying nothing.
     bool exterior() const { return low == Outside || high == Outside; }
     bool vertical() const { return x0 == x1; }
     int32_t length() const { return (x1 - x0) + (y1 - y0); }
@@ -122,12 +126,19 @@ struct Balcony {
 struct Floor {
     int32_t level = 0;
     int32_t elevation = 0, height = 2800; // Finished floor level and floor-to-floor height, millimetres.
+    // What the storey covers, as rectangles that do not overlap: the ground
+    // floor with its yards, upper floors without the courtyards below them.
+    std::vector<Rect> outline;
     std::vector<Room> rooms;
     std::vector<Wall> walls;
     std::vector<Door> doors;
     std::vector<Window> windows;
     std::vector<Furniture> furniture;
     std::vector<Balcony> balconies;
+    // Past the outside walls, or in a courtyard or yard.
+    bool outdoors(int32_t room) const { return room == Outside || openAir(rooms[size_t(room)].type); }
+    // A wall of the building itself with the open air on one side.
+    bool facade(const Wall& w) const { return outdoors(w.low) != outdoors(w.high); }
 };
 
 // Who lives in a household: a placeholder for the family record narrative
@@ -171,7 +182,7 @@ struct Building {
     Refusal refusal = Refusal::None; // Set when the building is empty.
     Side front = Side::Front;        // The plot edge its main facade faces: living rooms, or the street door of a house.
     Rect plot;      // The plot itself, in its own coordinates.
-    Rect footprint; // Outside wall centre lines; balconies stand out past it.
+    Rect footprint; // The box round the building's outside walls. Balconies stand out past it, yards lie around it.
     std::vector<Floor> floors;
     std::vector<Household> households;
     std::vector<Flight> flights;
@@ -194,7 +205,7 @@ Building generate(const Request&);
 // part. Derived from the semantic model on demand.
 enum class Part : uint8_t {
     BearingWall, Partition, Slab, Roof, Parapet, Door, Opening, Shutter, Window, Stair, Railing, BalconySlab, Column, Beam,
-    Count
+    Fence, Gate, Paving, Count
 };
 inline constexpr int Parts = int(Part::Count);
 const char* name(Part);

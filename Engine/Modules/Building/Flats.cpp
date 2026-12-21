@@ -114,6 +114,10 @@ int32_t doorWidth(RoomType t) {
     }
 }
 
+RoomType unlit(RoomType t) {
+    return t == RoomType::Bedroom ? RoomType::Storage : t == RoomType::Living ? RoomType::Hall : t;
+}
+
 int32_t windowWidth(RoomType t) {
     switch (t) {
     case RoomType::Living: return 1800;

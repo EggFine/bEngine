@@ -44,6 +44,8 @@ Flat flat(Floor&, int32_t depth, const FlatDesign&, int32_t household, int32_t x
           int32_t oy);
 int32_t doorWidth(RoomType);
 int32_t windowWidth(RoomType);
+// What a room becomes when no wall of it can take a window.
+RoomType unlit(RoomType);
 // Picks the variations of a flat once its rows and rooms are known: where the
 // living room is, a dining room beside the hall, a bedroom off the living room.
 void vary(det::Rng&, FlatDesign&, bool living);

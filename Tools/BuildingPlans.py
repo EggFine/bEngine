@@ -26,6 +26,8 @@ ROOMS = {  # Fill colour, Chinese label, English label.
     "shop": ((214, 196, 236), "门面", "shop"),
     "storage": ((214, 214, 200), "杂物间", "storage"),
     "arcade": ((228, 228, 236), "骑楼廊道", "arcade"),
+    "courtyard": ((206, 232, 196), "天井", "courtyard"),
+    "yard": ((222, 236, 210), "院子", "yard"),
 }
 ITEMS = {  # Chinese label, English label.
     "bed": ("双人床", "bed"), "single_bed": ("单人床", "bed"), "wardrobe": ("衣柜", "wardrobe"),
@@ -100,6 +102,9 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
     fx0, fy0, fx1, fy1 = b["footprint"]
     for c in floor["balconies"]:  # Make room for balconies past the footprint.
         fx0, fy0, fx1, fy1 = min(fx0, c[2]), min(fy0, c[3]), max(fx1, c[4]), max(fy1, c[5])
+    for r in floor["rooms"]:  # And for yards.
+        x0, y0, x1, y1 = r["box"]
+        fx0, fy0, fx1, fy1 = min(fx0, x0), min(fy0, y0), max(fx1, x1), max(fy1, y1)
     w = int((fx1 - fx0) * SCALE) + 2 * MARGIN
     h = int((fy1 - fy0) * SCALE) + 2 * MARGIN + 30
     img = Image.new("RGB", (w, h), "white")
@@ -122,6 +127,11 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
     # Bearing walls black and to scale, partitions thin and grey.
     for wall in floor["walls"]:
         x0, y0, x1, y1, thick, low, high, bearing, removed = wall[:9]
+        if len(wall) > 11 and wall[11]:  # A garden wall.
+            g.line([p(x0, y0), p(x1, y1)], fill=(120, 150, 90), width=4)
+            continue
+        if len(wall) > 9 and wall[9] and not bearing:  # Open ground between two yards.
+            continue
         if len(wall) > 9 and wall[9]:  # An arcade's open front: a beam on two columns.
             g.line([p(x0, y0), p(x1, y1)], fill=(60, 80, 160), width=1)
             for cx, cy in ((x0, y0), (x1, y1)):
@@ -145,7 +155,7 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
         wi, offset, width, frm, to, leaf = door
         wall = floor["walls"][wi]
         a, c = along(wall, offset), along(wall, offset + width)
-        if wall[8]:
+        if wall[8] or (len(wall) > 9 and wall[9] and not wall[7]):
             continue
         g.line([p(*a), p(*c)], fill=(255, 255, 255), width=max(3, int(wall[4] * SCALE) + 1))
         if not leaf:

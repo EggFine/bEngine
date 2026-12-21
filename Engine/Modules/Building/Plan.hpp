@@ -22,6 +22,9 @@ int32_t facadeWall(const Floor&, int32_t room, Side, Rect footprint);
 // A door on a given wall, from the outside or between its two spaces. Returns
 // its index, or -1 when the wall is too short.
 int32_t addDoorOn(Floor&, int32_t wall, int32_t from, int32_t to, int32_t width, bool leaf, DoorAt at);
+// An opening without a leaf in the middle of the longest wall between the
+// spaces, up to `most` wide. Returns its index, or -1 when no wall fits one.
+int32_t addArch(Floor&, int32_t a, int32_t b, int32_t most);
 // A balcony `depth` deep along the room's wall on one face of the footprint,
 // with a door at one end of that wall. Returns its index, or -1 when the wall
 // is too short or the plot too shallow. Call before the room's window.
@@ -55,6 +58,8 @@ void orient(Building&, Side front, const Plot&);
 // unit with flats either side; it gets a narrow walk-up with one flat a floor.
 inline constexpr int32_t StairUnitWidth = 5400 + 2700 + 6000 + 2000;
 inline constexpr int32_t TenementWidth = 4500, TenementDepth = 5700;
+// The least yard kept behind a house for its back rooms' light.
+inline constexpr int32_t YardDepth = 1200;
 Building generateTenement(const Request&);
 // A shophouse needs the arcade and three rows behind it; a shallow one a
 // narrower arcade and two rows.
@@ -66,6 +71,22 @@ inline Building refuse(Refusal why) {
     b.refusal = why;
     return b;
 }
+
+// Covers the rest of the plot round a house with yards, as rooms of the
+// ground floor under the open sky, and sets the floor's outline. A yard the
+// front gate reaches is shared; one only the house leads to belongs to
+// `owner`. Call after the house's rooms and before buildWalls.
+void addYards(Building&, Floor& ground, int32_t owner);
+// Marks garden walls, the open side between two yards and walls against a
+// neighbour, once the walls are cut. For every floor of a house that fills its plot.
+void markPlotWalls(const Building&, Floor&, uint8_t streets);
+// The gates to the street and the house's back door, from the first of
+// `backs` that can take one. Call once the house's own doors are in place.
+void openYards(Building&, Floor& ground, uint8_t streets, std::span<const int32_t> backs);
+
+// Whether some arrangement of the room holds everything its use requires,
+// given the doors it has so far.
+bool holdsNeeds(Floor&, int32_t room, std::span<const Rect> shafts);
 
 // A random length in [low, high] on the grid.
 inline int32_t gridRange(det::Rng& rng, int32_t low, int32_t high) {

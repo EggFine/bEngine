@@ -18,12 +18,14 @@ void write(std::ostream& out, const Building& b) {
     for (const Flight& s : b.flights) out << "flight " << s.floor << ' ' << s.lower << ' ' << s.upper << '\n';
     for (const Floor& f : b.floors) {
         out << "floor " << f.level << ' ' << f.elevation << ' ' << f.height << '\n';
+        for (const Rect& o : f.outline)
+            out << "outline " << o.x0 << ' ' << o.y0 << ' ' << o.x1 << ' ' << o.y1 << '\n';
         for (const Room& m : f.rooms)
             out << "room " << name(m.type) << ' ' << m.household << ' ' << m.box.x0 << ' ' << m.box.y0 << ' '
                 << m.box.x1 << ' ' << m.box.y1 << '\n';
         for (const Wall& w : f.walls)
             out << "wall " << w.x0 << ' ' << w.y0 << ' ' << w.x1 << ' ' << w.y1 << ' ' << w.thickness << ' ' << w.low
-                << ' ' << w.high << ' ' << int(w.bearing) << ' ' << int(w.removed) << ' ' << int(w.open) << '\n';
+                << ' ' << w.high << ' ' << int(w.bearing) << ' ' << int(w.removed) << ' ' << int(w.open) << ' ' << int(w.party) << ' ' << int(w.fence) << '\n';
         for (const Door& d : f.doors)
             out << "door " << d.wall << ' ' << d.offset << ' ' << d.width << ' ' << d.from << ' ' << d.to << ' '
                 << int(d.leaf) << '\n';
@@ -54,10 +56,11 @@ uint64_t digest(const Building& b) {
     for (const Rect& s : b.shafts) rect(s);
     for (const Floor& f : b.floors) {
         add(f.level), add(f.elevation), add(f.height);
+        for (const Rect& r : f.outline) rect(r);
         for (const Room& m : f.rooms) add(int64_t(m.type)), add(m.household), rect(m.box);
         for (const Wall& w : f.walls)
             for (int64_t v : {w.x0, w.y0, w.x1, w.y1, w.thickness, w.low, w.high, int32_t(w.bearing), int32_t(w.removed),
-                               int32_t(w.open)})
+                               int32_t(w.open), int32_t(w.party), int32_t(w.fence)})
                 add(v);
         for (const Door& d : f.doors)
             for (int64_t v : {d.wall, d.offset, d.width, d.from, d.to, int32_t(d.leaf)}) add(v);

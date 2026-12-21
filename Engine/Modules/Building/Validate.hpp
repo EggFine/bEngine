@@ -13,7 +13,7 @@ enum class Rule : uint8_t {
     Reach,   // Every room of a flat can be reached from its entrance door.
     Window,  // Bedrooms and living rooms have a window on an outside wall.
     Overlap, // Rooms on a floor do not overlap.
-    Tiling,  // A floor's rooms cover the footprint exactly.
+    Tiling,  // A floor's rooms cover its outline exactly, inside the plot.
     Door,    // A door sits on a wall between the two spaces it connects.
     Storey,  // Every floor and every flat's front door can be reached from the street by stairs.
     Bearing, // Outside walls bear, and every bearing wall stands on bearing walls below.

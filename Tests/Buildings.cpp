@@ -210,7 +210,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x4b52bb5740e78596;
+    constexpr uint64_t expected = 0x7cab0145ddad2299;
     std::printf("Digest of 16 walk-ups, 8 self-built houses and 4 shophouses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -304,19 +304,28 @@ void parts() {
             ++count[size_t(c.part)];
             check(!c.box.empty() && c.bottom < c.top, std::format("Solid {} part", name(c.part)));
         }
-        int32_t walls = 0, doors = 0, windows = 0, beams = 0;
+        int32_t walls = 0, doors = 0, windows = 0, beams = 0, fences = 0;
+        int64_t roofed = 0, topped = 0; // Area of roofs, and of storeys with nothing built on them.
         for (const Floor& f : b.floors) {
             for (const Wall& w : f.walls) {
-                walls += !w.removed && !w.open;
-                beams += w.open;
+                walls += !w.removed && !w.open && !w.fence;
+                fences += w.fence;
+                beams += w.open && w.bearing;
                 check(w.x0 % Grid == 0 && w.y0 % Grid == 0 && w.x1 % Grid == 0 && w.y1 % Grid == 0, "Walls on the grid");
             }
             for (const Door& d : f.doors) doors += !f.walls[size_t(d.wall)].removed && !f.walls[size_t(d.wall)].open;
             windows += int32_t(f.windows.size());
         }
+        // Upper storeys stand on lower ones, so roofs cover the ground floor's rooms once over.
+        for (const Component& c : list)
+            if (c.part == Part::Roof) roofed += c.box.area();
+        for (const Room& r : b.floors[0].rooms)
+            if (!openAir(r.type)) topped += r.box.area();
+        check(roofed == topped, "Roofs cover every room below the sky once");
         const auto n = [&](Part p) { return count[size_t(p)]; };
+        check(n(Part::Fence) == fences, "A part per garden wall");
         check(n(Part::BearingWall) + n(Part::Partition) == walls, "A part per wall piece");
-        check(n(Part::Door) + n(Part::Opening) + n(Part::Shutter) == doors, "A part per door");
+        check(n(Part::Door) + n(Part::Opening) + n(Part::Shutter) + n(Part::Gate) == doors, "A part per door");
         check(n(Part::Window) == windows && n(Part::Stair) == int32_t(b.flights.size()), "A part per window and flight");
         check(n(Part::Beam) == beams && n(Part::Column) == 2 * beams, "A beam on two columns per open wall");
         check(kind != Kind::Shophouse || beams == 1, "A shophouse's arcade front is a beam");
@@ -373,6 +382,8 @@ void breakages() {
     });
     broken(Rule::Fitted, [](Building& b) { b.floors[3].furniture.clear(); });
     broken(Rule::Balcony, [](Building& b) { b.floors[1].balconies[0].box = b.floors[1].rooms[2].box; });
+    broken(Rule::Window, [](Building& b) { b.floors[1].walls[size_t(b.floors[1].windows[0].wall)].party = true; });
+    broken(Rule::Tiling, [](Building& b) { b.floors[1].outline[0].x1 += Grid; });
     broken(Rule::Removal, [](Building& b) {
         for (Wall& w : b.floors[1].walls) w.removed = w.removed || (w.bearing && !w.exterior());
     });

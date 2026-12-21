@@ -133,6 +133,11 @@ bool dropBalcony(Floor& f, int32_t room) {
 }
 } // namespace
 
+bool holdsNeeds(Floor& f, int32_t room, std::span<const Rect> shafts) {
+    std::vector<Furniture> any;
+    return arrange(f, room, 0, shafts, any) == 0;
+}
+
 void furnish(Floor& f, std::span<const Rect> shafts, std::span<const Household> households) {
     for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
         Room& room = f.rooms[size_t(r)];

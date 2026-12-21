@@ -15,7 +15,7 @@ const char* name(Refusal r) {
 }
 
 const char* name(RoomType t) {
-    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining", "shop", "storage", "arcade"};
+    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining", "shop", "storage", "arcade", "courtyard", "yard"};
     return int(t) < RoomTypes ? names[int(t)] : "?";
 }
 
@@ -72,7 +72,6 @@ Building generate(const Request& req) {
     const Side front = facing(req);
     Request turned = req;
     turned.plot = canonical(p, front);
-    if (!(p.streets & bit(front))) turned.plot.streets = 0;
     Building b;
     switch (req.kind) {
     case Kind::WalkUp: b = generateWalkUp(turned); break;

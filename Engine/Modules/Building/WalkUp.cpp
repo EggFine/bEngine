@@ -195,6 +195,7 @@ void storey(Building& b, const Design& d, const Request& req, int32_t level, int
         for (int32_t h = 0; h < d.flats; ++h)
             b.households.push_back({level, -1, det::child(req.building, uint64_t(first + h)), {}});
     }
+    f.outline = {b.footprint};
     buildWalls(f, BrickWall, Partition);
     // Brick walk-ups carry their slabs on cross walls: the envelope, walls
     // between flats and the stair, the bay walls of the south rooms and the
