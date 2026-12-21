@@ -58,6 +58,14 @@ Side facing(const Request& req) {
 }
 } // namespace
 
+PlotSize leastPlot(Kind kind) {
+    switch (kind) {
+    case Kind::WalkUp: return {TenementWidth, TenementDepth};
+    case Kind::Shophouse: return {TenementWidth, ShallowShophouse};
+    default: return {5400, 9000};
+    }
+}
+
 Building generate(const Request& req) {
     const Plot& p = req.plot;
     if (p.width <= 0 || p.depth <= 0 || p.width % Grid || p.depth % Grid) return refuse(Refusal::OffGrid);

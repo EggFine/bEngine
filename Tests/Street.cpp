@@ -82,16 +82,9 @@ bb::Request request(const bw::Superblock& sb, const bw::Plot& p) {
     r.plot.depth = p.depth * 100;
     const std::pair<uint8_t, bb::Side> sides[] = {
         {bw::Front, bb::Side::Front}, {bw::Right, bb::Side::Right}, {bw::Back, bb::Side::Back}, {bw::Left, bb::Side::Left}};
-    // South is -Z. Outward normals: front (dirZ, -dirX), right (dirX, dirZ),
-    // back (-dirZ, dirX), left (-dirX, -dirZ); the side whose normal has the
-    // most negative Z faces south.
-    const int32_t southward[] = {p.dirX, -p.dirZ, -p.dirX, p.dirZ};
-    int best = 0;
-    for (int k = 1; k < 4; ++k)
-        if (southward[k] > southward[best]) best = k;
     for (const auto& [world, local] : sides) {
         if (p.frontage & world) r.plot.streets |= bb::bit(local);
-        if (world == uint8_t(1 << best)) r.plot.south = bb::bit(local);
+        if (p.south & world) r.plot.south = bb::bit(local);
     }
     const int32_t block = blockOf(sb, p.gx, p.gz);
     r.estate = be::det::child(be::det::child(sb.settlement, uint64_t(sb.i), uint64_t(sb.j)), uint64_t(block + 1));
@@ -149,9 +142,11 @@ void street() {
                         const bool anyUnit = req.kind == bb::Kind::WalkUp &&
                                              (holds(req.plot.width, req.plot.depth) || holds(req.plot.depth, req.plot.width));
                         // A shophouse keeps its arcade on the main street, the plot's front.
-                        const bool could = req.kind == bb::Kind::Shophouse ? req.plot.south == bb::bit(bb::Side::Front) && req.plot.depth >= 8100
+                        const bb::PlotSize least = bb::leastPlot(req.kind);
+                        const bool stands = w >= least.width && d >= least.depth;
+                        const bool could = req.kind == bb::Kind::Shophouse ? stands && req.plot.south == bb::bit(bb::Side::Front)
                                            : anyUnit                        ? holds(w, d)
-                                                                            : (req.plot.streets & req.plot.south) != 0;
+                                                                            : stands && (req.plot.streets & req.plot.south);
                         if (could) {
                             ++t.sunnyCould;
                             t.sunny += b.front == sideOf(req.plot.south);

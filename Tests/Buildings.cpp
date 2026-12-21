@@ -102,6 +102,53 @@ struct Stats {
     }
 };
 
+// Adds one building's report to a tally, keeping the first example of each
+// rule and the first broken building for Tools/BuildingPlans.py.
+void collect(Report& all, const Report& rep, const std::string& where, const Building& b) {
+    for (size_t r = 0; r < size_t(Rules); ++r) {
+        all.violations[r] += rep.violations[r];
+        if (all.example[r].empty() && !rep.example[r].empty()) all.example[r] = std::format("{}: {}", where, rep.example[r]);
+    }
+    if (!all.first.empty() || rep.first.empty()) return;
+    all.first = std::format("{}: {}", where, rep.first);
+    std::filesystem::create_directories("out/buildings/failed");
+    std::ofstream out(std::format("out/buildings/failed/{}.txt", name(b.kind)));
+    write(out, b);
+}
+
+// Any plot at all: every size from too small to far too large, streets on any
+// edges and south on any side. A plot is refused only below the least size of
+// its kind, and whatever is built passes every rule.
+Report anywhere(Kind kind, int32_t plots) {
+    be::det::Rng rng(be::det::child(23, uint64_t(kind)));
+    Report all;
+    std::array<int32_t, size_t(Refusal::Count)> refused{};
+    int32_t built = 0;
+    for (int32_t i = 0; i < plots; ++i) {
+        // Half the plots close to the least sizes, where layouts are tightest.
+        const bool small = rng.chance(1, 2);
+        Plot plot{rng.range(30, small ? 120 : 700) * Grid, rng.range(40, small ? 160 : 500) * Grid, uint8_t(rng.below(16)),
+                  rng.chance(1, 5) ? uint8_t(0) : bit(Side(rng.below(4)))};
+        const Building b = generate({plot, kind, rng.next(), rng.next()});
+        if (b.empty()) {
+            ++refused[size_t(b.refusal)];
+            const PlotSize least = leastPlot(kind);
+            check(plot.width < least.width || plot.depth < least.depth || !(plot.streets & bit(Side::Front)),
+                  std::format("{} refuses a {}x{} plot", name(kind), plot.width, plot.depth));
+            continue;
+        }
+        ++built;
+        collect(all, validate(b), std::format("plot {}x{} streets {} south {}", plot.width, plot.depth, plot.streets, plot.south), b);
+    }
+    std::string why;
+    for (int r = 1; r < int(Refusal::Count); ++r)
+        if (refused[size_t(r)]) why += std::format(" {} {}", name(Refusal(r)), refused[size_t(r)]);
+    std::printf("Any plot, %s: %d plots, %d built, refused%s; %d violations\n", name(kind), plots, built, why.c_str(), all.total());
+    for (int r = 0; r < Rules; ++r)
+        if (all.violations[size_t(r)]) std::printf("  %-9s %d  %s\n", name(Rule(r)), all.violations[size_t(r)], all.example[size_t(r)].c_str());
+    return all;
+}
+
 // Generates buildings of a kind on plots of many sizes until `target`
 // households are checked, and fails on any hard-rule violation.
 void sweep(Kind kind, int32_t target) {
@@ -125,19 +172,7 @@ void sweep(Kind kind, int32_t target) {
             ++skipped;
             continue;
         }
-        const Report rep = validate(b);
-        for (int r = 0; r < Rules; ++r) {
-            all.violations[size_t(r)] += rep.violations[size_t(r)];
-            if (all.example[size_t(r)].empty() && !rep.example[size_t(r)].empty())
-                all.example[size_t(r)] = std::format("seed {}: {}", seed, rep.example[size_t(r)]);
-        }
-        if (all.first.empty() && !rep.first.empty()) {
-            all.first = std::format("seed {}: {}", seed, rep.first);
-            // Kept for Tools/BuildingPlans.py, to see what went wrong.
-            std::filesystem::create_directories("out/buildings/failed");
-            std::ofstream out(std::format("out/buildings/failed/{}.txt", name(kind)));
-            write(out, b);
-        }
+        collect(all, validate(b), std::format("seed {}", seed), b);
         households += int32_t(b.households.size());
         stats.add(b);
         for (const Household& h : b.households) {
@@ -175,7 +210,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0xd95c686517dd66bd;
+    constexpr uint64_t expected = 0x4b52bb5740e78596;
     std::printf("Digest of 16 walk-ups, 8 self-built houses and 4 shophouses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -418,6 +453,10 @@ int main(int argc, char** argv) {
         sweep(Kind::WalkUp, 10000);
         sweep(Kind::SelfBuilt, 4000);
         sweep(Kind::Shophouse, 4000);
+        std::string broken;
+        for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt, Kind::Shophouse})
+            if (const Report rep = anywhere(kind, 10000); rep.total()) broken = rep.first;
+        check(broken.empty(), "Hard rule broken on an arbitrary plot, " + broken);
         breakages();
         determinism();
         orientation();

@@ -39,6 +39,17 @@ std::vector<Wish> wishes(RoomType t) {
     }
 }
 
+// What a room becomes when no arrangement holds what its use requires. Baths,
+// kitchens and shops have no lesser use: the plan must give them the space.
+RoomType lesser(RoomType t) {
+    switch (t) {
+    case RoomType::Dining:
+    case RoomType::Living: return RoomType::Hall;
+    case RoomType::Bedroom: return RoomType::Storage;
+    default: return t;
+    }
+}
+
 // Standing against side `s` of the clear box at `along` from its low corner.
 Furniture against(int32_t room, FurnitureType type, Rect c, Side s, int32_t along) {
     const FurnitureSpec sp = spec(type);
@@ -54,8 +65,6 @@ Furniture against(int32_t room, FurnitureType type, Rect c, Side s, int32_t alon
 
 // Tries every wall of the room in a random order, corners first, and keeps the
 // first spot that fits and leaves the room passable.
-Side opposite(Side s) { return Side((uint8_t(s) + 2) % 4); }
-
 bool place(Floor& f, det::Rng& rng, int32_t room, FurnitureType type, std::vector<Furniture>& placed,
            std::span<const Rect> shafts) {
     const Rect c = clearBox(f.rooms[size_t(room)]);
@@ -85,26 +94,58 @@ bool place(Floor& f, det::Rng& rng, int32_t room, FurnitureType type, std::vecto
 
 } // namespace
 
+namespace {
+// Furnishes one room in the first of a few arrangements that holds everything
+// required, or the fullest. Returns how many required pieces are missing.
+int32_t arrange(Floor& f, int32_t r, uint64_t seed, std::span<const Rect> shafts, std::vector<Furniture>& best) {
+    // A first piece can stand where it leaves no room for a second one a
+    // small room also needs, so later attempts place them the other way round.
+    int32_t bestMissing = INT32_MAX;
+    const std::vector<Wish> list = wishes(f.rooms[size_t(r)].type);
+    for (uint64_t attempt = 0; attempt < 12 && bestMissing > 0; ++attempt) {
+        det::Rng rng(det::child(seed, uint64_t(r) + (attempt << 32)));
+        std::vector<Wish> order = list;
+        if (attempt % 2 && order.size() > 1 && order[1].chance == 8) std::swap(order[0], order[1]);
+        std::vector<Furniture> placed;
+        int32_t missing = 0;
+        for (const Wish& w : order) {
+            if (!rng.chance(w.chance, 8)) continue;
+            const bool ok = place(f, rng, r, w.type, placed, shafts) ||
+                            (w.fallback != w.type && place(f, rng, r, w.fallback, placed, shafts));
+            missing += !ok && w.chance == 8;
+        }
+        if (missing < bestMissing) bestMissing = missing, best = std::move(placed);
+    }
+    return bestMissing;
+}
+// Takes away a room's balcony and its door. Nothing but balconies refers to
+// doors added this late, so only their indices move.
+bool dropBalcony(Floor& f, int32_t room) {
+    for (size_t i = 0; i < f.balconies.size(); ++i) {
+        if (f.balconies[i].room != room) continue;
+        const int32_t door = f.balconies[i].door;
+        f.doors.erase(f.doors.begin() + door);
+        f.balconies.erase(f.balconies.begin() + std::ptrdiff_t(i));
+        for (Balcony& c : f.balconies) c.door -= c.door > door;
+        return true;
+    }
+    return false;
+}
+} // namespace
+
 void furnish(Floor& f, std::span<const Rect> shafts, std::span<const Household> households) {
     for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
-        const Room& room = f.rooms[size_t(r)];
+        Room& room = f.rooms[size_t(r)];
         if (room.household < 0) continue;
-        // A first piece can stand where it leaves no room for a second one a
-        // small room also needs, so try a few arrangements and keep the first
-        // that holds everything required.
+        const uint64_t seed = households[size_t(room.household)].seed;
         std::vector<Furniture> best;
-        int32_t bestMissing = INT32_MAX;
-        for (uint64_t attempt = 0; attempt < 8 && bestMissing > 0; ++attempt) {
-            det::Rng rng(det::child(households[size_t(room.household)].seed, uint64_t(r) + (attempt << 32)));
-            std::vector<Furniture> placed;
-            int32_t missing = 0;
-            for (const Wish& w : wishes(room.type)) {
-                if (!rng.chance(w.chance, 8)) continue;
-                const bool ok = place(f, rng, r, w.type, placed, shafts) ||
-                                (w.fallback != w.type && place(f, rng, r, w.fallback, placed, shafts));
-                missing += !ok && w.chance == 8;
-            }
-            if (missing < bestMissing) bestMissing = missing, best = std::move(placed);
+        // Doors, shafts and odd plot sizes can leave a room that cannot serve
+        // the use the plan had for it. It gives up its balcony door first, then
+        // takes a lesser use.
+        while (arrange(f, r, seed, shafts, best) > 0) {
+            if (dropBalcony(f, r)) continue;
+            if (lesser(room.type) == room.type) break;
+            room.type = lesser(room.type);
         }
         f.furniture.insert(f.furniture.end(), best.begin(), best.end());
     }

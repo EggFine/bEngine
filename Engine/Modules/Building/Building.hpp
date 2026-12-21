@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 22;
+inline constexpr uint32_t GeneratorVersion = 23;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -179,6 +179,12 @@ struct Building {
     std::vector<Rect> shafts;       // Pipe shafts through every floor, boxed into room corners.
     bool empty() const { return floors.empty(); }
 };
+
+// The smallest plot each kind can stand on, fronting a street on its front edge.
+struct PlotSize {
+    int32_t width = 0, depth = 0;
+};
+PlotSize leastPlot(Kind);
 
 // Empty, with the reason in `refusal`, when the plot cannot hold the kind.
 Building generate(const Request&);
