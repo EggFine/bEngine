@@ -20,6 +20,7 @@ int32_t Report::total() const {
 
 void Report::add(Rule r, std::string what) {
     ++violations[size_t(r)];
+    if (example[size_t(r)].empty()) example[size_t(r)] = what;
     if (first.empty()) first = std::format("{}: {}", name(r), what);
 }
 

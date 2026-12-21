@@ -1,0 +1,46 @@
+#pragma once
+
+#include "Modules/Building/Plan.hpp"
+
+// Flat layouts the walk-up units share: a flat is three rows across its
+// width, south rooms, a hall and north rooms. Not part of the public interface.
+namespace be::building {
+
+inline constexpr int32_t ShaftSize = 400;
+
+struct NorthRoom {
+    RoomType type;
+    int32_t width;
+};
+
+// One flat's plan in three rows: south rooms, the hall, north rooms. Each
+// flat has its own row depths, because the stair ties the two flats of a
+// landing to different constraints.
+struct FlatDesign {
+    int32_t width = 0;
+    int32_t south = 0, hallEnd = 0; // Depths from the front facade.
+    std::vector<int32_t> southBays;  // From the gable inwards.
+    std::vector<NorthRoom> north;
+};
+
+struct Flat {
+    int32_t household = 0, hall = -1;
+    std::vector<int32_t> south, north;
+    Rect shaft;
+};
+
+std::vector<NorthRoom> northRooms(det::Rng&, int32_t width);
+std::vector<int32_t> bays(det::Rng&, int32_t width, int32_t count, int32_t least);
+// Row depths for a flat whose hall meets the strip before the stair (`owner`)
+// or runs past the floor landing to the front door.
+void rows(det::Rng&, FlatDesign&, int32_t depth, int32_t landing, bool owner);
+int32_t addRoom(Floor&, RoomType, int32_t household, Rect box);
+// Lays a flat across [x0, x0 + width) with bays listed from the gable inwards.
+Flat flat(Floor&, int32_t depth, const FlatDesign&, int32_t household, int32_t x0, bool gableLeft, bool living,
+          int32_t oy);
+int32_t doorWidth(RoomType);
+int32_t windowWidth(RoomType);
+// Doors from the hall into every room of the flat; living and dining rooms get open arches.
+void connect(Floor&, det::Rng&, const Flat&);
+
+} // namespace be::building

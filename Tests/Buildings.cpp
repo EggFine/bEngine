@@ -35,13 +35,18 @@ void sweep(int32_t target) {
             continue;
         }
         const Report rep = validate(b);
-        for (int r = 0; r < Rules; ++r) all.violations[size_t(r)] += rep.violations[size_t(r)];
+        for (int r = 0; r < Rules; ++r) {
+            all.violations[size_t(r)] += rep.violations[size_t(r)];
+            if (all.example[size_t(r)].empty() && !rep.example[size_t(r)].empty())
+                all.example[size_t(r)] = std::format("seed {}: {}", seed, rep.example[size_t(r)]);
+        }
         if (all.first.empty() && !rep.first.empty()) all.first = std::format("seed {}: {}", seed, rep.first);
         households += int32_t(b.households.size());
         ++buildings;
     }
     std::printf("Walk-ups: %d buildings, %d households, %d plots too small\n", buildings, households, skipped);
-    for (int r = 0; r < Rules; ++r) std::printf("  %-8s %d\n", name(Rule(r)), all.violations[size_t(r)]);
+    for (int r = 0; r < Rules; ++r)
+        std::printf("  %-9s %d  %s\n", name(Rule(r)), all.violations[size_t(r)], all.example[size_t(r)].c_str());
     check(all.total() == 0, "Hard rule broken, " + all.first);
 }
 

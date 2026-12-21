@@ -4,6 +4,7 @@ add_library(bEngineBuilding STATIC EXCLUDE_FROM_ALL
     Building.cpp
     Walls.cpp
     WalkUp.cpp
+    Flats.cpp
     Validate.cpp
     Text.cpp
     Space.cpp

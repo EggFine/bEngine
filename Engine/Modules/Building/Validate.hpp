@@ -30,6 +30,7 @@ const char* name(Rule);
 struct Report {
     std::array<int32_t, Rules> violations{};
     std::string first; // The first violation found, for the test log.
+    std::array<std::string, Rules> example{}; // The first violation of each rule.
     int32_t total() const;
     void add(Rule, std::string what);
 };
