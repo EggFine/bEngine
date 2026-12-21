@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <filesystem>
 #include <format>
@@ -155,9 +156,89 @@ void street() {
     }
 }
 
+// Writes a square of a town or old city quarter, `size` decimetres across
+// around its centre, for Tools/StreetPlan.py: streets, blocks, every plot,
+// and the ground floor of each building generated on it, in plot millimetres.
+void map(const std::filesystem::path& dir) {
+    std::filesystem::create_directories(dir);
+    bw::Generator g(Seed);
+    const struct {
+        const char* name;
+        bw::Region region;
+        bw::SettlementKind kind;
+    } places[] = {{"old_city", bw::Region::OldCity, bw::SettlementKind::City}, {"town", bw::Region::Town, bw::SettlementKind::Town}};
+    constexpr int64_t size = 2600;
+    for (const auto& k : places) {
+        // Centred on the walk-up or town house plot nearest the town centre:
+        // a centre is often a square or a market with no homes on it.
+        const bw::Settlement* place = placesOf(g, k.region, k.kind, 1).front();
+        int64_t cx = place->gx, cz = place->gz, best = INT64_MAX;
+        const int64_t ci = bw::floorDiv(place->gx, bw::SuperblockSize), cj = bw::floorDiv(place->gz, bw::SuperblockSize);
+        for (int64_t j = cj - 2; j <= cj + 2; ++j)
+            for (int64_t i = ci - 2; i <= ci + 2; ++i)
+                for (const bw::Plot& p : g.superblock(i, j).plots) {
+                    const int64_t dx = p.gx - place->gx, dz = p.gz - place->gz;
+                    const bool ours = p.building == bw::BuildingType::WalkUp || p.building == bw::BuildingType::SelfBuilt;
+                    if (ours && dx * dx + dz * dz < best) best = dx * dx + dz * dz, cx = p.gx, cz = p.gz;
+                }
+        const int64_t x0 = cx - size / 2, z0 = cz - size / 2, x1 = x0 + size, z1 = z0 + size;
+        std::ofstream out(dir / std::format("{}.txt", k.name));
+        out << "window " << x0 << ' ' << z0 << ' ' << x1 << ' ' << z1 << '\n';
+        const int64_t i0 = bw::floorDiv(x0, bw::SuperblockSize), i1 = bw::floorDiv(x1, bw::SuperblockSize);
+        const int64_t j0 = bw::floorDiv(z0, bw::SuperblockSize), j1 = bw::floorDiv(z1, bw::SuperblockSize);
+        int plots = 0, built = 0;
+        for (int64_t j = j0 - 1; j <= j1 + 1; ++j)
+            for (int64_t i = i0 - 1; i <= i1 + 1; ++i) {
+                const bw::Superblock& sb = g.superblock(i, j);
+                if (!sb.built) continue;
+                for (const bw::Street& st : sb.streets)
+                    out << "street " << st.ax << ' ' << st.az << ' ' << st.bx << ' ' << st.bz << ' '
+                        << (st.kind == bw::StreetKind::Arterial ? "arterial" : st.kind == bw::StreetKind::Local ? "local" : "alley")
+                        << ' ' << st.width << '\n';
+                for (const bw::Block& bl : sb.blocks) {
+                    out << "block " << bw::name(bl.use);
+                    for (int e = 0; e < 4; ++e) out << ' ' << bl.x[size_t(e)] << ' ' << bl.z[size_t(e)];
+                    out << '\n';
+                }
+                for (const bw::Plot& p : sb.plots) {
+                    if (p.gx < x0 - 400 || p.gx > x1 + 400 || p.gz < z0 - 400 || p.gz > z1 + 400) continue;
+                    const bool ours = p.building == bw::BuildingType::WalkUp || p.building == bw::BuildingType::SelfBuilt;
+                    bb::Building b;
+                    if (ours) b = bb::generate(request(sb, p));
+                    ++plots, built += !b.empty();
+                    out << "plot " << p.gx << ' ' << p.gz << ' ' << p.dirX << ' ' << p.dirZ << ' ' << p.width << ' ' << p.depth << ' '
+                        << int(p.frontage) << ' ' << bw::name(p.building) << ' ' << int(!b.empty()) << '\n';
+                    if (b.empty()) continue;
+                    const bb::Floor& f = b.floors[0];
+                    for (const bb::Room& r : f.rooms)
+                        out << "room " << bb::name(r.type) << ' ' << r.box.x0 << ' ' << r.box.y0 << ' ' << r.box.x1 << ' ' << r.box.y1 << '\n';
+                    for (const bb::Wall& w : f.walls)
+                        if (!w.removed) out << "wall " << w.x0 << ' ' << w.y0 << ' ' << w.x1 << ' ' << w.y1 << ' ' << int(w.bearing) << '\n';
+                    // Doors as their span on the wall line; street doors marked apart.
+                    for (const bb::Door& d : f.doors) {
+                        const bb::Wall& w = f.walls[size_t(d.wall)];
+                        const int32_t a = d.offset, c = d.offset + d.width;
+                        const bool v = w.vertical();
+                        out << "door " << (v ? w.x0 : w.x0 + a) << ' ' << (v ? w.y0 + a : w.y0) << ' ' << (v ? w.x0 : w.x0 + c) << ' '
+                            << (v ? w.y0 + c : w.y0) << ' ' << int(d.from == bb::Outside || d.to == bb::Outside) << '\n';
+                    }
+                    if (b.floors.size() > 1)
+                        for (const bb::Balcony& c : b.floors[1].balconies)
+                            out << "balcony " << c.box.x0 << ' ' << c.box.y0 << ' ' << c.box.x1 << ' ' << c.box.y1 << '\n';
+                    out << "storeys " << b.floors.size() << '\n';
+                }
+            }
+        std::printf("Wrote %s: %d plots, %d buildings\n", k.name, plots, built);
+    }
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--map") {
+        map(argv[2]);
+        return 0;
+    }
     try {
         check(bb::generatorVersion() == bb::GeneratorVersion && bw::generatorVersion() == bw::GeneratorVersion, "Versions");
         street();

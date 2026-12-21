@@ -133,7 +133,8 @@ Building lay(const Request& req, bool tenement) {
     // A shop stands on the street line; a house keeps a yard in front.
     const int32_t ox = (plot.width - h.width) / 2 / Grid * Grid;
     const int32_t spare = plot.depth - h.depth();
-    const int32_t oy = h.shop ? 0 : spare - gridRange(rng, 0, std::min(spare, 600));
+    // A narrow walk-up in an old quarter stands on the street line too.
+    const int32_t oy = h.shop || h.tenement ? 0 : spare - gridRange(rng, 0, std::min(spare, 600));
     b.plot = {0, 0, plot.width, plot.depth};
     b.footprint = {ox, oy, ox + h.width, oy + h.depth()};
     const int32_t households = h.tenement ? h.storeys : h.split ? 2 : 1;
