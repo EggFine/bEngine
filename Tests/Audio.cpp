@@ -335,6 +335,20 @@ void crowds() {
     check(!full.playing(lost) && full.playing(kept) && full.stats().refused == 1, "Priority decides when the table is full");
 }
 
+void made() {
+    Mixer m;
+    for (int i = 0; i < 3 * Mixer::MaxMade; ++i) {
+        const auto id = m.play(tone(200 + float(i), .01f), {.gain = .1f});
+        check(id != 0, "Clips that were heard make room for new ones");
+        const auto h = listen(m, .02f);
+        check(!m.playing(id) && std::abs(top(h.left) - .05f) < .002f, "A clip made on the spot is heard in full");
+    }
+    for (int i = 0; i < Mixer::MaxMade; ++i) m.play(tone(200, .01f), {.gain = .1f});
+    check(m.play(tone(200, .01f), {}) == 0, "Only so many wait at once");
+    listen(m, .05f);
+    check(m.play(tone(200, .01f), {}) != 0, "And they are all given back, heard or refused");
+}
+
 void rooms_() {
     const auto click = noise(.004f, .9f);
     for (const auto& [name, room] : {std::pair{"street", rooms::Street}, {"small room", rooms::SmallRoom},
@@ -494,7 +508,7 @@ void cost() {
 int main() {
     for (const auto& [name, run] : std::initializer_list<std::pair<const char*, void (*)()>>{
              {"clips", clips}, {"plain", plain}, {"directions", directions}, {"movement", movement}, {"crowds", crowds},
-             {"rooms", rooms_}, {"loudness", loudness}, {"files", files}, {"threads", threads}, {"cost", cost}}) {
+             {"made", made}, {"rooms", rooms_}, {"loudness", loudness}, {"files", files}, {"threads", threads}, {"cost", cost}}) {
         std::printf("%s\n", name);
         run();
     }

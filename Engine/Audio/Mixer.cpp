@@ -32,6 +32,25 @@ Sound Mixer::play(const Play& p) {
     return id;
 }
 
+Sound Mixer::play(Clip&& made, Play how) {
+    how.clip = &made;
+    if (made.samples.empty() || !sane(how)) return 0;
+    if (how.placed && made.channels != 1) throw std::invalid_argument("Only mono clips can be placed in the world");
+    for (int i = 0; i < MaxMade; ++i) {
+        auto& slot = impl_->clips[size_t(i)];
+        if (slot.busy.load(std::memory_order_acquire)) continue;
+        slot.clip = std::move(made);
+        slot.busy.store(true, std::memory_order_relaxed);
+        how.clip = &slot.clip;
+        const Sound id = impl_->send({.kind = Command::Kind::Play, .id = impl_->last + 1, .made = i, .play = how});
+        if (id) impl_->last = id;
+        else slot.busy.store(false, std::memory_order_relaxed);
+        return id;
+    }
+    impl_->refused.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
 Sound Mixer::stream(const std::filesystem::path& path, const Play& how) {
     if (!sane(how)) return 0;
     VorbisFile file(path);

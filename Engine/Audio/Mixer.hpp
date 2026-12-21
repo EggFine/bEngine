@@ -62,7 +62,7 @@ struct MixerStats {
 class Mixer final {
 public:
     static constexpr int Rate = 48000, Block = 128;
-    static constexpr int MaxPlaying = 256, MaxHeard = 64, MaxStreams = 8;
+    static constexpr int MaxPlaying = 256, MaxHeard = 64, MaxStreams = 8, MaxMade = 320;
 
     Mixer();
     ~Mixer();
@@ -70,6 +70,9 @@ public:
     Mixer& operator=(const Mixer&) = delete;
 
     Sound play(const Play&);
+    // Plays a clip made for this one occasion, such as a computed footstep.
+    // The mixer keeps it until it has been heard. `how.clip` is ignored.
+    Sound play(Clip&& made, Play how);
     // Plays an Ogg Vorbis file while reading it. `clip` and the placement in
     // the world are ignored. Throws when the file cannot be opened.
     Sound stream(const std::filesystem::path& file, const Play& how);

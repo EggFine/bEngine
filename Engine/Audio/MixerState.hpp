@@ -15,6 +15,7 @@ struct Command {
     Kind kind{};
     Sound id = 0;
     int slot = -1; // Of the file being streamed, or the bus.
+    int made = -1; // Of a clip the mixer owns.
     float a = 0, b = 0;
     Play play;
     Listener listener;
@@ -58,10 +59,17 @@ struct FileSlot {
     void fill(size_t most);
 };
 
+// A clip handed over with the call that plays it. The callback marks it done,
+// and the owner's thread frees it when it needs the slot again.
+struct MadeSlot {
+    std::atomic<bool> busy{};
+    Clip clip;
+};
+
 struct Voice {
     Sound id = 0;
     Play play;
-    int file = -1;
+    int file = -1, made = -1;
     double at = 0;    // Frame in the clip, or fraction between two streamed frames.
     double wait = 0;  // Frames until it starts.
     float level = 0, slope = 0; // Fade in and out.
@@ -85,6 +93,7 @@ struct Mixer::Impl {
     Sound last = 0;
     std::mutex files;
     std::array<FileSlot, MaxStreams> slots;
+    std::array<MadeSlot, MaxMade> clips;
     std::atomic<int> refused{}, starved{}, playing{}, heard{};
     std::atomic<float> peak{}, duckLevel{};
     std::atomic<Sound> started{};
@@ -119,6 +128,7 @@ struct Mixer::Impl {
     void obey(const Command&) noexcept;
     void start(const Command&) noexcept;
     void finish(Voice&) noexcept;
+    void release(int file, int made) noexcept;
     Voice* find(Sound) noexcept;
     float reach(const Voice&) const noexcept;
     void choose() noexcept;

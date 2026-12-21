@@ -1,6 +1,6 @@
 # bEngine 声音
 
-声音分三层，按需要取用：
+声音分两层，按需要取用：
 
 | 目标 | 内容 | 依赖 |
 |---|---|---|
@@ -21,6 +21,12 @@ mixer.play({.clip = &step, .placed = true, .position = foot, .far = 40});
 auto rain = mixer.stream("Rain.ogg", {.bus = Bus::Ambience, .loop = true, .fadeIn = 2});
 mixer.room(rooms::Stairwell);
 mixer.stop(rain, 3);
+```
+
+现算出来的声音直接交给混音器，放完自动回收，不用自己留着：
+
+```cpp
+mixer.play(makeKnock(force), {.placed = true, .position = hit});
 ```
 
 坐标是右手系，单位是米，`Y` 向上，听者默认看向 `-Z`。

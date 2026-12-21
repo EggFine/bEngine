@@ -45,11 +45,16 @@ Voice* Mixer::Impl::find(Sound id) noexcept {
     return nullptr;
 }
 
+void Mixer::Impl::release(int file, int made) noexcept {
+    if (file >= 0) slots[size_t(file)].state.store(FileSlot::Done, std::memory_order_release);
+    if (made >= 0) clips[size_t(made)].busy.store(false, std::memory_order_release);
+}
+
 void Mixer::Impl::finish(Voice& v) noexcept {
-    if (v.file >= 0) slots[size_t(v.file)].state.store(FileSlot::Done, std::memory_order_release);
+    release(v.file, v.made);
     live[size_t(&v - voices.data())].store(0, std::memory_order_relaxed);
     v.id = 0;
-    v.file = -1;
+    v.file = v.made = -1;
 }
 
 void Mixer::Impl::start(const Command& c) noexcept {
@@ -57,6 +62,7 @@ void Mixer::Impl::start(const Command& c) noexcept {
     next.id = c.id;
     next.play = c.play;
     next.file = c.slot;
+    next.made = c.made;
     next.wait = double(std::max(c.play.delay, 0.f)) * Rate;
     if (c.play.placed && c.play.travel) {
         const Vec3 d = c.play.position - ears.position;
@@ -69,7 +75,7 @@ void Mixer::Impl::start(const Command& c) noexcept {
     auto& least = *std::ranges::min_element(voices, {}, [](const Voice& v) { return v.id ? v.score : -1e9f; });
     if (least.id && least.score >= next.score) {
         refused.fetch_add(1, std::memory_order_relaxed);
-        if (c.slot >= 0) slots[size_t(c.slot)].state.store(FileSlot::Done, std::memory_order_release);
+        release(c.slot, c.made);
     } else {
         if (least.id) finish(least);
         least = next;
