@@ -66,8 +66,10 @@ void build(Builder& b, const WallSpec& w) {
         }
     }
     const float base = metres(std::min(w.faces[0].base, w.faces[1].base));
-    if (w.capStart) b.quad(w.faces[0].surface, {-half, base, -t}, Z, Y, t * 2, top - base);
-    if (w.capEnd) b.quad(w.faces[0].surface, {half, base, t}, -Z, Y, t * 2, top - base);
+    // The bare end of a wall round the building is outside too.
+    const Surface end = w.faces[1].surface == Surface::Facade ? Surface::Facade : w.faces[0].surface;
+    if (w.capStart) b.quad(end, {-half, base, -t}, Z, Y, t * 2, top - base);
+    if (w.capEnd) b.quad(end, {half, base, t}, -Z, Y, t * 2, top - base);
     if (w.coping) {
         const float lip = .03f;
         b.box(Surface::Concrete, {-half - metres(w.copingStart), top, -t - lip},

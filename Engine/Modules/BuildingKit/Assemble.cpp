@@ -33,6 +33,8 @@ Surface lining(const Floor& f, int32_t space) {
     case RoomType::Kitchen:
     case RoomType::Bath: return Surface::Tile;
     case RoomType::Stair: return Surface::StairWall;
+    case RoomType::Courtyard:
+    case RoomType::Yard:
     case RoomType::Arcade: return Surface::Facade;
     default: return Surface::Plaster;
     }
@@ -42,6 +44,8 @@ Surface flooring(RoomType t) {
     case RoomType::Kitchen:
     case RoomType::Bath: return Surface::FloorWet;
     case RoomType::Stair:
+    case RoomType::Courtyard:
+    case RoomType::Yard:
     case RoomType::Arcade: return Surface::FloorStair;
     default: return Surface::FloorMain;
     }
@@ -153,7 +157,25 @@ struct Assembler {
             if (s.faces[0].surface != Surface::Facade && s.faces[1].surface != Surface::Facade) return;
             s.facadeOnly = true;
         }
-        stand(w, s, f.elevation, w.exterior() ? ShellReach : InsideReach);
+        stand(w, s, f.elevation, f.facade(w) || w.exterior() ? ShellReach : InsideReach);
+    }
+
+    // A garden wall, down to the street outside and to the paving within.
+    void fence(const Floor& f, const Component& c, const std::vector<Hole>& holes) {
+        const Wall& w = f.walls[size_t(c.source)];
+        WallSpec s = shell(f, c.source);
+        s.height = c.top - c.bottom - CopingHeight;
+        s.holes = holes;
+        // Gates reach up to the coping.
+        for (Hole& h : s.holes) h.top = std::min(h.top, s.height - 20);
+        for (int k = 0; k < 2; ++k) {
+            const bool high = w.vertical() == (k == 0);
+            WallSpec::Face& face = s.faces[size_t(k)];
+            face.surface = face.low = Surface::Facade;
+            if ((high ? w.high : w.low) == Outside) face.base = -(raised + options.footing), face.band = 0, face.low = Surface::Plinth;
+        }
+        s.coping = true;
+        stand(w, s, f.elevation, ShellReach);
     }
 
     void parapet(const Floor& f, const Component& c) {
@@ -162,7 +184,7 @@ struct Assembler {
         s.height = c.top - c.bottom - CopingHeight;
         for (int k = 0; k < 2; ++k) {
             const bool high = w.vertical() == (k == 0);
-            s.faces[size_t(k)].base = (high ? w.high : w.low) == Outside ? -SlabThickness : 0;
+            s.faces[size_t(k)].base = f.outdoors(high ? w.high : w.low) ? -SlabThickness : 0;
             s.faces[size_t(k)].surface = s.faces[size_t(k)].low = Surface::Facade;
         }
         // Only the walls round the roof carry it, so its corners are theirs.
@@ -171,7 +193,7 @@ struct Assembler {
             Corner k;
             for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
                 const Wall& o = f.walls[size_t(i)];
-                if (i == c.source || !o.exterior()) continue;
+                if (i == c.source || !f.facade(o)) continue;
                 const bool first = o.x0 == x && o.y0 == y, last = o.x1 == x && o.y1 == y;
                 if (!first && !last) continue;
                 if (o.vertical() == w.vertical()) k.on = o.thickness;
@@ -206,8 +228,8 @@ struct Assembler {
     }
     void floorPiece(const Floor& f, const Component& c) {
         const Room& room = f.rooms[size_t(c.source)];
-        // From the street only an arcade shows its floor, and the floor above it.
-        if (options.shell && room.type != RoomType::Arcade && !overArcade(c.box)) return;
+        // From the street only arcades and yards show their floor, and arcades the one above.
+        if (options.shell && room.type != RoomType::Arcade && !openAir(room.type) && !overArcade(c.box)) return;
         if (room.type == RoomType::Stair) {
             const StairPlan* below = into(floor, c.source);
             const StairPlan* p = below ? below : from(floor, c.source);
@@ -216,7 +238,7 @@ struct Assembler {
                 return;
             }
         }
-        const bool open = room.type == RoomType::Arcade;
+        const bool open = room.type == RoomType::Arcade || openAir(room.type);
         slabPiece(c.box, c.top, {c.box.width(), c.box.depth(), flooring(room.type), Surface::Ceiling, floor == 0,
                                  open && floor == 0 ? raised + options.footing : 0}, ShellReach);
     }
@@ -233,11 +255,11 @@ struct Assembler {
         const int32_t height = c.top - c.bottom, bottom = c.bottom - drop;
         const Surface surface = kind == Leaf::Wood ? Surface::DoorWood : kind == Leaf::Steel ? Surface::DoorSteel : Surface::WindowFrame;
         const int32_t x = (c.box.x0 + c.box.x1) / 2, y = (c.box.y0 + c.box.y1) / 2;
-        const float reach = outside ? FacadeReach : SmallReach;
+        const float reach = outside || f.facade(w) ? FacadeReach : SmallReach;
         if (options.shell) {
-            // Shut, and only where it leads outside.
-            if (!outside) return;
-            const Side outer = w.low == Outside ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
+            // Shut, and only where it leads outside. Garden gates stand open.
+            if (!f.facade(w) || w.fence) return;
+            const Side outer = f.outdoors(w.low) ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
             put(panel(library, d.width, height, balcony ? Surface::Pane : surface), local(x, y, bottom), quarter(facingZ(outer)), reach);
             return;
         }
@@ -311,7 +333,7 @@ struct Assembler {
                 const Window& v = f.windows[size_t(c.source)];
                 tops[i] = std::min(c.top, f.elevation + f.height - SlabThickness - 100);
                 holes[{c.floor, v.wall}].push_back({v.offset, v.width, c.bottom - f.elevation, tops[i] - f.elevation});
-            } else if (c.part == Part::Door || c.part == Part::Opening || c.part == Part::Shutter) {
+            } else if (c.part == Part::Door || c.part == Part::Gate || c.part == Part::Opening || c.part == Part::Shutter) {
                 const Door& d = f.doors[size_t(c.source)];
                 const int32_t drop = d.from == Outside || d.to == Outside ? sunken(c.floor, d.to >= 0 ? d.to : d.from) : 0;
                 holes[{c.floor, d.wall}].push_back({d.offset, d.width, c.bottom - f.elevation - drop, c.top - f.elevation - drop});
@@ -333,11 +355,18 @@ struct Assembler {
                 wallPiece(f, c, it == holes.end() ? std::vector<Hole>{} : it->second);
                 break;
             }
+            case Part::Fence: {
+                const auto it = holes.find({c.floor, c.source});
+                fence(f, c, it == holes.end() ? std::vector<Hole>{} : it->second);
+                break;
+            }
+            case Part::Paving:
             case Part::Slab: floorPiece(f, c); break;
             case Part::Roof:
                 slabPiece(c.box, c.top, {c.box.width(), c.box.depth(), Surface::Roof, Surface::Ceiling}, ShellReach);
                 break;
             case Part::Parapet: parapet(f, c); break;
+            case Part::Gate:
             case Part::Door: doorPiece(f, c); break;
             case Part::Opening: break; // Only a hole in its wall.
             case Part::Shutter:
