@@ -137,21 +137,96 @@ std::unique_ptr<Buffer> uploadBuffer(Context& ctx, const void* data, vk::DeviceS
 }
 
 namespace {
-// Frames that may still read a buffer replaced now: the frames in flight,
-// and one more for the copy recorded at the next flush.
-constexpr uint64_t RetireFrames = 3;
+// A buffer replaced in a frame's flush is read by that frame's copy and by
+// the frames before it, which have all finished once a frame two later begins.
+constexpr uint64_t RetireFrames = 2;
 }
 
-DeviceTable::DeviceTable(Context& ctx, vk::BufferUsageFlags usage, vk::DeviceSize bytes)
+DeviceTable::DeviceTable(Context& ctx, vk::BufferUsageFlags usage, vk::DeviceSize bytes, vk::DeviceSize reach)
     : ctx_(ctx), usage_(usage|vk::BufferUsageFlagBits::eTransferDst|vk::BufferUsageFlagBits::eTransferSrc),
       size_(std::max<vk::DeviceSize>(bytes,256)) {
+    const auto limits=ctx_.gpu.getProperties2<vk::PhysicalDeviceProperties2,vk::PhysicalDeviceVulkan13Properties>();
+    const auto most=std::min(limits.get<vk::PhysicalDeviceVulkan13Properties>().maxBufferSize,
+                             limits.get<vk::PhysicalDeviceProperties2>().properties.limits.sparseAddressSpaceSize/16);
+    reach=std::min(reach,most);
+    if (ctx_.sparseBuffers && reach>=size_) {
+        using Flag=vk::BufferCreateFlagBits;
+        sparse_=ctx_.device->createBufferUnique(vk::BufferCreateInfo(Flag::eSparseBinding|Flag::eSparseResidency,reach,usage_));
+        const auto need=ctx_.device->getBufferMemoryRequirements(*sparse_);
+        alignment_=need.alignment;
+        memoryTypes_=need.memoryTypeBits;
+        // Blocks of 32 MiB or the device's page, whichever is larger.
+        block_=std::max<vk::DeviceSize>((vk::DeviceSize(32)<<20)/alignment_*alignment_,alignment_);
+        reach_=reach/block_*block_;
+        bound_=ctx_.device->createFenceUnique({});
+        size_=0;
+        bind(std::max<vk::DeviceSize>(bytes,256),true);
+        return;
+    }
     buffer_=std::make_unique<Buffer>(ctx_,size_,usage_,Access::Device);
 }
 
-DeviceTable::~DeviceTable() = default;
+DeviceTable::~DeviceTable() {
+    if (pending_) settle(false);
+    sparse_.reset();
+    for (auto block : blocks_) vmaFreeMemory(ctx_.allocator.get(),block);
+}
+
+// Binds blocks up to at least `bytes`. Binding waits behind the work
+// already on the queue, so unless `wait` the table does not wait for it:
+// the blocks are taken into use by a later reserve, once bound.
+void DeviceTable::bind(vk::DeviceSize bytes, bool wait) {
+    const auto target=std::min(reach_,(bytes+block_-1)/block_*block_);
+    if (bytes>reach_) throw std::length_error("Device table past its reach");
+    settle(!wait);
+    const auto from=std::max(size_,pending_);
+    if (target>from) {
+        std::vector<vk::SparseMemoryBind> binds;
+        for (auto at=from;at<target;at+=block_) {
+            const VkMemoryRequirements need{block_,alignment_,memoryTypes_};
+            // Memory of their own: freed blocks return it, and none is left over
+            // in the allocator's larger blocks.
+            VmaAllocationCreateInfo info{};
+            info.requiredFlags=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            info.flags=VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+            VmaAllocation block{};
+            VmaAllocationInfo where{};
+            check(vmaAllocateMemory(ctx_.allocator.get(),&need,&info,&block,&where),"Allocate sparse block");
+            blocks_.push_back(block);
+            binds.emplace_back(at,block_,vk::DeviceMemory(where.deviceMemory),where.offset);
+        }
+        // An earlier binding still under way finishes first: one fence.
+        if (pending_) settle(false);
+        const vk::SparseBufferMemoryBindInfo buffer(*sparse_,binds);
+        vk::BindSparseInfo info;
+        info.setBufferBinds(buffer);
+        ctx_.device->resetFences(*bound_);
+        ctx_.graphics.bindSparse(info,*bound_);
+        pending_=target;
+    }
+    if (wait) settle(false);
+}
+
+// Takes finished bindings into use; waits for one under way unless `poll`.
+void DeviceTable::settle(bool poll) {
+    if (!pending_) return;
+    if (poll && ctx_.device->getFenceStatus(*bound_)!=vk::Result::eSuccess) return;
+    if (ctx_.device->waitForFences(*bound_,true,UINT64_MAX)!=vk::Result::eSuccess) throw std::runtime_error("Sparse binding failed");
+    size_=std::max(size_,pending_);
+    pending_=0;
+}
+
+void DeviceTable::prebind(vk::DeviceSize bytes) {
+    if (sparse_ && bytes>std::max(size_,pending_)) bind(std::min(bytes,reach_),false);
+}
 
 void DeviceTable::reserve(vk::DeviceSize bytes) {
     if (bytes<=size_) return;
+    if (sparse_) {
+        if (bytes<=pending_) { settle(false); return; }
+        bind(std::max(bytes,std::min(reach_,size_+size_/4)),true);
+        return;
+    }
     const auto grown=std::max(bytes,size_+size_/2);
     auto next=std::make_unique<Buffer>(ctx_,grown,usage_,Access::Device);
     // Two growths before a flush copy straight from the oldest contents. The
@@ -191,7 +266,7 @@ void DeviceTable::uploadNow(vk::DeviceSize offset, const void* data, vk::DeviceS
     Buffer staging(ctx_,bytes,vk::BufferUsageFlagBits::eTransferSrc,Access::Upload);
     staging.write(data,size_t(bytes));
     upload(ctx_,[&](vk::CommandBuffer cmd) {
-        cmd.copyBuffer(staging.handle(),buffer_->handle(),vk::BufferCopy(0,offset,bytes));
+        cmd.copyBuffer(staging.handle(),handle(),vk::BufferCopy(0,offset,bytes));
         const vk::MemoryBarrier2 done(vk::PipelineStageFlagBits2::eCopy,vk::AccessFlagBits2::eTransferWrite,
                                       vk::PipelineStageFlagBits2::eAllCommands,vk::AccessFlagBits2::eMemoryRead);
         cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(done));
@@ -216,10 +291,10 @@ void DeviceTable::flush(vk::CommandBuffer cmd, Buffer& staging, vk::DeviceSize& 
     if (!bytes_.empty()) staging.write(bytes_.data(),bytes_.size(),size_t(at));
     std::vector<vk::BufferCopy> copies;
     for (const auto& op : ops_) {
-        if (op.fill) cmd.fillBuffer(buffer_->handle(),op.offset,op.bytes,op.value);
+        if (op.fill) cmd.fillBuffer(handle(),op.offset,op.bytes,op.value);
         else copies.emplace_back(at+op.from,op.offset,op.bytes);
     }
-    if (!copies.empty()) cmd.copyBuffer(staging.handle(),buffer_->handle(),copies);
+    if (!copies.empty()) cmd.copyBuffer(staging.handle(),handle(),copies);
     at+=vk::DeviceSize(bytes_.size());
     at=(at+15)&~vk::DeviceSize(15);
     ops_.clear();

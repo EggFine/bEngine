@@ -178,6 +178,10 @@ Context::Context(Window& window, spdlog::logger& logger, ValidationLog& stats, c
     features.pipelineStatisticsQuery = pipelineStatistics;
     features.multiDrawIndirect = multiDraw;
     features.drawIndirectFirstInstance = indirectFirstInstance;
+    const bool sparseQueue = bool(gpu.getQueueFamilyProperties()[graphicsFamily].queueFlags & vk::QueueFlagBits::eSparseBinding);
+    sparseBuffers = core.sparseBinding && core.sparseResidencyBuffer && sparseQueue;
+    features.sparseBinding = sparseBuffers;
+    features.sparseResidencyBuffer = sparseBuffers;
     vk::DeviceCreateInfo deviceInfo;
     deviceInfo.setQueueCreateInfos(queues);
     deviceInfo.pEnabledFeatures = &features;
@@ -199,8 +203,8 @@ Context::Context(Window& window, spdlog::logger& logger, ValidationLog& stats, c
     allocator.reset(raw);
     log.info("Selected {} | graphics queue {}, present queue {} | wireframe {}",
              name, graphicsFamily, presentFamily, wireframe);
-    log.info("Scene submission | bindless textures {} | multi-draw indirect {} | indirect first instance {} | indirect count {}",
-             bindless, multiDraw, indirectFirstInstance, indirectCount);
+    log.info("Scene submission | bindless textures {} | multi-draw indirect {} | indirect first instance {} | indirect count {} | sparse buffers {}",
+             bindless, multiDraw, indirectFirstInstance, indirectCount, sparseBuffers);
 }
 
 void Context::configureDisplay(const RendererOptions& options) {

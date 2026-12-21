@@ -37,6 +37,8 @@ struct Context final {
     // several per call where the device allows it.
     bool bindless{}, multiDraw{}, indirectFirstInstance{}, indirectCount{};
     bool pipelineStatistics{};
+    // Buffers whose memory is bound in blocks as they grow, on the graphics queue.
+    bool sparseBuffers{};
     void configureDisplay(const RendererOptions&);
     bool vsync{true};
     bool wideColor{}, hdrMetadata{}, hdrRequested{};

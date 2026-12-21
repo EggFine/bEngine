@@ -32,22 +32,32 @@ private:
 
 // A device-local buffer that grows and takes CPU updates in command order.
 // Writes and fills are staged, then recorded by flush at the start of the
-// next frame, after the copy that carries the old contents into a grown
-// buffer. Callers only update ranges no frame in flight reads, so updates
-// never wait for the GPU. A replaced buffer lives until the frames that may
-// read it have finished; descriptors that name the table are written again
-// each frame.
+// next frame. Callers only update ranges no frame in flight reads, so
+// updates never wait for the GPU.
+//
+// Given a `reach`, the most it may ever hold, and a device with sparse
+// buffers, the table takes that much address space at once and binds
+// memory to it in blocks as it grows: nothing is copied, the buffer stays
+// the same and no memory is freed. Otherwise a grown table is a new buffer:
+// flush first copies the old contents into it, and the old buffer lives
+// until the frames that may read it have finished. Either way, descriptors
+// that name the table are written again each frame.
 class DeviceTable final {
 public:
-    DeviceTable(Context&, vk::BufferUsageFlags, vk::DeviceSize bytes);
+    DeviceTable(Context&, vk::BufferUsageFlags, vk::DeviceSize bytes, vk::DeviceSize reach = 0);
     ~DeviceTable();
     DeviceTable(const DeviceTable&) = delete;
     DeviceTable& operator=(const DeviceTable&) = delete;
 
-    vk::Buffer handle() const { return buffer_->handle(); }
+    vk::Buffer handle() const { return sparse_ ? *sparse_ : buffer_->handle(); }
     vk::DeviceSize size() const { return size_; }
-    // Grows to at least `bytes`, by at least half again, keeping the contents.
+    // Grows to at least `bytes`, keeping the contents: in blocks of a sparse
+    // buffer, else by at least half again.
     void reserve(vk::DeviceSize bytes);
+    // Sparse tables: binds memory up to `bytes` ahead of need without
+    // waiting, so a later reserve finds it ready. Others ignore it.
+    void prebind(vk::DeviceSize bytes);
+    [[nodiscard]] bool sparse() const { return bool(sparse_); }
     void write(vk::DeviceSize offset, const void* data, vk::DeviceSize bytes);
     void fill(vk::DeviceSize offset, vk::DeviceSize bytes, uint32_t value); // Multiples of four bytes.
     // Copies now and waits for the copy, for data loaded with the scene.
@@ -65,6 +75,14 @@ private:
     vk::BufferUsageFlags usage_;
     std::unique_ptr<Buffer> buffer_, source_; // `source_`: the previous buffer while its copy is pending.
     vk::DeviceSize size_{}, sourceSize_{};
+    // Sparse tables: the buffer over the whole reach, and the blocks bound to it.
+    vk::UniqueBuffer sparse_;
+    vk::DeviceSize reach_{}, block_{}, alignment_{}, pending_{}; // `pending_`: bound when the fence signals.
+    uint32_t memoryTypes_{};
+    std::vector<VmaAllocation> blocks_;
+    vk::UniqueFence bound_;
+    void bind(vk::DeviceSize bytes, bool wait);
+    void settle(bool poll);
     struct Op { vk::DeviceSize offset, bytes, from; uint32_t value; bool fill; };
     std::vector<Op> ops_;
     std::vector<std::byte> bytes_;
