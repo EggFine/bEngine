@@ -18,7 +18,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 9;
+inline constexpr uint32_t GeneratorVersion = 10;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -161,7 +161,12 @@ public:
     void latticeNode(int64_t i, int64_t j, int64_t& x, int64_t& z);
     // The streets, blocks and plots of one lattice cell; empty outside towns.
     const Superblock& superblock(int64_t i, int64_t j);
-    // Plots whose centre lies in the chunk, and streets that touch it.
+    // The lanes and houses of a village, in the same form as a superblock.
+    const Superblock& village(const Settlement&);
+    // Villages whose lanes and houses may reach into a rectangle of decimetres.
+    std::vector<const Superblock*> villagesNear(int64_t x0, int64_t z0, int64_t x1, int64_t z1);
+    // Plots whose centre lies in the chunk, and streets that touch it,
+    // from towns and villages alike.
     std::vector<const Plot*> plots(ChunkPos);
     std::vector<const Street*> streets(ChunkPos);
 
@@ -197,6 +202,9 @@ private:
     const UrbanCell& urbanCell(int64_t i, int64_t j);
     // Whether a plot stands on dry ground gentle enough to build on; sets its height.
     bool plotFits(Plot&);
+    // Grade, bridge, culvert and stairs of a street from the ground under it.
+    void measure(Street&);
+
 
     struct Node { int64_t gx, gz; uint64_t key; SettlementKind kind; };
     struct Pair { LinkKind kind; Node a, b; };
@@ -216,6 +224,7 @@ private:
     std::unordered_map<uint64_t, Basin> basins_;
     std::unordered_map<uint64_t, UrbanCell> urbanCells_;
     std::unordered_map<uint64_t, Superblock> superblocks_;
+    std::unordered_map<uint64_t, Superblock> villages_;
 };
 
 } // namespace be::world

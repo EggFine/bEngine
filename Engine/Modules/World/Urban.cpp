@@ -313,19 +313,7 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
     // others to its neighbours unless they are not built.
     const auto street = [&](int64_t ax, int64_t az, int64_t bx, int64_t bz, StreetKind kind) {
         Street s{ax, az, bx, bz, kind, look.width[int(kind)], 0, false, false, false};
-        const int64_t dx = bx - ax, dz = bz - az;
-        const int64_t run = std::max<int64_t>(1, int64_t(isqrt(uint64_t(dx * dx + dz * dz))));
-        const Sample a = sample(ax, az), b = sample(bx, bz);
-        s.grade = int32_t(std::abs(int64_t(b.height) - a.height) * 1000 / (run * 10));
-        s.stairs = s.grade > StreetGrade;
-        bool wet = false, small = true;
-        for (int64_t t = 0; t <= run; t += 10 * Metre) {
-            const Sample w = sample(ax + dx * t / run, az + dz * t / run);
-            wet = wet || w.water;
-            small = small && (!w.water || w.culvertable());
-        }
-        s.bridge = wet && !small;
-        s.culvert = wet && small;
+        measure(s);
         sb.streets.push_back(s);
     };
     street(sb.x[0], sb.z[0], sb.x[1], sb.z[1], StreetKind::Arterial);
@@ -337,6 +325,33 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
     return superblocks_.emplace(key, std::move(sb)).first->second;
 }
 
+void Generator::measure(Street& s) {
+    const int64_t dx = s.bx - s.ax, dz = s.bz - s.az;
+    const int64_t run = std::max<int64_t>(1, int64_t(isqrt(uint64_t(dx * dx + dz * dz))));
+    const Sample a = sample(s.ax, s.az), b = sample(s.bx, s.bz);
+    s.grade = int32_t(std::abs(int64_t(b.height) - a.height) * 1000 / (run * 10));
+    s.stairs = s.grade > StreetGrade;
+    bool wet = false, small = true;
+    for (int64_t t = 0; t <= run; t += 10 * Metre) {
+        const Sample w = sample(s.ax + dx * t / run, s.az + dz * t / run);
+        wet = wet || w.water;
+        small = small && (!w.water || w.culvertable());
+    }
+    s.bridge = wet && !small;
+    s.culvert = wet && small;
+}
+
+std::vector<const Superblock*> Generator::villagesNear(int64_t x0, int64_t z0, int64_t x1, int64_t z1) {
+    std::vector<const Superblock*> out;
+    for (int64_t z = floorDiv(z0, RegionCell) - 1; z <= floorDiv(z1, RegionCell) + 1; ++z)
+        for (int64_t x = floorDiv(x0, RegionCell) - 1; x <= floorDiv(x1, RegionCell) + 1; ++x)
+            for (const Settlement& s : settlements(x, z)) {
+                const int64_t m = s.radius + VillageReach;
+                if (s.kind == SettlementKind::Village && s.gx - m <= x1 && s.gx + m >= x0 && s.gz - m <= z1 && s.gz + m >= z0) out.push_back(&village(s));
+            }
+    return out;
+}
+
 std::vector<const Plot*> Generator::plots(ChunkPos c) {
     const int64_t x0 = int64_t(c.x) * ChunkSize, z0 = int64_t(c.z) * ChunkSize;
     std::vector<const Plot*> out;
@@ -344,6 +359,9 @@ std::vector<const Plot*> Generator::plots(ChunkPos c) {
         for (int64_t i = floorDiv(x0, SuperblockSize) - 1; i <= floorDiv(x0 + ChunkSize, SuperblockSize) + 1; ++i)
             for (const Plot& p : superblock(i, j).plots)
                 if (p.gx >= x0 && p.gx < x0 + ChunkSize && p.gz >= z0 && p.gz < z0 + ChunkSize) out.push_back(&p);
+    for (const Superblock* v : villagesNear(x0, z0, x0 + ChunkSize, z0 + ChunkSize))
+        for (const Plot& p : v->plots)
+            if (p.gx >= x0 && p.gx < x0 + ChunkSize && p.gz >= z0 && p.gz < z0 + ChunkSize) out.push_back(&p);
     return out;
 }
 
@@ -357,6 +375,12 @@ std::vector<const Street*> Generator::streets(ChunkPos c) {
                 if (std::min(s.ax, s.bx) - m <= x1 && std::max(s.ax, s.bx) + m >= x0 && std::min(s.az, s.bz) - m <= z1 && std::max(s.az, s.bz) + m >= z0)
                     out.push_back(&s);
             }
+    for (const Superblock* v : villagesNear(x0, z0, x1, z1))
+        for (const Street& s : v->streets) {
+            const int64_t m = s.width / 2;
+            if (std::min(s.ax, s.bx) - m <= x1 && std::max(s.ax, s.bx) + m >= x0 && std::min(s.az, s.bz) - m <= z1 && std::max(s.az, s.bz) + m >= z0)
+                out.push_back(&s);
+        }
     return out;
 }
 

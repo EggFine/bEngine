@@ -70,9 +70,16 @@ bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64
                 for (const LinkPoint& p : l->points) f << ' ' << p.gx << ' ' << p.gz << ' ' << int(p.flags);
                 f << '\n';
             }
+    std::vector<const Superblock*> areas;
     for (int64_t j = floorDiv(z0, SuperblockSize) - 1; j <= floorDiv(z1, SuperblockSize) + 1; ++j)
-        for (int64_t i = floorDiv(x0, SuperblockSize) - 1; i <= floorDiv(x1, SuperblockSize) + 1; ++i) {
-            const Superblock& sb = g.superblock(i, j);
+        for (int64_t i = floorDiv(x0, SuperblockSize) - 1; i <= floorDiv(x1, SuperblockSize) + 1; ++i) areas.push_back(&g.superblock(i, j));
+    if (urban) {
+        const auto villages = g.villagesNear(x0, z0, x1, z1);
+        areas.insert(areas.end(), villages.begin(), villages.end());
+    }
+    {
+        for (const Superblock* area : areas) {
+            const Superblock& sb = *area;
             for (const Landmark& l : sb.landmarks) f << "landmark " << int(l.kind) << ' ' << l.gx << ' ' << l.gz << '\n';
             if (!urban) continue;
             for (const Street& s : sb.streets)
@@ -86,6 +93,7 @@ bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64
                 f << "plot " << int(p.use) << ' ' << int(p.building) << ' ' << int(p.frontage) << ' ' << p.gx << ' ' << p.gz << ' ' << p.dirX << ' '
                   << p.dirZ << ' ' << p.width << ' ' << p.depth << '\n';
         }
+    }
     return bool(f);
 }
 
@@ -102,7 +110,7 @@ std::vector<const Settlement*> places(Generator& g, Region region, SettlementKin
             for (int64_t x = -r; x <= r; ++x) {
                 if (std::max(std::abs(x), std::abs(z)) != r) continue;
                 for (const Settlement& s : g.settlements(x, z))
-                    if (s.kind == kind && g.sample(s.gx, s.gz).region == region && out.size() < count) out.push_back(&s);
+                    if (s.kind == kind && (kind == SettlementKind::Village || g.sample(s.gx, s.gz).region == region) && out.size() < count) out.push_back(&s);
             }
     return out;
 }
@@ -123,6 +131,9 @@ int main(int argc, char** argv) {
     // Several kilometres at 5 m a pixel, and about a kilometre at 1 m a pixel.
     const struct { Region region; SettlementKind kind; const char* name; } kinds[] = {
         {Region::NewCity, SettlementKind::City, "new_city"}, {Region::OldCity, SettlementKind::City, "old_city"}, {Region::Town, SettlementKind::Town, "town"}};
+    int villages = 0;
+    for (const Settlement* s : places(g, Region::Wasteland, SettlementKind::Village, 2))
+        if (!map(g, dir, "plan_village_" + std::to_string(++villages), s->gx, s->gz, 1200, 5, true)) return 1;
     for (const auto& k : kinds) {
         int n = 0;
         for (const Settlement* s : places(g, k.region, k.kind, 2)) {

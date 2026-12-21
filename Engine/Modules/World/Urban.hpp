@@ -14,6 +14,8 @@ namespace be::world {
 // lattice cell inside a built-up area is a superblock that local streets and
 // alleys divide into blocks.
 inline constexpr int64_t SuperblockSize = 5120; // Decimetres: 512 m.
+// How far the lanes and houses of a village reach beyond its radius.
+inline constexpr int64_t VillageReach = 1200; // Decimetres.
 // Steepest street vehicles can use, parts per thousand. Arterials never
 // exceed it; steeper local streets and alleys are stairs.
 inline constexpr int32_t StreetGrade = 80;

@@ -157,7 +157,7 @@ def elevation_panel(layer):
 
 USES = [("住宅", (245, 222, 160)), ("商业", (240, 140, 110)), ("商住混合（骑楼）", (235, 175, 120)),
         ("工业", (175, 160, 200)), ("公共设施", (120, 175, 225)), ("绿地广场", (150, 205, 130))]
-BUILDINGS = ["无", "老式居民楼", "骑楼", "自建房", "小区高层", "办公楼", "商场", "厂房", "仓库", "学校", "医院", "派出所", "加油站", "庙"]
+BUILDINGS = ["无", "老式居民楼", "骑楼", "自建房", "小区高层", "办公楼", "商场", "厂房", "仓库", "学校", "医院", "派出所", "加油站", "庙或祠堂"]
 STREETS = [("主干道", (70, 70, 70)), ("支路", (120, 120, 120)), ("小巷", (175, 175, 175))]
 LANDMARKS = ["广场", "电视塔", "医院", "学校", "庙", "烟囱", "水塔", "市场"]
 
@@ -295,13 +295,15 @@ def compose(layer, features, title, path):
     canvas.save(path)
 
 
-KINDS = {"new_city": "新城区", "old_city": "老城区", "town": "乡镇"}
+KINDS = {"new_city": "新城区", "old_city": "老城区", "town": "乡镇", "village": "村庄"}
 
 
 def title_of(stem):
     if stem == "overview":
         return "总览：48 公里"
     scale, kind, n = stem.split("_", 1)[0], stem.split("_", 1)[1].rsplit("_", 1)[0], stem.rsplit("_", 1)[1]
+    if kind == "village":
+        return f"村庄 {n}：600 米"
     return f"{KINDS.get(kind, kind)} {n}：" + ("区域图 6 公里" if scale == "area" else "城区图 1.2 公里")
 
 

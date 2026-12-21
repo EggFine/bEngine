@@ -443,6 +443,54 @@ void urban() {
     }
 }
 
+void villages() {
+    Generator g(Seed);
+    int64_t count = 0, plots = 0, halls = 0, overlaps = 0, empty = 0, lanes = 0;
+    std::vector<int64_t> sizes;
+    const Settlement* sampleVillage = nullptr;
+    for (int64_t z = -4; z <= 4; ++z)
+        for (int64_t x = -4; x <= 4; ++x)
+            for (const Settlement& s : g.settlements(x, z)) {
+                if (s.kind != SettlementKind::Village) continue;
+                if (!sampleVillage) sampleVillage = &s;
+                const Superblock& v = g.village(s);
+                ++count;
+                sizes.push_back(int64_t(v.plots.size()));
+                empty += v.plots.empty();
+                check(!v.streets.empty(), "A village has no street");
+                // Every lane starts on the main street, the first street.
+                const Street& spine = v.streets.front();
+                for (size_t k = 1; k < v.streets.size(); ++k, ++lanes)
+                    check(offStreet(spine, v.streets[k].ax, v.streets[k].az) <= 3, "A village lane does not start on the main street");
+                check(offStreet(spine, s.gx, s.gz) <= 3, "The main street misses the village centre where the roads end");
+                for (size_t a = 0; a < v.plots.size(); ++a) {
+                    const Plot& p = v.plots[a];
+                    ++plots;
+                    halls += p.building == BuildingType::Temple;
+                    const int64_t fx = p.gx + int64_t(p.dirZ) * (p.depth / 2 + 15) / Unit, fz = p.gz - int64_t(p.dirX) * (p.depth / 2 + 15) / Unit;
+                    bool reached = false;
+                    for (const Street& st : v.streets) reached = reached || offStreet(st, fx, fz) <= st.width / 2 + 40;
+                    check(reached, "A village house does not face a lane");
+                    int64_t cx[4], cz[4];
+                    corners(p, cx, cz);
+                    for (int c = 0; c < 4; ++c) check(!g.sample(cx[c], cz[c]).water, "A village house stands in water");
+                    for (size_t b = a + 1; b < v.plots.size(); ++b) overlaps += overlap(p, v.plots[b]);
+                }
+            }
+    std::ranges::sort(sizes);
+    std::printf("Villages: %lld with %lld houses (median %lld, most %lld), %lld lanes, %lld halls, %lld without houses, %lld overlapping pairs\n",
+                (long long)count, (long long)plots, (long long)(sizes.empty() ? 0 : sizes[sizes.size() / 2]), (long long)(sizes.empty() ? 0 : sizes.back()),
+                (long long)lanes, (long long)halls, (long long)empty, (long long)overlaps);
+    check(overlaps == 0, "Village houses overlap");
+    check(count > 0 && plots > count * 10, "Villages have too few houses");
+    // A chunk at a village gives the same plots alone.
+    const ChunkPos c{int32_t(be::world::floorDiv(sampleVillage->gx, ChunkSize)), int32_t(be::world::floorDiv(sampleVillage->gz, ChunkSize))};
+    Generator fresh(Seed);
+    const auto a = fresh.plots(c), b = g.plots(c);
+    check(a.size() == b.size() && !a.empty(), "A village chunk has different plots alone");
+    for (size_t k = 0; k < a.size(); ++k) check(*a[k] == *b[k], "A village plot differs when generated alone");
+}
+
 void determinism() {
     Digest d;
     Generator g(Seed);
@@ -487,8 +535,13 @@ void determinism() {
         d.add(uint64_t(r.bz) ^ uint64_t(r.flow) << 40 ^ uint64_t(r.mouth) << 60);
     }
     check(hashedPlots > 1000, "The digest covers too few plots");
+    for (int64_t z = -2; z <= 2; ++z)
+        for (int64_t x = -2; x <= 2; ++x)
+            for (const Settlement& s : g.settlements(x, z))
+                if (s.kind == SettlementKind::Village)
+                    for (const Plot& p : g.village(s).plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x5907cf5a68a63a07ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x99146f83ee675e71ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
@@ -535,6 +588,7 @@ int main() {
         timed("rivers", rivers);
         timed("links", links);
         timed("urban", urban);
+        timed("villages", villages);
         timed("timing", timing);
         timed("determinism", determinism);
         std::printf("World stitching, statistics and determinism passed.\n");
