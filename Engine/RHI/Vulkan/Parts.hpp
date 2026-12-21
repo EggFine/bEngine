@@ -5,6 +5,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -12,13 +13,19 @@
 namespace be::vulkan {
 
 // Storage in fixed pages, so growing never moves or copies what is stored.
+// A page is allocated when an entry of it is first reached for writing; read
+// only entries that were written.
 template<class T, unsigned Shift = 12>
 class Paged {
 public:
-    T& operator[](size_t i) { return (*pages_[i>>Shift])[i&Mask]; }
+    T& operator[](size_t i) {
+        auto& page=pages_[i>>Shift];
+        if (!page) page=std::make_unique<std::array<T,size_t(1)<<Shift>>();
+        return (*page)[i&Mask];
+    }
     const T& operator[](size_t i) const { return (*pages_[i>>Shift])[i&Mask]; }
     void resize(size_t n) {
-        while (pages_.size()<<Shift < n) pages_.push_back(std::make_unique<std::array<T,size_t(1)<<Shift>>());
+        pages_.resize(std::max(pages_.size(),(n+Mask)>>Shift));
         size_=n;
     }
     void clear() { pages_.clear(); size_=0; }
@@ -27,6 +34,20 @@ private:
     static constexpr size_t Mask=(size_t(1)<<Shift)-1;
     std::vector<std::unique_ptr<std::array<T,size_t(1)<<Shift>>> pages_;
     size_t size_{};
+};
+
+// Free blocks of consecutive entries. The smallest block that fits is taken,
+// so blocks of one size keep reusing the same holes and space does not
+// fragment. Neighbouring free blocks merge.
+class Blocks {
+public:
+    std::optional<uint32_t> take(uint32_t count);
+    void give(uint32_t first, uint32_t count);
+    // Takes the free block that ends at `end`, if there is one: its first
+    // entry, or else `end`.
+    uint32_t takeTail(uint32_t end);
+private:
+    std::map<uint32_t,uint32_t> free_; // First entry to count.
 };
 
 // Every part the renderer can draw, in slots: the scene mesh's parts first,
@@ -38,9 +59,10 @@ private:
 // The GPU copy holds per slot a draw record, culling data, the LOD level
 // chosen last frame and last frame's visibility; per geometry the index
 // ranges of each level and their clusters. Instances of one geometry share
-// it. The store also holds the vertices and indices every part draws from,
-// the scene mesh's first. Updates are staged and applied at the start of the
-// next frame.
+// it. The store also holds the vertices and indices every part draws from:
+// the scene mesh's first, then geometry uploaded while the scene runs, in
+// blocks that are reused once it is removed. Updates are staged and applied
+// at the start of the next frame.
 class PartStore final {
 public:
     static constexpr uint32_t SegmentParts=256;
@@ -58,11 +80,17 @@ public:
         uint32_t casterTriangles{};
         bool alive{};
     };
+    // Where uploaded geometry went: parts that draw it add firstIndex to
+    // their firstIndex and lodFirstIndex to their LOD ranges' firstIndex.
+    struct Placed { uint32_t id{}, firstIndex{}, lodFirstIndex{}; };
 
     // `materials` gives each material's flags. Without `drawRecords` the
     // store keeps only CPU copies of the parts, for scenes drawn without draw
     // records. `rayInput` lets ray tracing build from the vertices and indices.
-    PartStore(Context&, const Mesh&, std::vector<uint32_t> materials, uint32_t streamed, bool drawRecords, bool rayInput);
+    // `reserved` vertices and indices are room for uploaded geometry before
+    // the buffers grow, which copies them.
+    PartStore(Context&, const Mesh&, std::vector<uint32_t> materials, uint32_t streamed, bool drawRecords, bool rayInput,
+              std::array<uint32_t,2> reserved = {});
 
     [[nodiscard]] size_t slots() const { return live_.size(); }
     [[nodiscard]] size_t baseParts() const { return base_; }
@@ -77,7 +105,16 @@ public:
     [[nodiscard]] uint32_t materialFlags(uint32_t material) const { return materials_.at(material); }
 
     [[nodiscard]] bool streaming() const { return streaming_; }
-    uint32_t add(std::span<const DrawRange> parts);   // A new chunk's id.
+    // Geometry uploaded while the scene runs. Its indices and LOD indices
+    // index its own vertices.
+    Placed addGeometry(std::span<const Vertex>, std::span<const uint32_t> indices, std::span<const uint32_t> lodIndices);
+    // Only once no live part draws from it. Its space is reused once no
+    // frame in flight can read it.
+    void removeGeometry(uint32_t id, uint64_t frame);
+    [[nodiscard]] size_t geometryCount() const { return owned_.size(); } // Uploaded and not yet reused.
+    // A new chunk's id. Its parts may draw from the scene mesh or from
+    // uploaded geometry; `own` names geometry removed with the chunk.
+    uint32_t add(std::span<const DrawRange> parts, uint32_t own = 0);
     // Returns the chunk's slots, live until now. They are reused once no frame in flight reads them.
     std::pair<uint32_t,uint32_t> remove(uint32_t chunk, uint64_t frame);
     [[nodiscard]] std::pair<uint32_t,uint32_t> slotsOf(uint32_t chunk) const;
@@ -90,7 +127,8 @@ public:
     [[nodiscard]] const std::vector<uint32_t>& inSlotOrder() const { return order_; } // Live segments by first slot.
     [[nodiscard]] const std::vector<uint32_t>& segmentsOf(uint32_t chunk) const;
 
-    // Vertices and indices; the scene mesh's indices, then its LOD indices.
+    // Vertices and indices; the scene mesh's indices, then its LOD indices,
+    // then uploaded geometry.
     std::unique_ptr<DeviceTable> vertices, indices;
     // GPU part tables, present with draw records.
     std::unique_ptr<DeviceTable> records, instances, levels, visible, geometries, clusterTable, materialTable;
@@ -106,34 +144,52 @@ private:
     };
     struct ShapeHash { size_t operator()(const Shape&) const; };
     struct Geometry { std::array<Span,4> spans{}; };
-    template<class Vertices,class Positions> Span clusterRange(uint32_t first, uint32_t count, Vertices, Positions);
-    template<class Vertices,class Positions> uint32_t geometryOf(const DrawRange&, Vertices, Positions);
+    // Uploaded geometry: its vertices, its indices and LOD indices in one
+    // block, the live parts that draw it, and the shapes and clusters made
+    // for ranges inside it, which go with it.
+    struct Owned {
+        uint32_t vertexFirst{}, vertexCount{}, indexFirst{}, indexCount{}, lodFirst{};
+        uint32_t uses{};
+        bool removed{};
+        std::vector<Shape> shapes;
+        std::vector<uint64_t> ranges;
+    };
+    template<class Vertices,class Positions> Span clusterRange(uint32_t first, uint32_t count, Vertices, Positions, uint32_t owner);
+    template<class Vertices,class Positions> uint32_t geometryOf(const DrawRange&, Vertices, Positions, uint32_t owner);
+    uint32_t ownerOf(const DrawRange&) const; // Zero for the scene mesh. Throws for ranges outside live geometry.
     void segment(uint32_t first, uint32_t count, uint32_t chunk, std::vector<uint32_t>& into);
-    uint32_t allocate(uint32_t count);
-    void grow(size_t slots);
+    void growSlots(size_t slots);
+    void growVertices(size_t count);
+    void growIndices(size_t count);
+    void growClusters(size_t count);
     void writeGpu(uint32_t first, std::span<const DrawRange>);
+    void freeGeometry(uint32_t id);
 
     Context& ctx_;
     bool streaming_{};
     size_t base_{};
-    uint32_t lodBase_{}, meshIndices_{}, meshLodIndices_{};
+    uint32_t lodBase_{}, meshIndices_{}, meshLodIndices_{}, meshVertices_{};
     std::vector<uint32_t> materials_;
     Paged<DrawRange> parts_;
     std::vector<uint8_t> live_, levels_;
-    std::vector<uint32_t> geometry_; // Per slot.
+    std::vector<uint32_t> geometry_, owner_; // Per slot: its shape, the geometry it draws.
     std::vector<Geometry> shapes_;
+    std::vector<uint32_t> freeShapes_;
     std::unordered_map<Shape,uint32_t,ShapeHash> shapeIds_;
     std::unordered_map<uint64_t,Span> clusterRanges_;   // Index range to its clusters.
-    std::vector<Cluster> clusters_;
-    size_t clusterBudget_{};
-    // Positions and the base and LOD index streams back to back, as on the
-    // GPU, for clustering geometry first used by a chunk.
-    std::vector<glm::vec3> positions_;
-    std::vector<uint32_t> indices_;
-    std::map<uint32_t,uint32_t> free_; // First slot to count.
-    struct Retired { uint64_t frame; uint32_t first, count; };
+    Paged<Cluster,14> clusters_;
+    size_t clusterBudget_{}, clusterCapacity_{}, vertexCapacity_{}, indexCapacity_{};
+    // Positions and the index space, as on the GPU, for clustering geometry
+    // first used by a chunk. Kept when streaming.
+    Paged<glm::vec3,16> positions_;
+    Paged<uint32_t,16> indices_;
+    Blocks freeSlots_, freeVertices_, freeIndices_, freeClusters_;
+    std::unordered_map<uint32_t,Owned> owned_;
+    std::map<uint32_t,uint32_t> byIndex_; // First index of live uploaded geometry to its id.
+    uint32_t nextGeometry_=1;
+    struct Retired { uint64_t frame; uint32_t first, count, geometry; }; // Slots, or a geometry when it is not zero.
     std::vector<Retired> retired_;
-    struct Chunk { uint32_t first, count; std::vector<uint32_t> segments; };
+    struct Chunk { uint32_t first, count, geometry; std::vector<uint32_t> segments; };
     std::unordered_map<uint32_t,Chunk> chunks_;
     uint32_t nextChunk_=1;
     size_t streamed_{};

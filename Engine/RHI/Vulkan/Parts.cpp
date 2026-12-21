@@ -24,12 +24,16 @@ struct Instance {
     uint32_t flags;
 };
 static_assert(sizeof(Instance)==32);
-enum InstanceFlag : uint32_t { Placed=1, SkipShadow=2, SolidOnly=4 };
+enum InstanceFlag : uint32_t { Bounded=1, SkipShadow=2, SolidOnly=4 };
 // Matches Geometry in Instances.slang: per level the index range and its clusters.
 struct GpuGeometry { std::array<glm::uvec4,4> levels; };
 static_assert(sizeof(GpuGeometry)==64);
 // Bounds allow for wind and jitter (.38) and the shadow passes' allowance (.42).
 constexpr float Margin=.42f;
+// The most the geometry may ever take, where the device binds memory to
+// buffers in blocks: address space only, memory follows use. Growing then
+// copies nothing, which matters once uploads reach hundreds of megabytes.
+constexpr vk::DeviceSize VertexReach=vk::DeviceSize(4)<<30, IndexReach=vk::DeviceSize(2)<<30;
 
 // Only placed parts have world bounds that hold every frame; the margin
 // matches the CPU frustum test's allowance for wind and jitter.
@@ -46,7 +50,54 @@ uint32_t count(const DrawRange& p, uint32_t level) { return level ? p.lods[level
 uint32_t largest(const std::array<PartStore::Span,4>& s) {
     return std::max({s[0].count,s[1].count,s[2].count,s[3].count});
 }
+// Takes `n` entries from free blocks, else grows the space: by half again
+// what it holds past the scene mesh's own `base`, at least `least`. A free
+// block at the end grows with it.
+template<class Grow>
+uint32_t take(Blocks& blocks, uint32_t n, size_t capacity, size_t base, size_t least, Grow grow) {
+    if (const auto at=blocks.take(n)) return *at;
+    const auto from=blocks.takeTail(uint32_t(capacity));
+    const size_t target=std::max(size_t(from)+n,capacity+std::max((capacity-base)/2,least));
+    if (target>std::numeric_limits<uint32_t>::max()/4) throw std::length_error("Renderer storage full");
+    grow(target);
+    if (target>size_t(from)+n) blocks.give(from+n,uint32_t(target-from-n));
+    return from;
+}
 } // namespace
+
+std::optional<uint32_t> Blocks::take(uint32_t n) {
+    auto best=free_.end();
+    for (auto it=free_.begin();it!=free_.end();++it)
+        if (it->second>=n && (best==free_.end() || it->second<best->second)) {
+            best=it;
+            if (it->second==n) break;
+        }
+    if (best==free_.end()) return std::nullopt;
+    const auto at=best->first, left=best->second-n;
+    free_.erase(best);
+    if (left) free_.emplace(at+n,left);
+    return at;
+}
+
+void Blocks::give(uint32_t first, uint32_t n) {
+    if (!n) return;
+    auto [it,added]=free_.emplace(first,n);
+    if (it!=free_.begin()) {
+        const auto before=std::prev(it);
+        if (before->first+before->second==it->first) { before->second+=it->second; free_.erase(it); it=before; }
+    }
+    const auto after=std::next(it);
+    if (after!=free_.end() && it->first+it->second==after->first) { it->second+=after->second; free_.erase(after); }
+}
+
+uint32_t Blocks::takeTail(uint32_t end) {
+    if (free_.empty()) return end;
+    const auto last=std::prev(free_.end());
+    if (last->first+last->second!=end) return end;
+    const auto at=last->first;
+    free_.erase(last);
+    return at;
+}
 
 size_t PartStore::ShapeHash::operator()(const Shape& s) const {
     uint64_t h=1469598103934665603ull;
@@ -54,16 +105,23 @@ size_t PartStore::ShapeHash::operator()(const Shape& s) const {
     return size_t(h^(h>>29));
 }
 
-PartStore::PartStore(Context& ctx, const Mesh& mesh, std::vector<uint32_t> materials, uint32_t streamed, bool drawRecords, bool rayInput)
+PartStore::PartStore(Context& ctx, const Mesh& mesh, std::vector<uint32_t> materials, uint32_t streamed, bool drawRecords, bool rayInput,
+                     std::array<uint32_t,2> reserved)
     : ctx_(ctx), streaming_(streamed>0), base_(mesh.parts.size()), lodBase_(uint32_t(mesh.indices.size())),
       meshIndices_(uint32_t(mesh.indices.size())), meshLodIndices_(uint32_t(mesh.lodIndices.size())),
-      materials_(std::move(materials)) {
+      meshVertices_(uint32_t(mesh.vertices.size())), materials_(std::move(materials)) {
     const auto start=std::chrono::steady_clock::now();
+    if (!streaming_) reserved={};
+    vertexCapacity_=mesh.vertices.size()+reserved[0];
+    indexCapacity_=mesh.indices.size()+mesh.lodIndices.size()+reserved[1];
+    freeVertices_.give(meshVertices_,reserved[0]);
+    freeIndices_.give(meshIndices_+meshLodIndices_,reserved[1]);
     if (streaming_) {
-        positions_.reserve(mesh.vertices.size());
-        for (const auto& v : mesh.vertices) positions_.push_back(v.position);
-        indices_=mesh.indices;
-        indices_.insert(indices_.end(),mesh.lodIndices.begin(),mesh.lodIndices.end());
+        positions_.resize(vertexCapacity_);
+        for (size_t v=0;v<mesh.vertices.size();++v) positions_[v]=mesh.vertices[v].position;
+        indices_.resize(indexCapacity_);
+        for (size_t i=0;i<mesh.indices.size();++i) indices_[i]=mesh.indices[i];
+        for (size_t i=0;i<mesh.lodIndices.size();++i) indices_[lodBase_+i]=mesh.lodIndices[i];
     }
     const size_t capacity=base_+streamed;
     using Use=vk::BufferUsageFlagBits;
@@ -72,16 +130,22 @@ PartStore::PartStore(Context& ctx, const Mesh& mesh, std::vector<uint32_t> mater
         const vk::BufferUsageFlags rays=rayInput?Use::eShaderDeviceAddress|Use::eAccelerationStructureBuildInputReadOnlyKHR:vk::BufferUsageFlags{};
         const auto vertexBytes=mesh.vertices.size()*sizeof(Vertex);
         const auto indexBytes=(mesh.indices.size()+mesh.lodIndices.size())*sizeof(uint32_t);
-        vertices=std::make_unique<DeviceTable>(ctx_,Use::eVertexBuffer|rays,vertexBytes);
-        indices=std::make_unique<DeviceTable>(ctx_,Use::eIndexBuffer|rays,indexBytes);
+        vertices=std::make_unique<DeviceTable>(ctx_,Use::eVertexBuffer|rays,vertexCapacity_*sizeof(Vertex),VertexReach);
+        indices=std::make_unique<DeviceTable>(ctx_,Use::eIndexBuffer|rays,indexCapacity_*sizeof(uint32_t),IndexReach);
         vertices->uploadNow(0,mesh.vertices.data(),vertexBytes);
         indices->uploadNow(0,mesh.indices.data(),mesh.indices.size()*sizeof(uint32_t));
         indices->uploadNow(mesh.indices.size()*sizeof(uint32_t),mesh.lodIndices.data(),mesh.lodIndices.size()*sizeof(uint32_t));
+        // Streaming scenes keep room bound for the first uploads.
+        if (streaming_) {
+            vertices->prebind((vertexCapacity_+(1u<<17))*sizeof(Vertex));
+            indices->prebind((indexCapacity_+(1u<<19))*sizeof(uint32_t));
+        }
         ctx_.log.info("Uploaded {} vertices, {} base and {} LOD indices ({} bytes)",mesh.vertices.size(),mesh.indices.size(),
                       mesh.lodIndices.size(),vertexBytes+indexBytes);
     }
     if (drawRecords) {
         const auto storage=Use::eStorageBuffer;
+        // Small next to the geometry: growing them by a copy costs little.
         records=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(DrawRecord));
         instances=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(Instance));
         levels=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(uint32_t));
@@ -91,20 +155,22 @@ PartStore::PartStore(Context& ctx, const Mesh& mesh, std::vector<uint32_t> mater
         materialTable=std::make_unique<DeviceTable>(ctx_,storage,std::max<size_t>(materials_.size(),1)*sizeof(uint32_t));
         if (!materials_.empty()) materialTable->write(0,materials_.data(),materials_.size()*sizeof(uint32_t));
     }
-    grow(capacity);
+    growSlots(capacity);
     const auto vertexOf=[&](uint32_t at){return at<lodBase_?mesh.indices[at]:mesh.lodIndices[at-lodBase_];};
     const auto positionOf=[&](uint32_t v){return mesh.vertices[v].position;};
     for (size_t i=0;i<base_;++i) {
         const auto& p=mesh.parts[i];
         parts_[i]=p;
         live_[i]=1;
-        geometry_[i]=geometryOf(p,vertexOf,positionOf);
+        geometry_[i]=geometryOf(p,vertexOf,positionOf,0);
         if (p.drawDistance>0) clusterBudget_+=largest(shapes_[geometry_[i]].spans);
     }
     writeGpu(0,mesh.parts);
     segment(0,uint32_t(base_),0,baseSegments_);
-    if (streamed) free_.emplace(uint32_t(base_),streamed);
-    if (drawRecords) ctx_.log.info("Clusters: {} of up to {} triangles, {} geometries, {} segments, {:.0f} ms",clusters_.size(),
+    if (streamed) freeSlots_.give(uint32_t(base_),streamed);
+    size_t made=0;
+    for (const auto& [key,range] : clusterRanges_) made+=range.count;
+    if (drawRecords) ctx_.log.info("Clusters: {} of up to {} triangles, {} geometries, {} segments, {:.0f} ms",made,
         ClusterTriangles,shapes_.size(),segments_.size(),
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
@@ -118,10 +184,11 @@ PartStore::Span PartStore::span(size_t slot, uint32_t level) const {
 // space. Instances of one geometry share them. The index order is unchanged,
 // so blending order, collision and ray queries see the same triangles.
 template<class Vertices,class Positions>
-PartStore::Span PartStore::clusterRange(uint32_t first, uint32_t count, Vertices vertexOf, Positions positionOf) {
-    auto [it,fresh]=clusterRanges_.try_emplace((uint64_t(first)<<32)|count);
+PartStore::Span PartStore::clusterRange(uint32_t first, uint32_t count, Vertices vertexOf, Positions positionOf, uint32_t owner) {
+    const uint64_t key=(uint64_t(first)<<32)|count;
+    auto [it,fresh]=clusterRanges_.try_emplace(key);
     if (!fresh) return it->second;
-    it->second.first=uint32_t(clusters_.size());
+    std::vector<Cluster> made;
     for (uint32_t at=0;at<count;at+=ClusterTriangles*3) {
         const uint32_t n=std::min(ClusterTriangles*3,count-at);
         glm::vec3 lo(std::numeric_limits<float>::max()),hi(-std::numeric_limits<float>::max());
@@ -135,23 +202,24 @@ PartStore::Span PartStore::clusterRange(uint32_t first, uint32_t count, Vertices
             const auto d=positionOf(vertexOf(first+at+k))-c;
             r=std::max(r,glm::dot(d,d));
         }
-        clusters_.push_back({glm::vec4(c,std::sqrt(r)),first+at,n,0,0});
+        made.push_back({glm::vec4(c,std::sqrt(r)),first+at,n,0,0});
     }
-    it->second.count=uint32_t(clusters_.size())-it->second.first;
-    if (clusterTable && it->second.count) {
-        clusterTable->reserve(clusters_.size()*sizeof(Cluster));
-        clusterTable->write(it->second.first*sizeof(Cluster),clusters_.data()+it->second.first,it->second.count*sizeof(Cluster));
-    }
+    const auto n=uint32_t(made.size());
+    const auto at=take(freeClusters_,n,clusterCapacity_,0,4096,[&](size_t c){growClusters(c);});
+    for (uint32_t k=0;k<n;++k) clusters_[at+k]=made[k];
+    if (clusterTable) clusterTable->write(at*sizeof(Cluster),made.data(),n*sizeof(Cluster));
+    it->second={at,n};
+    if (owner) owned_.at(owner).ranges.push_back(key);
     return it->second;
 }
 
 template<class Vertices,class Positions>
-uint32_t PartStore::geometryOf(const DrawRange& p, Vertices vertexOf, Positions positionOf) {
+uint32_t PartStore::geometryOf(const DrawRange& p, Vertices vertexOf, Positions positionOf, uint32_t owner) {
     const bool placed=p.drawDistance>0;
     const Shape shape{{p.firstIndex,p.indexCount,p.lods[0].firstIndex,p.lods[0].indexCount,p.lods[1].firstIndex,
                        p.lods[1].indexCount,p.lods[2].firstIndex,p.lods[2].indexCount,placed?1u:0u}};
-    const auto [it,fresh]=shapeIds_.try_emplace(shape,uint32_t(shapes_.size()));
-    if (!fresh) return it->second;
+    const auto known=shapeIds_.find(shape);
+    if (known!=shapeIds_.end()) return known->second;
     Geometry g;
     GpuGeometry gpu{};
     for (uint32_t level=0;level<4;++level) {
@@ -159,15 +227,19 @@ uint32_t PartStore::geometryOf(const DrawRange& p, Vertices vertexOf, Positions 
         if (!n) continue;
         const auto at=first(p,level,lodBase_);
         // Only parts with bounds are culled, so only they need clusters.
-        if (placed) g.spans[level]=clusterRange(at,n,vertexOf,positionOf);
+        if (placed) g.spans[level]=clusterRange(at,n,vertexOf,positionOf,owner);
         gpu.levels[level]={at,n,g.spans[level].first,g.spans[level].count};
     }
-    shapes_.push_back(g);
+    uint32_t id;
+    if (!freeShapes_.empty()) { id=freeShapes_.back(); freeShapes_.pop_back(); shapes_[id]=g; }
+    else { id=uint32_t(shapes_.size()); shapes_.push_back(g); }
+    shapeIds_.emplace(shape,id);
+    if (owner) owned_.at(owner).shapes.push_back(shape);
     if (geometries) {
         geometries->reserve(shapes_.size()*sizeof(GpuGeometry));
-        geometries->write(it->second*sizeof(GpuGeometry),&gpu,sizeof(gpu));
+        geometries->write(id*sizeof(GpuGeometry),&gpu,sizeof(gpu));
     }
-    return it->second;
+    return id;
 }
 
 void PartStore::segment(uint32_t first, uint32_t count, uint32_t chunk, std::vector<uint32_t>& into) {
@@ -202,13 +274,14 @@ void PartStore::segment(uint32_t first, uint32_t count, uint32_t chunk, std::vec
     }
 }
 
-void PartStore::grow(size_t slots) {
+void PartStore::growSlots(size_t slots) {
     const size_t before=live_.size();
     if (slots<=before) return;
     parts_.resize(slots);
     live_.resize(slots,0);
     levels_.resize(slots,0);
     geometry_.resize(slots,0);
+    owner_.resize(slots,0);
     if (records) {
         records->reserve(slots*sizeof(DrawRecord));
         instances->reserve(slots*sizeof(Instance));
@@ -217,33 +290,26 @@ void PartStore::grow(size_t slots) {
     }
 }
 
-uint32_t PartStore::allocate(uint32_t n) {
-    // The smallest block that fits, so chunks of one size keep reusing the
-    // same holes and the slots do not fragment.
-    auto best=free_.end();
-    for (auto it=free_.begin();it!=free_.end();++it)
-        if (it->second>=n && (best==free_.end() || it->second<best->second)) {
-            best=it;
-            if (it->second==n) break;
-        }
-    if (best!=free_.end()) {
-        const auto at=best->first, left=best->second-n;
-        free_.erase(best);
-        if (left) free_.emplace(at+n,left);
-        return at;
-    }
-    // Grow by half again at least. A free block at the end grows with it.
-    const auto end=uint32_t(slots());
-    auto from=end;
-    if (!free_.empty()) {
-        const auto last=std::prev(free_.end());
-        if (last->first+last->second==end) { from=last->first; free_.erase(last); }
-    }
-    const size_t target=std::max<size_t>(size_t(from)+n,slots()+slots()/2);
-    if (target>std::numeric_limits<uint32_t>::max()/4) throw std::length_error("Too many parts");
-    grow(target);
-    if (target>size_t(from)+n) free_.emplace(from+n,uint32_t(target-from-n));
-    return from;
+// Sparse geometry binds a quarter more ahead of each growth, so the next
+// one finds its memory ready instead of waiting behind the frames in flight.
+void PartStore::growVertices(size_t count) {
+    vertices->reserve(count*sizeof(Vertex));
+    vertices->prebind(count*sizeof(Vertex)*5/4);
+    positions_.resize(count);
+    vertexCapacity_=count;
+}
+
+void PartStore::growIndices(size_t count) {
+    indices->reserve(count*sizeof(uint32_t));
+    indices->prebind(count*sizeof(uint32_t)*5/4);
+    indices_.resize(count);
+    indexCapacity_=count;
+}
+
+void PartStore::growClusters(size_t count) {
+    if (clusterTable) clusterTable->reserve(count*sizeof(Cluster));
+    clusters_.resize(count);
+    clusterCapacity_=count;
 }
 
 void PartStore::writeGpu(uint32_t first, std::span<const DrawRange> parts) {
@@ -255,7 +321,7 @@ void PartStore::writeGpu(uint32_t first, std::span<const DrawRange> parts) {
     for (size_t k=0;k<parts.size();++k) {
         const auto& p=parts[k];
         drawn.push_back(recordOf(p));
-        uint32_t flags=(p.drawDistance>0?Placed:0u)|(p.skipShadow?SkipShadow:0u)|(p.solidOnly?SolidOnly:0u);
+        uint32_t flags=(p.drawDistance>0?Bounded:0u)|(p.skipShadow?SkipShadow:0u)|(p.solidOnly?SolidOnly:0u);
         culled.push_back({p.radius,p.drawDistance,geometry_[first+k],p.variant,
                           {p.lods[0].error,p.lods[1].error,p.lods[2].error},flags});
     }
@@ -266,20 +332,101 @@ void PartStore::writeGpu(uint32_t first, std::span<const DrawRange> parts) {
     visible->fill(first*sizeof(uint32_t),parts.size()*sizeof(uint32_t),1);
 }
 
-uint32_t PartStore::add(std::span<const DrawRange> parts) {
+PartStore::Placed PartStore::addGeometry(std::span<const Vertex> vs, std::span<const uint32_t> is, std::span<const uint32_t> ls) {
     if (!streaming_) throw std::logic_error("Renderer has no room for streamed parts");
+    if (vs.empty() || is.empty() || is.size()%3 || ls.size()%3) throw std::invalid_argument("Geometry needs vertices and whole triangles");
+    if (vs.size()>std::numeric_limits<uint32_t>::max()/8 || is.size()+ls.size()>std::numeric_limits<uint32_t>::max()/8)
+        throw std::length_error("Geometry too large");
+    for (const auto i : is) if (i>=vs.size()) throw std::invalid_argument("Geometry index outside its vertices");
+    for (const auto i : ls) if (i>=vs.size()) throw std::invalid_argument("Geometry LOD index outside its vertices");
+    const auto vertexCount=uint32_t(vs.size()), indexCount=uint32_t(is.size()+ls.size());
+    const auto vertexFirst=take(freeVertices_,vertexCount,vertexCapacity_,meshVertices_,1u<<16,[&](size_t c){growVertices(c);});
+    const auto indexFirst=take(freeIndices_,indexCount,indexCapacity_,size_t(meshIndices_)+meshLodIndices_,1u<<18,
+                               [&](size_t c){growIndices(c);});
+    vertices->write(vertexFirst*sizeof(Vertex),vs.data(),vs.size_bytes());
+    // Indices name vertices of the shared space, so every draw keeps a zero vertex offset.
+    std::vector<uint32_t> placed(indexCount);
+    for (size_t k=0;k<is.size();++k) placed[k]=is[k]+vertexFirst;
+    for (size_t k=0;k<ls.size();++k) placed[is.size()+k]=ls[k]+vertexFirst;
+    indices->write(indexFirst*sizeof(uint32_t),placed.data(),placed.size()*sizeof(uint32_t));
+    for (uint32_t k=0;k<vertexCount;++k) positions_[vertexFirst+k]=vs[k].position;
+    for (uint32_t k=0;k<indexCount;++k) indices_[indexFirst+k]=placed[k];
+    const auto id=nextGeometry_++;
+    Owned g;
+    g.vertexFirst=vertexFirst;
+    g.vertexCount=vertexCount;
+    g.indexFirst=indexFirst;
+    g.indexCount=indexCount;
+    g.lodFirst=indexFirst+uint32_t(is.size());
+    owned_.emplace(id,std::move(g));
+    byIndex_.emplace(indexFirst,id);
+    return {id,indexFirst,indexFirst+uint32_t(is.size())-lodBase_};
+}
+
+void PartStore::removeGeometry(uint32_t id, uint64_t frame) {
+    const auto it=owned_.find(id);
+    if (it==owned_.end() || it->second.removed) throw std::invalid_argument("Unknown geometry");
+    if (it->second.uses) throw std::logic_error("Geometry is still drawn by streamed parts");
+    it->second.removed=true;
+    byIndex_.erase(it->second.indexFirst);
+    retired_.push_back({frame,0,0,id});
+}
+
+void PartStore::freeGeometry(uint32_t id) {
+    auto& g=owned_.at(id);
+    for (const auto& shape : g.shapes) {
+        const auto s=shapeIds_.find(shape);
+        freeShapes_.push_back(s->second);
+        shapeIds_.erase(s);
+    }
+    for (const auto key : g.ranges) {
+        const auto r=clusterRanges_.find(key);
+        freeClusters_.give(r->second.first,r->second.count);
+        clusterRanges_.erase(r);
+    }
+    freeVertices_.give(g.vertexFirst,g.vertexCount);
+    freeIndices_.give(g.indexFirst,g.indexCount);
+    owned_.erase(id);
+}
+
+uint32_t PartStore::ownerOf(const DrawRange& p) const {
+    if (!p.indexCount || p.indexCount%3) throw std::invalid_argument("Chunk part needs whole triangles");
+    for (const auto& l : p.lods)
+        if (l.indexCount%3) throw std::invalid_argument("Chunk LOD needs whole triangles");
+    if (uint64_t(p.firstIndex)+p.indexCount<=meshIndices_) {
+        for (const auto& l : p.lods)
+            if (l.indexCount && uint64_t(l.firstIndex)+l.indexCount>meshLodIndices_)
+                throw std::invalid_argument("Chunk LOD outside the scene");
+        return 0;
+    }
+    auto it=byIndex_.upper_bound(p.firstIndex);
+    if (it==byIndex_.begin()) throw std::invalid_argument("Chunk part outside the scene's triangles");
+    --it;
+    const auto& g=owned_.at(it->second);
+    if (uint64_t(p.firstIndex)+p.indexCount>g.lodFirst) throw std::invalid_argument("Chunk part outside its geometry");
+    for (const auto& l : p.lods) {
+        if (!l.indexCount) continue;
+        const uint64_t at=uint64_t(lodBase_)+l.firstIndex;
+        if (at<g.lodFirst || at+l.indexCount>uint64_t(g.indexFirst)+g.indexCount)
+            throw std::invalid_argument("Chunk LOD outside its geometry");
+    }
+    return it->second;
+}
+
+uint32_t PartStore::add(std::span<const DrawRange> parts, uint32_t own) {
+    if (!streaming_) throw std::logic_error("Renderer has no room for streamed parts");
+    std::vector<uint32_t> owners;
+    owners.reserve(parts.size());
     for (const auto& p : parts) {
         if (p.material>=materials_.size()) throw std::invalid_argument("Chunk material outside the scene");
-        if (!p.indexCount||p.indexCount%3||uint64_t(p.firstIndex)+p.indexCount>meshIndices_)
-            throw std::invalid_argument("Chunk part outside the scene's triangles");
-        for (const auto& l : p.lods)
-            if (l.indexCount%3||uint64_t(l.firstIndex)+l.indexCount>meshLodIndices_)
-                throw std::invalid_argument("Chunk LOD outside the scene");
+        owners.push_back(ownerOf(p));
     }
+    if (own && (!owned_.contains(own) || owned_.at(own).removed)) throw std::invalid_argument("Unknown geometry");
     const auto id=nextChunk_++;
-    Chunk chunk{0,uint32_t(parts.size()),{}};
+    Chunk chunk{0,uint32_t(parts.size()),own,{}};
     if (parts.empty()) { chunks_.emplace(id,std::move(chunk)); return id; }
-    chunk.first=allocate(chunk.count);
+    const auto capacity=slots();
+    chunk.first=take(freeSlots_,chunk.count,capacity,base_,4096,[&](size_t c){growSlots(c);});
     const auto vertexOf=[&](uint32_t at){return indices_[at];};
     const auto positionOf=[&](uint32_t v){return positions_[v];};
     for (uint32_t k=0;k<chunk.count;++k) {
@@ -288,7 +435,9 @@ uint32_t PartStore::add(std::span<const DrawRange> parts) {
         parts_[slot]=p;
         live_[slot]=1;
         levels_[slot]=0;
-        geometry_[slot]=geometryOf(p,vertexOf,positionOf);
+        owner_[slot]=owners[k];
+        if (owners[k]) ++owned_.at(owners[k]).uses;
+        geometry_[slot]=geometryOf(p,vertexOf,positionOf,owners[k]);
         if (p.drawDistance>0) clusterBudget_+=largest(shapes_[geometry_[slot]].spans);
     }
     writeGpu(chunk.first,parts);
@@ -305,16 +454,19 @@ std::pair<uint32_t,uint32_t> PartStore::remove(uint32_t id, uint64_t frame) {
     for (uint32_t s=c.first;s<c.first+c.count;++s) {
         live_[s]=0;
         if (parts_[s].drawDistance>0) clusterBudget_-=largest(shapes_[geometry_[s]].spans);
+        if (owner_[s]) --owned_.at(owner_[s]).uses;
     }
     for (const auto s : c.segments) {
         segments_[s].alive=false;
         freeSegments_.push_back(s);
         std::erase(order_,s);
     }
-    if (c.count) retired_.push_back({frame,c.first,c.count});
+    if (c.count) retired_.push_back({frame,c.first,c.count,0});
     streamed_-=c.count;
     const std::pair<uint32_t,uint32_t> slots{c.first,c.count};
+    const auto own=c.geometry;
     chunks_.erase(it);
+    if (own) removeGeometry(own,frame);
     return slots;
 }
 
@@ -327,17 +479,13 @@ const std::vector<uint32_t>& PartStore::segmentsOf(uint32_t chunk) const {
     return chunk ? chunks_.at(chunk).segments : baseSegments_;
 }
 
-// Frames recorded before a removal may still read the slots' records.
+// Frames recorded before a removal may still read the slots' records and
+// the geometry's vertices, indices, shapes and clusters.
 void PartStore::recycle(uint64_t frame) {
     std::erase_if(retired_,[&](const Retired& r){
         if (frame<r.frame+FramesInFlight+1) return false;
-        auto [it,added]=free_.emplace(r.first,r.count);
-        if (it!=free_.begin()) {
-            const auto before=std::prev(it);
-            if (before->first+before->second==it->first) { before->second+=it->second; free_.erase(it); it=before; }
-        }
-        const auto after=std::next(it);
-        if (after!=free_.end() && it->first+it->second==after->first) { it->second+=after->second; free_.erase(after); }
+        if (r.geometry) freeGeometry(r.geometry);
+        else freeSlots_.give(r.first,r.count);
         return true;
     });
 }

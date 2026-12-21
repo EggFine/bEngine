@@ -68,6 +68,7 @@ target_sources(bEngine PRIVATE
     Renderer/FreeCamera.cpp
     Renderer/Perspective.cpp
     Renderer/LodSelection.cpp
+    Scene/Merge.cpp
     Renderer/Daylight.cpp
     Renderer/TemporalHistory.cpp
     RHI/Vulkan/Context.cpp

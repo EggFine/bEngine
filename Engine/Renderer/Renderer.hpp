@@ -74,8 +74,28 @@ struct RendererOptions {
     std::string applicationName = "bEngine";
     bool reverseDepth=false; // Pair with the same option on perspectiveView.
     uint32_t streamedParts=0; // Room reserved for parts added with Renderer::addChunk. Zero: no streaming.
+    // Room reserved for geometry uploaded while the scene runs. Past it the
+    // vertex and index buffers grow, copying what they hold in one frame.
+    uint32_t streamedVertices=0, streamedIndices=0;
     bool externalPresentation() const {return multiplier>1 || fsrGeneration || fsr!=FsrMode::Off || reflex!=LatencyMode::Off;}
     bool needsNvidia() const {return multiplier>1 || reflex!=LatencyMode::Off || upscaling!=DlssMode::Native;}
+};
+
+// Geometry uploaded while the scene runs, laid out as in Mesh: vertices,
+// indices into them, and simplified LOD indices into them.
+struct GeometryUpload {
+    std::span<const Vertex> vertices;
+    std::span<const uint32_t> indices, lodIndices;
+};
+// Where uploaded geometry went. `place` turns a part that indexes the
+// upload's own indices and LOD indices into one that indexes the renderer's.
+struct GeometryPlace {
+    uint32_t id{}, firstIndex{}, lodFirstIndex{};
+    [[nodiscard]] DrawRange place(DrawRange part) const {
+        part.firstIndex+=firstIndex;
+        for (auto& l : part.lods) if (l.indexCount) l.firstIndex+=lodFirstIndex;
+        return part;
+    }
 };
 
 // The renderer owns its uploaded copy of the mesh. Window and loggers outlive it.
@@ -120,7 +140,19 @@ public:
     // ray query scenes and irradiance. Set Mesh::farShadowRadius for a
     // distant shadow map that follows the camera.
     uint32_t addChunk(std::span<const DrawRange> parts);
+    // A chunk with geometry of its own, which its parts index as uploaded.
+    // The geometry goes with the chunk.
+    uint32_t addChunk(const GeometryUpload&, std::span<const DrawRange> parts);
     void removeChunk(uint32_t chunk);
+    // Geometry uploaded while the scene runs, for parts of any chunk: place
+    // them with the result. It reaches the GPU at the start of the next
+    // frame, like chunk changes, and grows the renderer's vertex and index
+    // buffers as needed. Remove it once no chunk draws it; its space is reused
+    // once no frame in flight reads it. Uploaded geometry has clusters but is
+    // left out of ray query scenes.
+    GeometryPlace addGeometry(const GeometryUpload&);
+    void removeGeometry(uint32_t id);
+    [[nodiscard]] size_t uploadedGeometry() const; // Uploads not yet removed and reused.
     [[nodiscard]] size_t streamedParts() const; // Parts in chunks now.
     [[nodiscard]] uint64_t presentedFrames() const;
     [[nodiscard]] uint64_t renderedFrames() const;

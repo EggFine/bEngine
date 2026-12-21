@@ -155,6 +155,7 @@ struct Renderer::Impl {
     // Every part the renderer draws: the scene mesh's, then streamed chunks'.
     std::unique_ptr<vulkan::PartStore> store;
     uint32_t streamCapacity{};
+    std::array<uint32_t,2> reservedGeometry{}; // Vertices and indices for uploads.
     uint64_t frameCount{};
     // Updates to the part store reach the GPU at the start of a frame, through this frame's staging.
     std::array<std::unique_ptr<vulkan::Buffer>,vulkan::FramesInFlight> uploads;
@@ -197,7 +198,8 @@ struct Renderer::Impl {
     // chunks. Scenes without materials keep no draw records.
     std::unique_ptr<vulkan::PartStore> makeStore(const Mesh& mesh) {
         const bool records=!mesh.materials.empty();
-        return std::make_unique<vulkan::PartStore>(ctx,mesh,materialFlags(mesh),records?streamCapacity:0,records,rayCapable);
+        return std::make_unique<vulkan::PartStore>(ctx,mesh,materialFlags(mesh),records?streamCapacity:0,records,rayCapable,
+                                                   std::array{reservedGeometry[0],reservedGeometry[1]});
     }
     void adoptScene(std::unique_ptr<vulkan::PartStore> next){
         store=std::move(next);
@@ -246,6 +248,22 @@ struct Renderer::Impl {
     uint32_t addChunk(std::span<const DrawRange> parts){
         if(!materials||!store->streaming())throw std::logic_error("Renderer has no room for streamed parts");
         const auto id=store->add(parts);
+        sceneChanged(id,store->slotsOf(id),true);
+        return id;
+    }
+    GeometryPlace addGeometry(const GeometryUpload& g){
+        if(!materials||!store->streaming())throw std::logic_error("Renderer has no room for streamed parts");
+        const auto at=store->addGeometry(g.vertices,g.indices,g.lodIndices);
+        return {at.id,at.firstIndex,at.lodFirstIndex};
+    }
+    uint32_t addChunk(const GeometryUpload& g,std::span<const DrawRange> parts){
+        const auto at=addGeometry(g);
+        std::vector<DrawRange> placed;
+        placed.reserve(parts.size());
+        for(const auto& p:parts)placed.push_back(at.place(p));
+        uint32_t id;
+        try{ id=store->add(placed,at.id); }
+        catch(...){ store->removeGeometry(at.id,frameCount); throw; }
         sceneChanged(id,store->slotsOf(id),true);
         return id;
     }
@@ -435,6 +453,7 @@ struct Renderer::Impl {
         ctx.rayQueries = rayCapable && (options.rayShadows||options.rayReflections);
         shadowRays=options.rayShadows;reflectionRays=options.rayReflections;
         streamCapacity=mesh.materials.empty()?0:options.streamedParts;
+        reservedGeometry={options.streamedVertices,options.streamedIndices};
         adoptScene(makeStore(mesh));
         if (ctx.rayQueries && !mesh.materials.empty()) {
             try {
@@ -1698,7 +1717,11 @@ void Renderer::reloadShaders(const std::filesystem::path& directory) { impl_->re
 void Renderer::reloadScene(const Mesh& mesh) { impl_->reloadScene(mesh); }
 void Renderer::reloadAtlas(const std::filesystem::path& image) { impl_->reloadAtlas(image); }
 uint32_t Renderer::addChunk(std::span<const DrawRange> parts) { return impl_->addChunk(parts); }
+uint32_t Renderer::addChunk(const GeometryUpload& geometry, std::span<const DrawRange> parts) { return impl_->addChunk(geometry,parts); }
 void Renderer::removeChunk(uint32_t chunk) { impl_->removeChunk(chunk); }
+GeometryPlace Renderer::addGeometry(const GeometryUpload& geometry) { return impl_->addGeometry(geometry); }
+void Renderer::removeGeometry(uint32_t id) { impl_->store->removeGeometry(id,impl_->frameCount); }
+size_t Renderer::uploadedGeometry() const { return impl_->store->geometryCount(); }
 size_t Renderer::streamedParts() const { return impl_->store->streamedParts(); }
 bool Renderer::reconfigure(const RendererOptions& options, const Mesh& mesh) {
     return impl_->reconfigure(options,mesh);
