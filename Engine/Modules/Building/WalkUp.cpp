@@ -44,7 +44,7 @@ std::vector<NorthRoom> northRooms(det::Rng& rng, int32_t width) {
     std::vector<NorthRoom> rooms;
     if (rest >= 2400) {
         rooms = {{RoomType::Kitchen, kitchen}, {RoomType::Bath, bath}, {RoomType::Bedroom, rest}};
-    } else if (rest >= 1200) {
+    } else if (rest >= 1800) {
         rooms = {{RoomType::Kitchen, kitchen}, {RoomType::Bath, bath}, {RoomType::Dining, rest}};
     } else {
         const int32_t half = rest / 2 / Grid * Grid;

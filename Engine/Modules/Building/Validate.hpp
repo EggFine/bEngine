@@ -18,6 +18,7 @@ enum class Rule : uint8_t {
     Storey,  // Every floor and every flat's front door can be reached from the street by stairs.
     Bearing, // Outside walls bear, and every bearing wall stands on bearing walls below.
     Wet,     // Kitchens and baths touch a pipe shaft.
+    Size,    // Rooms meet the least area and width of their type.
     Count
 };
 inline constexpr int Rules = int(Rule::Count);
@@ -29,6 +30,13 @@ struct Report {
     int32_t total() const;
     void add(Rule, std::string what);
 };
+
+// Least axis width and area of a room type, in millimetres and square millimetres.
+struct Least {
+    int32_t width = 0;
+    int64_t area = 0;
+};
+Least least(RoomType);
 
 Report validate(const Building&);
 

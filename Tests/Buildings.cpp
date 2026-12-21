@@ -70,6 +70,7 @@ void breakages() {
     });
     broken(Rule::Bearing, [](Building& b) { b.floors[0].walls[0].bearing = false; });
     broken(Rule::Wet, [](Building& b) { b.shafts.pop_back(); });
+    broken(Rule::Size, [](Building& b) { b.floors[0].rooms[3].box.x1 = b.floors[0].rooms[3].box.x0 + 1000; });
 }
 
 // Writes sample buildings as text for Tools/BuildingPlans.py to draw.

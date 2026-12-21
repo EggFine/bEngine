@@ -6,7 +6,7 @@
 namespace be::building {
 
 const char* name(Rule r) {
-    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet"};
+    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size"};
     return int(r) < Rules ? names[int(r)] : "?";
 }
 
@@ -19,6 +19,21 @@ int32_t Report::total() const {
 void Report::add(Rule r, std::string what) {
     ++violations[size_t(r)];
     if (first.empty()) first = std::format("{}: {}", name(r), what);
+}
+
+// After the Chinese residential code (GB 50096), loosened where old walk-ups
+// were built smaller: a living room as narrow as the strip before a stair.
+Least least(RoomType t) {
+    switch (t) {
+    case RoomType::Living: return {2400, 10'000'000};
+    case RoomType::Bedroom: return {2100, 6'000'000};
+    case RoomType::Kitchen: return {1800, 4'000'000};
+    case RoomType::Bath: return {1200, 2'500'000};
+    case RoomType::Hall: return {1200, 0};
+    case RoomType::Dining: return {1800, 4'000'000};
+    case RoomType::Stair: return {2400, 0};
+    default: return {};
+    }
 }
 
 namespace {
@@ -54,6 +69,13 @@ void checkRooms(const Building& b, const Floor& f, Report& rep) {
     if (area != b.footprint.area())
         rep.add(Rule::Tiling, std::format("floor {} rooms cover {} of {} mm2", f.level, area, b.footprint.area()));
 
+    for (size_t i = 0; i < f.rooms.size(); ++i) {
+        const Room& room = f.rooms[i];
+        const Least l = least(room.type);
+        if (std::min(room.box.width(), room.box.depth()) < l.width || room.box.area() < l.area)
+            rep.add(Rule::Size, std::format("floor {} {} {} is {}x{}", f.level, name(room.type), i, room.box.width(),
+                                            room.box.depth()));
+    }
     for (size_t i = 0; i < f.rooms.size(); ++i) {
         const RoomType t = f.rooms[i].type;
         if (t != RoomType::Bedroom && t != RoomType::Living) continue;
