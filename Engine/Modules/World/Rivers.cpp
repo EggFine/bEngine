@@ -22,7 +22,9 @@ constexpr int32_t LakeFlow = 3;
 // How far from the water a river shapes its valley.
 constexpr int64_t Reach = 500 * Metre;
 
-constexpr int32_t widthFor(int32_t flow) { return int32_t(std::min<int64_t>(30 + 25 * int64_t(isqrt(uint64_t(flow) * 4)), 900)); }
+// A creek fed by one spring is about 5 m wide; width grows with the square
+// root of the flow, as real rivers do, to 60 m at most.
+constexpr int32_t widthFor(int32_t flow) { return int32_t(std::min<int64_t>(20 + 30 * int64_t(isqrt(uint64_t(flow))), 600)); }
 constexpr int32_t depthFor(int32_t flow) { return 100 + 25 * int32_t(isqrt(uint64_t(flow))); }
 
 int64_t nodeX(int64_t ix) { return ix * RiverCell; }
@@ -60,12 +62,21 @@ const std::vector<int32_t>& Generator::flowBlock(int64_t bx, int64_t bz) {
             // Springs rise in the hills, more of them where the ground is high.
             const int32_t h = nodeRelief(sx, sz);
             if (h < 4000 || !det::Rng(det::child(det::child(seed_, Sources), sx, sz)).chance(h > 20000 ? 2 : 1, 5)) continue;
+            // A hollow passes the water on to its outlet; the jump counts as
+            // many steps as it spans, so no source further than MaxSteps
+            // nodes can reach the block.
             int64_t x = sx, z = sz;
-            for (int step = 0; step <= MaxSteps; ++step) {
+            for (int step = 0; step <= MaxSteps;) {
                 if (x >= x0 && x < x0 + FlowBlock && z >= z0 && z < z0 + FlowBlock) ++flow[size_t((z - z0) * FlowBlock + (x - x0))];
                 const int8_t d = downhill(x, z);
-                if (d < 0) break;
-                x += dxs[d], z += dzs[d];
+                if (d >= 0) {
+                    x += dxs[d], z += dzs[d], ++step;
+                    continue;
+                }
+                if (d == -2) break;
+                const Basin& b = basin(x, z);
+                if (!b.spills) break;
+                x = b.ox, z = b.oz, step += b.hops;
             }
         }
     return flows_.emplace(key, std::move(flow)).first->second;
@@ -76,7 +87,9 @@ Generator::RiverNode Generator::riverNode(int64_t ix, int64_t iz) {
     const int32_t flow = flowBlock(bx, bz)[size_t((iz - bz * FlowBlock) * FlowBlock + (ix - bx * FlowBlock))];
     const int32_t h = nodeRelief(ix, iz);
     // Ground falls along every path, so the level does too.
-    return {h < 0 ? 0 : std::max(h - Sink, 0), flow, downhill(ix, iz)};
+    int8_t down = downhill(ix, iz);
+    if (down == -1 && basin(ix, iz).spills) down = -3;
+    return {h < 0 ? 0 : std::max(h - Sink, 0), flow, down};
 }
 
 bool Generator::riverSegment(int64_t ix, int64_t iz, RiverSegment& out) {
@@ -87,6 +100,7 @@ bool Generator::riverSegment(int64_t ix, int64_t iz, RiverSegment& out) {
     out = {nodeX(ix), nodeX(iz), nodeX(jx), nodeX(jz), a.level, std::min(a.level, b.level), widthFor(a.flow), a.flow, 0};
     if (b.down == -2) out.mouth = 1;
     else if (b.down == -1) out.mouth = b.flow >= LakeFlow ? 2 : 3;
+    else if (b.down == -3) out.mouth = 2;
     return true;
 }
 
@@ -122,12 +136,17 @@ const Generator::RiverInfo& Generator::riverInfo(int64_t ix, int64_t iz) {
     RiverInfo info;
     info.flows = riverSegment(ix, iz, info.segment);
     if (info.flows) meanders(seed_, info.segment, info.x, info.z);
-    // A river that ends in a hollow fills it up to halfway to the lowest rim.
-    const RiverNode n = riverNode(ix, iz);
-    if (n.down == -1 && n.flow >= LakeFlow) {
-        int32_t rim = INT32_MAX;
-        for (int k = 0; k < 8; ++k) rim = std::min(rim, nodeRelief(ix + dxs[k], iz + dzs[k]));
-        info.lake = nodeRelief(ix, iz) + (rim - nodeRelief(ix, iz)) / 2;
+    // Lakes: a node under the surface of the hollow its water runs to. A
+    // hollow that spills holds a lake whenever a stream feeds it; a closed one
+    // only when enough streams do, or the water soaks away.
+    int64_t px = ix, pz = iz;
+    int8_t d = downhill(px, pz);
+    for (int step = 0; step < 6 && d >= 0; ++step) px += dxs[d], pz += dzs[d], d = downhill(px, pz);
+    if (d == -1) {
+        const Basin& basin = this->basin(px, pz);
+        const int32_t fed = riverNode(px, pz).flow;
+        if (basin.spills && fed > 0 && std::ranges::binary_search(basin.members, key)) info.lake = basin.level, info.spill = true;
+        else if (!basin.spills && px == ix && pz == iz && fed >= LakeFlow) info.lake = basin.level;
     }
     return riverInfo_.emplace(key, info).first->second;
 }
@@ -141,9 +160,12 @@ Sample Generator::sample(int64_t gx, int64_t gz) {
             const RiverInfo& info = riverInfo(nx, nz);
             if (info.lake != INT32_MIN) {
                 const int64_t ex = gx - nodeX(nx), ez = gz - nodeX(nz);
-                if (ex * ex + ez * ez <= RiverCell * RiverCell * 2 && out.height < info.lake) {
+                // Each flooded node covers the ground around it; the lake of
+                // a closed basin spreads a little further from its one node.
+                const int64_t cover = info.spill ? RiverCell * RiverCell : RiverCell * RiverCell * 2;
+                if (ex * ex + ez * ez <= cover && out.height < info.lake) {
                     if (!out.water || info.lake < out.level) out.level = info.lake;
-                    out.water = true;
+                    out.water = out.still = true;
                 }
             }
             if (!info.flows) continue;
@@ -172,6 +194,7 @@ Sample Generator::sample(int64_t gx, int64_t gz) {
                 if (bed < out.height) out.height = int32_t(bed);
                 if (!out.water || level < out.level) out.level = level;
                 out.water = true;
+                out.stream = std::max(out.stream, s.flow);
             } else {
                 // Banks rise from the water at 4 % in flat towns, where
                 // people build embankments, up to 15 % in the hills; the

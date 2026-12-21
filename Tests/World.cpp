@@ -144,7 +144,7 @@ void links() {
     // Every link owned by a 21 by 21 cell window, about 65 km on a side.
     constexpr int64_t cells = 10;
     std::array<int64_t, LinkKindCount> count{}, metres{};
-    int64_t bridges = 0, tunnels = 0, steepest = 0, inDistricts = 0, totalPoints = 0, latticeMetres = 0;
+    int64_t bridges = 0, culverts = 0, tunnels = 0, steepest = 0, inDistricts = 0, totalPoints = 0, latticeMetres = 0;
     Unions roads;
     std::vector<uint64_t> inner;
     for (int64_t z = -cells; z <= cells; ++z)
@@ -172,19 +172,22 @@ void links() {
                     const int64_t rise = std::abs(int64_t(b.height) - a.height);
                     check(rise * 1000 <= int64_t(MaxGrade[int(l->kind)]) * run * 10 + 1000, "A link is steeper than its grade limit");
                     if (run > 0 && rise * 1000 / (run * 10) > steepest) steepest = rise * 1000 / (run * 10);
-                    // Water anywhere along a stretch makes it a bridge.
+                    // Water anywhere along a stretch makes it a bridge, or a
+                    // culvert when it is only a small stream.
+                    culverts += (a.flags & Culvert) && !(i && (l->points[i - 1].flags & Culvert));
                     if (!(a.flags & Bridge))
-                        for (int64_t t = 0; t <= run; t += 100)
-                            check(g.sample(a.gx + (b.gx - a.gx) * t / std::max<int64_t>(run, 1), a.gz + (b.gz - a.gz) * t / std::max<int64_t>(run, 1)).water == false,
-                                  "A link crosses water without a bridge");
+                        for (int64_t t = 0; t <= run; t += 100) {
+                            const Sample w = g.sample(a.gx + (b.gx - a.gx) * t / std::max<int64_t>(run, 1), a.gz + (b.gz - a.gz) * t / std::max<int64_t>(run, 1));
+                            check(!w.water || ((a.flags & Culvert) && w.culvertable()), "A link crosses water without a bridge");
+                        }
                 }
             }
         }
     const uint64_t root = roads.find(inner.front());
     int64_t apart = 0;
     for (uint64_t k : inner) apart += roads.find(k) != root;
-    std::printf("Links over 65 km: %lld highways, %lld rural roads, %lld railways; %lld bridges, %lld tunnels, steepest %lld per mille\n",
-                (long long)count[0], (long long)count[1], (long long)count[2], (long long)bridges, (long long)tunnels, (long long)steepest);
+    std::printf("Links over 65 km: %lld highways, %lld rural roads, %lld railways; %lld bridges, %lld culverts, %lld tunnels, steepest %lld per mille\n",
+                (long long)count[0], (long long)count[1], (long long)count[2], (long long)bridges, (long long)culverts, (long long)tunnels, (long long)steepest);
     const double area = double(2 * cells + 1) * double(2 * cells + 1) * 3.072 * 3.072;
     std::printf("Road density %.3f km/km2 (highways %.3f), rail %.3f km/km2; %lld of %zu inner settlements off the main road network\n",
                 double(metres[0] + metres[1]) / 1e4 / area, double(metres[0]) / 1e4 / area, double(metres[2]) / 1e4 / area,
@@ -249,6 +252,24 @@ void rivers() {
             }
         }
     }
+    // How tree-like the network is: confluences, and how many separate
+    // systems the segments form.
+    std::unordered_map<uint64_t, int> inflow;
+    std::unordered_map<uint64_t, bool> leaves;
+    for (const RiverSegment& r : all) {
+        ++inflow[be::det::child(uint64_t(r.bx), uint64_t(r.bz))];
+        leaves[be::det::child(uint64_t(r.ax), uint64_t(r.az))] = true;
+    }
+    int64_t confluences = 0, ends = 0, bigMetres = 0;
+    for (const auto& [node, n] : inflow) {
+        confluences += n >= 2;
+        ends += !leaves.contains(node);
+    }
+    for (const RiverSegment& r : all)
+        if (r.flow >= 8) bigMetres += int64_t(isqrt(uint64_t((r.bx - r.ax) * (r.bx - r.ax) + (r.bz - r.az) * (r.bz - r.az))));
+    std::printf("River network: %lld confluences, %lld separate ends, %.1f segments per system, %.0f%% of length with flow 8 or more\n",
+                (long long)confluences, (long long)ends, double(all.size()) / double(std::max<int64_t>(ends, 1)),
+                100.0 * double(bigMetres) / double(std::max<int64_t>(metres, 1)));
     const double area = double(2 * half + 1) * double(2 * half + 1) * 1.024 * 1.024;
     std::printf("Rivers over 66 km: %zu segments, %.3f km/km2, largest flow %lld; ends: %lld into the sea, %lld into lakes, %lld soak away\n",
                 all.size(), double(metres) / 1e4 / area, (long long)biggest, (long long)mouths[1], (long long)mouths[2], (long long)mouths[3]);
@@ -323,7 +344,7 @@ void urban() {
                     // The four sides count as arterials, whichever superblock records them.
                     std::vector<Street> all = sb.streets;
                     for (int e = 0; e < 4; ++e)
-                        all.push_back({sb.x[size_t(e)], sb.z[size_t(e)], sb.x[size_t((e + 1) % 4)], sb.z[size_t((e + 1) % 4)], StreetKind::Arterial, 400, 0, false, false});
+                        all.push_back({sb.x[size_t(e)], sb.z[size_t(e)], sb.x[size_t((e + 1) % 4)], sb.z[size_t((e + 1) % 4)], StreetKind::Arterial, 400, 0, false, false, false});
                     // Every street ends on another one, so all of them reach the arterials.
                     Unions net;
                     for (size_t a = 0; a < all.size(); ++a)
@@ -460,7 +481,7 @@ void determinism() {
     }
     check(hashedPlots > 1000, "The digest covers too few plots");
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0xa72bb6ad52a7c24cull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x1549f91e147ee11dull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {

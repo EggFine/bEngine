@@ -182,9 +182,14 @@ std::vector<LinkPoint> profile(Generator& g, LinkKind kind, std::vector<LinkPoin
         if (i + 1 == points.size()) break;
         const int64_t dx = points[i + 1].gx - points[i].gx, dz = points[i + 1].gz - points[i].gz;
         const int64_t span = int64_t(isqrt(uint64_t(dx * dx + dz * dz)));
-        for (int64_t t = 0; t <= span; t += 10 * Metre)
-            if (g.sample(points[i].gx + dx * t / std::max<int64_t>(span, 1), points[i].gz + dz * t / std::max<int64_t>(span, 1)).water)
-                points[i].flags |= Bridge;
+        // A stretch over a small stream only is a culvert; any bigger water makes it a bridge.
+        bool wet = false, small = true;
+        for (int64_t t = 0; t <= span; t += 10 * Metre) {
+            const Sample s = g.sample(points[i].gx + dx * t / std::max<int64_t>(span, 1), points[i].gz + dz * t / std::max<int64_t>(span, 1));
+            wet = wet || s.water;
+            small = small && (!s.water || s.culvertable());
+        }
+        if (wet) points[i].flags |= small ? Culvert : Bridge;
     }
     // The surface follows the ground as closely as the grade allows: a pass
     // each way clamps every point to its neighbour, which cuts hills and fills

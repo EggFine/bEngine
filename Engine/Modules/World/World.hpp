@@ -18,7 +18,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 7;
+inline constexpr uint32_t GeneratorVersion = 8;
 uint32_t generatorVersion();
 
 enum class Region : uint8_t { Sea, NewCity, OldCity, Town, Suburb, Wasteland, Jungle };
@@ -56,6 +56,10 @@ struct Sample {
     bool water = false;  // Sea, lake or river.
     int32_t level = 0;   // Centimetres: the water surface where `water` is set.
     int32_t drain = 0;   // Centimetres: the broad shape of the land, without hills, that water follows.
+    int32_t stream = 0;  // Flow of the river channel here, 0 outside one.
+    bool still = false;  // Sea or lake rather than a river.
+    // Water a road can cross on a culvert rather than a bridge.
+    bool culvertable() const;
 };
 
 // Rivers run between nodes of a lattice, each node draining to its lowest
@@ -64,6 +68,9 @@ struct Sample {
 inline constexpr int64_t RiverCell = 1024 * Decimetres;
 // Streams smaller than this run in culverts under city streets.
 inline constexpr int32_t CulvertFlow = 6;
+// Roads cross streams smaller than this, about 5 m wide, on culverts.
+inline constexpr int32_t RoadCulvertFlow = 4;
+inline bool Sample::culvertable() const { return water && !still && stream > 0 && stream < RoadCulvertFlow; }
 
 struct RiverSegment {
     int64_t ax = 0, az = 0, bx = 0, bz = 0; // Downstream from a to b, decimetres.
@@ -91,11 +98,11 @@ struct Settlement {
 enum class LinkKind : uint8_t { Highway, Rural, Rail };
 inline constexpr int LinkKindCount = 3;
 
-enum LinkFlag : uint8_t { Bridge = 1, Tunnel = 2 };
+enum LinkFlag : uint8_t { Bridge = 1, Tunnel = 2, Culvert = 4 };
 
 // A vertex of a link. The flags describe the stretch from this point to the
-// next: a bridge where it crosses water, a tunnel where the line runs deep
-// under the ground.
+// next: a bridge where it crosses water, a culvert where it crosses only a
+// small stream, a tunnel where the line runs deep under the ground.
 struct LinkPoint {
     int64_t gx = 0, gz = 0;
     int32_t height = 0; // Centimetres: the road or track surface, after cuts and fills.
@@ -148,7 +155,17 @@ public:
 private:
     // The ground before rivers carve it.
     Sample relief(int64_t gx, int64_t gz);
-    struct RiverNode { int32_t level; int32_t flow; int8_t down; }; // down: direction, -1 pit, -2 sea.
+    // down: direction, -1 a hollow with no way out, -2 sea, -3 a hollow
+    // that fills and spills over its lowest rim.
+    struct RiverNode { int32_t level; int32_t flow; int8_t down; };
+    struct Basin {
+        bool spills = false;
+        int64_t ox = 0, oz = 0; // Outlet node.
+        int32_t level = 0;      // Lake surface, centimetres.
+        int32_t hops = 0;       // Lattice steps from the hollow to the outlet.
+        std::vector<uint64_t> members; // Sorted node keys under the lake.
+    };
+    const Basin& basin(int64_t ix, int64_t iz);
     int32_t nodeRelief(int64_t ix, int64_t iz);
     int8_t downhill(int64_t ix, int64_t iz);
     RiverNode riverNode(int64_t ix, int64_t iz);
@@ -159,6 +176,7 @@ private:
         RiverSegment segment;
         int64_t x[5]{}, z[5]{};
         int32_t lake = INT32_MIN; // Water level of a lake around the node.
+        bool spill = false;       // The lake drains through an outlet.
     };
     const RiverInfo& riverInfo(int64_t ix, int64_t iz);
 
@@ -182,6 +200,7 @@ private:
     std::unordered_map<uint64_t, int32_t> reliefs_;
     std::unordered_map<uint64_t, std::vector<int32_t>> flows_;
     std::unordered_map<uint64_t, RiverInfo> riverInfo_;
+    std::unordered_map<uint64_t, Basin> basins_;
     std::unordered_map<uint64_t, UrbanCell> urbanCells_;
     std::unordered_map<uint64_t, Superblock> superblocks_;
 };

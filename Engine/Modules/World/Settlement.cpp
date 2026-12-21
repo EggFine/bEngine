@@ -19,17 +19,22 @@ bool outranks(const Site& a, int64_t ax, int64_t az, const Site& b, int64_t bx, 
 
 // The dry point nearest to a site, searched on rings 150 m apart: a river
 // through the middle of a town moves its centre to one bank.
-static void dry(Generator& g, int64_t& x, int64_t& z) {
+static bool dry(Generator& g, int64_t& x, int64_t& z) {
     constexpr int dxs[8] = {1, 1, 0, -1, -1, -1, 0, 1}, dzs[8] = {0, 1, 1, 1, 0, -1, -1, -1};
-    if (!g.sample(x, z).water) return;
+    const Sample here = g.sample(x, z);
+    if (!here.water) return true;
+    // Only within the same region: a town that would have to move out of
+    // its own area stands under water and is not built.
     for (int64_t ring = 1; ring <= 8; ++ring)
         for (int k = 0; k < 8; ++k) {
             const int64_t cx = x + dxs[k] * ring * 150 * Metre, cz = z + dzs[k] * ring * 150 * Metre;
-            if (!g.sample(cx, cz).water) {
+            const Sample s = g.sample(cx, cz);
+            if (!s.water && s.region == here.region) {
                 x = cx, z = cz;
-                return;
+                return true;
             }
         }
+    return false;
 }
 
 const std::vector<Settlement>& Generator::settlements(int64_t cx, int64_t cz) {
@@ -51,13 +56,11 @@ const std::vector<Settlement>& Generator::settlements(int64_t cx, int64_t cz) {
                 if (outranks(other, cx + dx, cz + dz, own, cx, cz)) centre = false;
             }
         int64_t x = own.gx, z = own.gz;
-        dry(*this, x, z);
-        if (centre) out.push_back({x, z, SettlementKind::City, int32_t((1500 + 350 * around) * Metre), 0, cx, cz});
+        if (centre && dry(*this, x, z)) out.push_back({x, z, SettlementKind::City, int32_t((1500 + 350 * around) * Metre), 0, cx, cz});
     } else if (own.region == Region::Town) {
         det::Rng rng(det::child(det::child(seed_, Villages), cx, cz));
         int64_t x = own.gx, z = own.gz;
-        dry(*this, x, z);
-        out.push_back({x, z, SettlementKind::Town, int32_t(rng.range(450, 800) * Metre), 0, cx, cz});
+        if (dry(*this, x, z)) out.push_back({x, z, SettlementKind::Town, int32_t(rng.range(450, 800) * Metre), 0, cx, cz});
     }
     if (rural(own.region)) {
         // Villages keep a seventh of a cell from its border, so two villages of

@@ -5,7 +5,7 @@ namespace be::world {
 namespace {
 
 // Branches of the seed tree. Never renumber: every world depends on them.
-enum Key : uint64_t { Continent = 1, Urban, Moisture, Age, Jitter, Hills, Ridges, Mountains, Towns, WarpX, WarpZ };
+enum Key : uint64_t { Continent = 1, Urban, Moisture, Age, Jitter, Hills, Ridges, Mountains, Towns, WarpX, WarpZ, Valleys, Gullies };
 
 
 // How much of the hills and mountains each region keeps. Built-up land is
@@ -106,18 +106,35 @@ Sample Generator::relief(int64_t gx, int64_t gz) {
     const int64_t hills = int64_t(fractal(det::child(seed_, Hills), gx, gz, 2000 * Metre, 4)) * 4000 / One;
     const int64_t crest = fractal(det::child(seed_, Ridges), gx, gz, 6000 * Metre, 3);
     const int64_t ridge = One - (crest < 0 ? -crest : crest); // Sharp crests where the noise crosses zero.
-    const int64_t peaks = ((ridge * ridge) >> 16) * mountainMask(seed_, gx, gz) >> 16;
+    const int64_t mask = mountainMask(seed_, gx, gz);
+    const int64_t peaks = ((ridge * ridge) >> 16) * mask >> 16;
     const int64_t mountains = peaks * 60000 / One;
 
     Sample out;
     out.region = own.region;
     out.rugged = rugged;
     out.edge = edge;
-    out.height = int32_t(base + ((hills + mountains) * rugged >> 16));
-    out.drain = int32_t(base + (mountains * rugged >> 16));
+    // Valleys: troughs along the zero lines of two noises, broad valleys
+    // about 6 km apart and gullies about 2 km apart. Water gathers in the gullies,
+    // the gullies run into the valleys, and the streams form trees instead
+    // of running side by side down a smooth slope. Shallower in towns.
+    const int64_t broad = fractal(det::child(seed_, Valleys), gx, gz, 6000 * Metre, 2);
+    const int64_t narrow = valueNoise(det::child(seed_, Gullies), gx, gz, 2000 * Metre);
+    // Troughs are rounded (the square of the noise), so their floors are
+    // smooth at the scale of the river lattice. Gullies fade out near the
+    // floor of a valley, so the floor runs on without steps that would dam
+    // its river.
+    const int64_t wide = (broad * broad) >> 16, small = (narrow * narrow) >> 16;
+    const int64_t fade = wide * 6 < One ? wide * 6 : One;
+    const int64_t valleys = (wide * 4000 + (small * fade >> 16) * 1500) / One;
+    const int64_t carve = valleys * (fixed(7, 20) + (int64_t(rugged) * 13 / 20)) >> 16;
+    out.height = int32_t(base + carve + ((hills + mountains) * rugged >> 16));
+    // Water follows the broad uplift of a range, not its ridges: the hollows
+    // between ridges would each hold a lake. Rivers cut gorges through.
+    out.drain = int32_t(base + carve + ((mask * 25000 / One) * rugged >> 16));
     // Ground above the sea in a sea cell is a beach or an island, not a town.
     if (out.region == Region::Sea && out.height >= 0) out.region = Region::Wasteland;
-    out.water = out.height < 0;
+    out.water = out.still = out.height < 0;
     return out;
 }
 

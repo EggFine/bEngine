@@ -312,13 +312,20 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
     // Arterials on the south and west sides belong to this superblock, the
     // others to its neighbours unless they are not built.
     const auto street = [&](int64_t ax, int64_t az, int64_t bx, int64_t bz, StreetKind kind) {
-        Street s{ax, az, bx, bz, kind, look.width[int(kind)], 0, false, false};
+        Street s{ax, az, bx, bz, kind, look.width[int(kind)], 0, false, false, false};
         const int64_t dx = bx - ax, dz = bz - az;
         const int64_t run = std::max<int64_t>(1, int64_t(isqrt(uint64_t(dx * dx + dz * dz))));
         const Sample a = sample(ax, az), b = sample(bx, bz);
         s.grade = int32_t(std::abs(int64_t(b.height) - a.height) * 1000 / (run * 10));
         s.stairs = s.grade > StreetGrade;
-        for (int64_t t = 0; t <= run && !s.bridge; t += 10 * Metre) s.bridge = sample(ax + dx * t / run, az + dz * t / run).water;
+        bool wet = false, small = true;
+        for (int64_t t = 0; t <= run; t += 10 * Metre) {
+            const Sample w = sample(ax + dx * t / run, az + dz * t / run);
+            wet = wet || w.water;
+            small = small && (!w.water || w.culvertable());
+        }
+        s.bridge = wet && !small;
+        s.culvert = wet && small;
         sb.streets.push_back(s);
     };
     street(sb.x[0], sb.z[0], sb.x[1], sb.z[1], StreetKind::Arterial);

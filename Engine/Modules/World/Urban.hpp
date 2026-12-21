@@ -26,8 +26,9 @@ struct Street {
     StreetKind kind = StreetKind::Local;
     int32_t width = 0;   // Decimetres, kerb to kerb plus pavements.
     int32_t grade = 0;   // Parts per thousand, end to end.
-    bool bridge = false; // Crosses water.
+    bool bridge = false; // Crosses water that needs a bridge.
     bool stairs = false; // Too steep for vehicles: a stepped lane, as in hill towns.
+    bool culvert = false; // Crosses only small streams, piped under the street.
     friend bool operator==(const Street&, const Street&) = default;
 };
 

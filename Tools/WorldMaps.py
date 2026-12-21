@@ -25,6 +25,7 @@ WATER = (90, 150, 205)
 LINKS = [("公路干线", (200, 30, 30), 3), ("乡村公路", (250, 250, 250), 2), ("铁路", (20, 20, 20), 2)]
 BRIDGE, TUNNEL = (255, 0, 255), (120, 120, 120)
 RIVER = (40, 110, 200)
+CULVERT = (20, 60, 120)
 SETTLEMENTS = [("城市", 9, (120, 20, 20)), ("镇", 6, (90, 50, 10)), ("村", 3, (40, 40, 40))]
 
 
@@ -65,6 +66,9 @@ def draw_features(image, layer, features):
                 draw.line([points[i], points[i + 1]], fill=BRIDGE, width=width + 3)
             elif flags[i] & 2:
                 draw.line([points[i], points[i + 1]], fill=TUNNEL, width=width + 1)
+            elif flags[i] & 4:
+                mx, my = (points[i][0] + points[i + 1][0]) / 2, (points[i][1] + points[i + 1][1]) / 2
+                draw.ellipse([mx - 2, my - 2, mx + 2, my + 2], fill=CULVERT)
     for kind, x, z, radius in features["settlement"]:
         cx, cy = at(x, z)
         r = max(radius / pixel, 1)
@@ -272,8 +276,8 @@ def compose(layer, features, title, path):
         xx, yy = x + k * 120, y + 56
         draw.ellipse([xx + 11 - mark, yy + 9 - mark, xx + 11 + mark, yy + 9 + mark], fill=color, outline=(255, 255, 255))
         draw.text((xx + 26, yy - 2), name + "（圈为范围）" * (k == 0), fill=(20, 20, 20), font=small)
-    for k, (name, color, width) in enumerate(LINKS + [("桥", BRIDGE, 4), ("隧道", TUNNEL, 3), ("河流（中心线）", RIVER, 2)]):
-        xx, yy = margin + 860 + (k % 3) * 130, y + (k // 3) * 30
+    for k, (name, color, width) in enumerate(LINKS + [("桥", BRIDGE, 4), ("隧道", TUNNEL, 3), ("河流", RIVER, 2), ("涵洞（点）", CULVERT, 3)]):
+        xx, yy = margin + 860 + (k % 3) * 120, y + (k // 3) * 30
         draw.line([(xx, yy + 9), (xx + 30, yy + 9)], fill=(90, 90, 90), width=width + 2)
         draw.line([(xx, yy + 9), (xx + 30, yy + 9)], fill=color, width=width)
         draw.text((xx + 38, yy - 2), name, fill=(20, 20, 20), font=small)
