@@ -144,7 +144,7 @@ void links() {
     // Every link owned by a 21 by 21 cell window, about 65 km on a side.
     constexpr int64_t cells = 10;
     std::array<int64_t, LinkKindCount> count{}, metres{};
-    int64_t bridges = 0, tunnels = 0, steepest = 0;
+    int64_t bridges = 0, tunnels = 0, steepest = 0, inDistricts = 0, totalPoints = 0;
     Unions roads;
     std::vector<uint64_t> inner;
     for (int64_t z = -cells; z <= cells; ++z)
@@ -155,6 +155,10 @@ void links() {
                 ++count[size_t(l->kind)];
                 if (l->kind != LinkKind::Rail) roads.join(l->from, l->to);
                 check(l->points.size() >= 2 && l->from < l->to, "A link has fewer than two points");
+                for (size_t i = 0; i < l->points.size(); ++i)
+                    if (i > 0 && i + 1 < l->points.size())
+                        inDistricts += g.superblock(be::world::floorDiv(l->points[i].gx, SuperblockSize), be::world::floorDiv(l->points[i].gz, SuperblockSize)).built;
+                totalPoints += l->points.size();
                 for (size_t i = 0; i + 1 < l->points.size(); ++i) {
                     const LinkPoint &a = l->points[i], &b = l->points[i + 1];
                     const int64_t run = length(a, b);
@@ -183,6 +187,7 @@ void links() {
                 double(metres[0] + metres[1]) / 1e4 / area, double(metres[0]) / 1e4 / area, double(metres[2]) / 1e4 / area,
                 (long long)apart, inner.size());
     check(apart == 0, "Settlements are not all connected by road");
+    std::printf("Link vertices inside built districts after trimming the ends: %lld of %lld\n", (long long)inDistricts, (long long)totalPoints);
 
     // Links of a chunk are the same alone and after its neighbours, and a
     // link leaving through an edge enters the chunk beyond it.
@@ -229,8 +234,9 @@ void rivers() {
             metres += run;
             for (int64_t t = 0; t < run; t += 200) {
                 const Sample s = g.sample(x[i] + dx * t / run, z[i] + dz * t / run);
-                check(s.water, "The centre of a river is dry");
-                check(s.height <= s.level, "A river bed lies above its water");
+                const bool culvert = r.flow < CulvertFlow && (s.region == Region::NewCity || s.region == Region::OldCity);
+                check(s.water || culvert, "The centre of a river is dry");
+                check(!s.water || s.height <= s.level, "A river bed lies above its water");
                 const int32_t own = r.levelA + int32_t(int64_t(r.levelB - r.levelA) * (i * run + t) / (4 * std::max<int64_t>(run, 1)));
                 check(own <= last, "A river surface rises downstream");
                 last = own;
@@ -241,6 +247,166 @@ void rivers() {
     std::printf("Rivers over 66 km: %zu segments, %.3f km/km2, largest flow %lld; ends: %lld into the sea, %lld into lakes, %lld soak away\n",
                 all.size(), double(metres) / 1e4 / area, (long long)biggest, (long long)mouths[1], (long long)mouths[2], (long long)mouths[3]);
     check(mouths[1] + mouths[2] > 0, "No river reaches the sea or a lake");
+}
+
+// Distance from a point to a street's centre line, decimetres.
+int64_t offStreet(const Street& s, int64_t x, int64_t z) {
+    const int64_t ex = s.bx - s.ax, ez = s.bz - s.az, len2 = ex * ex + ez * ez;
+    const int64_t t = len2 ? std::clamp<int64_t>(((x - s.ax) * ex + (z - s.az) * ez) * 65536 / len2, 0, 65536) : 0;
+    const int64_t cx = s.ax + ex * t / 65536 - x, cz = s.az + ez * t / 65536 - z;
+    return int64_t(isqrt(uint64_t(cx * cx + cz * cz)));
+}
+
+// Corners of a plot, for overlap tests.
+void corners(const Plot& p, int64_t (&x)[4], int64_t (&z)[4]) {
+    const int64_t wx = int64_t(p.dirX) * p.width / 2 / Unit, wz = int64_t(p.dirZ) * p.width / 2 / Unit;
+    const int64_t dx = -int64_t(p.dirZ) * p.depth / 2 / Unit, dz = int64_t(p.dirX) * p.depth / 2 / Unit;
+    const int sa[4] = {-1, 1, 1, -1}, sb[4] = {-1, -1, 1, 1};
+    for (int k = 0; k < 4; ++k) x[k] = p.gx + sa[k] * wx + sb[k] * dx, z[k] = p.gz + sa[k] * wz + sb[k] * dz;
+}
+
+// Separating axis test for two rectangles, allowing 2 dm of rounding.
+bool overlap(const Plot& a, const Plot& b) {
+    int64_t ax[4], az[4], bx[4], bz[4];
+    corners(a, ax, az), corners(b, bx, bz);
+    const Plot* both[2] = {&a, &b};
+    for (const Plot* p : both)
+        for (int axis = 0; axis < 2; ++axis) {
+            const int64_t ux = axis ? -p->dirZ : p->dirX, uz = axis ? p->dirX : p->dirZ;
+            int64_t lo[2] = {INT64_MAX, INT64_MAX}, hi[2] = {INT64_MIN, INT64_MIN};
+            for (int k = 0; k < 4; ++k) {
+                const int64_t va = (ax[k] * ux + az[k] * uz) / Unit, vb = (bx[k] * ux + bz[k] * uz) / Unit;
+                lo[0] = std::min(lo[0], va), hi[0] = std::max(hi[0], va), lo[1] = std::min(lo[1], vb), hi[1] = std::max(hi[1], vb);
+            }
+            if (hi[0] <= lo[1] + 2 || hi[1] <= lo[0] + 2) return false;
+        }
+    return true;
+}
+
+std::vector<const Settlement*> placesOf(Generator& g, Region region, SettlementKind kind, size_t count) {
+    std::vector<const Settlement*> out;
+    for (int64_t r = 0; r < 40 && out.size() < count; ++r)
+        for (int64_t z = -r; z <= r; ++z)
+            for (int64_t x = -r; x <= r; ++x)
+                if (std::max(std::abs(x), std::abs(z)) == r)
+                    for (const Settlement& s : g.settlements(x, z))
+                        if (s.kind == kind && g.sample(s.gx, s.gz).region == region && out.size() < count) out.push_back(&s);
+    return out;
+}
+
+void urban() {
+    Generator g(Seed);
+    std::array<int64_t, BuildingTypeCount> buildings{};
+    std::array<int64_t, LandUseCount> uses{};
+    std::array<int64_t, StreetKindCount> streetMetres{};
+    std::array<int64_t, LandmarkKindCount> marks{};
+    std::vector<int64_t> blockAreas, frontWidths, depths;
+    std::array<int64_t, StreetKindCount> steepKinds{};
+    int64_t steepestStreet = 0;
+    int64_t plots = 0, overlaps = 0, steepStreets = 0, streets = 0, bridges = 0, superblocks = 0, steepestPlot = 0;
+    const struct { Region region; SettlementKind kind; } kinds[] = {
+        {Region::NewCity, SettlementKind::City}, {Region::OldCity, SettlementKind::City}, {Region::Town, SettlementKind::Town}};
+    for (const auto& k : kinds)
+        for (const Settlement* place : placesOf(g, k.region, k.kind, 2)) {
+            const int64_t ci = be::world::floorDiv(place->gx, SuperblockSize), cj = be::world::floorDiv(place->gz, SuperblockSize);
+            for (int64_t j = cj - 3; j <= cj + 3; ++j)
+                for (int64_t i = ci - 3; i <= ci + 3; ++i) {
+                    const Superblock& sb = g.superblock(i, j);
+                    if (!sb.built) continue;
+                    ++superblocks;
+                    // The four sides count as arterials, whichever superblock records them.
+                    std::vector<Street> all = sb.streets;
+                    for (int e = 0; e < 4; ++e)
+                        all.push_back({sb.x[size_t(e)], sb.z[size_t(e)], sb.x[size_t((e + 1) % 4)], sb.z[size_t((e + 1) % 4)], StreetKind::Arterial, 400, 0, false, false});
+                    // Every street ends on another one, so all of them reach the arterials.
+                    Unions net;
+                    for (size_t a = 0; a < all.size(); ++a)
+                        for (size_t b = 0; b < all.size(); ++b)
+                            if (a != b && (offStreet(all[b], all[a].ax, all[a].az) <= 3 || offStreet(all[b], all[a].bx, all[a].bz) <= 3)) net.join(a, b);
+                    for (size_t a = 0; a < all.size(); ++a) check(net.find(a) == net.find(all.size() - 1), "A street does not reach the arterials");
+                    for (const Street& s : sb.streets) {
+                        const int64_t len = offStreet({s.ax, s.az, s.ax, s.az}, s.bx, s.bz);
+                        streetMetres[size_t(s.kind)] += len;
+                        ++streets;
+                        steepStreets += s.grade > 80;
+                        if (s.grade > 80) ++steepKinds[size_t(s.kind)];
+                        check(s.grade <= StreetGrade || (s.stairs && s.kind != StreetKind::Arterial), "A street is too steep and is not stairs");
+                        steepestStreet = std::max<int64_t>(steepestStreet, s.grade);
+                        bridges += s.bridge;
+                    }
+                    for (const Block& b : sb.blocks) {
+                        int64_t twice = 0;
+                        for (int e = 0; e < 4; ++e) twice += b.x[size_t(e)] * b.z[size_t((e + 1) % 4)] - b.x[size_t((e + 1) % 4)] * b.z[size_t(e)];
+                        blockAreas.push_back(twice / 200); // Square metres.
+                    }
+                    for (const Landmark& l : sb.landmarks) ++marks[size_t(l.kind)];
+                    for (size_t a = 0; a < sb.plots.size(); ++a) {
+                        const Plot& p = sb.plots[a];
+                        ++plots, ++buildings[size_t(p.building)];
+                        uses[size_t(p.use)] += int64_t(p.width) * p.depth;
+                        check((p.frontage & Front) != 0, "A plot has no front on a street");
+                        // Just outside the front lies a street.
+                        const int64_t fx = p.gx + int64_t(p.dirZ) * (p.depth / 2 + 15) / Unit, fz = p.gz - int64_t(p.dirX) * (p.depth / 2 + 15) / Unit;
+                        bool reached = false;
+                        for (const Street& s : all) reached = reached || offStreet(s, fx, fz) <= s.width / 2 + 40;
+                        check(reached, "A plot front does not face a street");
+                        int64_t x[4], z[4];
+                        corners(p, x, z);
+                        int32_t low = INT32_MAX, high = INT32_MIN;
+                        for (int c = 0; c < 4; ++c) {
+                            const Sample s = g.sample(x[c], z[c]);
+                            check(!s.water, "A plot stands in water");
+                            low = std::min(low, s.height), high = std::max(high, s.height);
+                        }
+                        const int64_t diagonal = int64_t(isqrt(uint64_t(int64_t(p.width) * p.width + int64_t(p.depth) * p.depth)));
+                        steepestPlot = std::max<int64_t>(steepestPlot, int64_t(high - low) * 1000 / (diagonal * 10));
+                        if (p.building != BuildingType::None) frontWidths.push_back(p.width), depths.push_back(p.depth);
+                        for (size_t b = a + 1; b < sb.plots.size(); ++b) {
+                            const Plot& q = sb.plots[b];
+                            const int64_t reach = (p.width + p.depth + q.width + q.depth) / 2;
+                            if (std::abs(p.gx - q.gx) < reach && std::abs(p.gz - q.gz) < reach) overlaps += overlap(p, q);
+                        }
+                    }
+                }
+        }
+    std::ranges::sort(blockAreas), std::ranges::sort(frontWidths), std::ranges::sort(depths);
+    const auto pct = [](const std::vector<int64_t>& v, int p) { return v.empty() ? 0 : v[v.size() * size_t(p) / 100]; };
+    std::printf("Urban over %lld superblocks: %lld plots, %lld overlapping pairs, steepest plot %lld per mille\n", (long long)superblocks,
+                (long long)plots, (long long)overlaps, (long long)steepestPlot);
+    std::printf("Streets: arterial %.1f km, local %.1f km, alley %.1f km per km2; %lld of %lld steeper than 8 %%, %lld cross water\n",
+                double(streetMetres[0]) / 1e4 / (superblocks * 0.262), double(streetMetres[1]) / 1e4 / (superblocks * 0.262),
+                double(streetMetres[2]) / 1e4 / (superblocks * 0.262), (long long)steepStreets, (long long)streets, (long long)bridges);
+    std::printf("Streets steeper than 8 %% (stairs): arterial %lld, local %lld, alley %lld; steepest %lld per mille\n", (long long)steepKinds[0],
+                (long long)steepKinds[1], (long long)steepKinds[2], (long long)steepestStreet);
+    std::printf("Blocks %zu, area m2 p10 %lld median %lld p90 %lld; plot width m p10 %.1f median %.1f p90 %.1f, depth median %.1f\n",
+                blockAreas.size(), (long long)pct(blockAreas, 10), (long long)pct(blockAreas, 50), (long long)pct(blockAreas, 90),
+                pct(frontWidths, 10) / 10.0, pct(frontWidths, 50) / 10.0, pct(frontWidths, 90) / 10.0, pct(depths, 50) / 10.0);
+    std::printf("Land use by plot area:");
+    int64_t plotArea = 0;
+    for (int64_t a : uses) plotArea += a;
+    for (int u = 0; u < LandUseCount; ++u) std::printf(" %.*s %.1f%%", int(name(LandUse(u)).size()), name(LandUse(u)).data(), 100.0 * double(uses[size_t(u)]) / double(plotArea));
+    std::printf("\nBuildings:");
+    for (int b = 0; b < BuildingTypeCount; ++b)
+        if (buildings[size_t(b)]) std::printf(" %.*s %lld", int(name(BuildingType(b)).size()), name(BuildingType(b)).data(), (long long)buildings[size_t(b)]);
+    std::printf("\nLandmarks:");
+    for (int m = 0; m < LandmarkKindCount; ++m) std::printf(" %.*s %lld", int(name(LandmarkKind(m)).size()), name(LandmarkKind(m)).data(), (long long)marks[size_t(m)]);
+    std::printf("\n");
+    check(overlaps == 0, "Plots overlap");
+    check(steepestPlot <= 84, "A plot is steeper than 1 in 12");
+
+    // Plots and streets of a chunk are the same when generated alone.
+    be::det::Rng rng(be::det::child(Seed, 4));
+    const Settlement* town = placesOf(g, Region::OldCity, SettlementKind::City, 1).front();
+    for (int i = 0; i < 6; ++i) {
+        const ChunkPos c{int32_t(be::world::floorDiv(town->gx, ChunkSize)) + rng.range(-20, 20), int32_t(be::world::floorDiv(town->gz, ChunkSize)) + rng.range(-20, 20)};
+        Generator fresh(Seed);
+        const auto a = fresh.plots(c), b = g.plots(c);
+        check(a.size() == b.size(), "A chunk has different plots alone");
+        for (size_t k = 0; k < a.size(); ++k) check(*a[k] == *b[k], "A plot differs when generated alone");
+        const auto sa = fresh.streets(c), sb = g.streets(c);
+        check(sa.size() == sb.size(), "A chunk has different streets alone");
+        for (size_t k = 0; k < sa.size(); ++k) check(*sa[k] == *sb[k], "A street differs when generated alone");
+    }
 }
 
 void determinism() {
@@ -261,6 +427,13 @@ void determinism() {
                 d.add(uint64_t(s.gz));
                 d.add(uint64_t(s.kind) << 32 | uint32_t(s.radius));
             }
+    for (int64_t j = -26; j <= -22; ++j)
+        for (int64_t i = -60; i <= -56; ++i)
+            for (const Plot& p : g.superblock(i, j).plots) {
+                d.add(uint64_t(p.gx) ^ uint64_t(p.building) << 58);
+                d.add(uint64_t(p.gz) ^ uint64_t(p.width) << 40 ^ uint64_t(p.frontage) << 60);
+                d.add(uint64_t(uint32_t(p.dirX)) << 32 | uint32_t(p.depth));
+            }
     for (int64_t z = -1; z <= 1; ++z)
         for (int64_t x = -1; x <= 1; ++x)
             for (const Link* l : g.links(x * 311, z * 173))
@@ -274,7 +447,7 @@ void determinism() {
         d.add(uint64_t(r.bz) ^ uint64_t(r.flow) << 40 ^ uint64_t(r.mouth) << 60);
     }
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x5a35c245f6b1972cull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0xc7503ed2aadc74a6ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
@@ -310,6 +483,7 @@ int main() {
         timed("settlements", settlements);
         timed("rivers", rivers);
         timed("links", links);
+        timed("urban", urban);
         timed("timing", timing);
         timed("determinism", determinism);
         std::printf("World stitching, statistics and determinism passed.\n");

@@ -90,6 +90,32 @@ const Link& Generator::routed(const Pair& p) {
     l.from = p.a.key;
     l.to = p.b.key;
     l.points = route(*this, p.kind, p.a.gx, p.a.gz, p.b.gx, p.b.gz);
+    // Inside a built district its arterials carry the traffic: each end of
+    // the line stops where it enters the district, on the nearest corner of
+    // the arterial lattice.
+    const auto built = [&](const LinkPoint& q) { return urbanCell(floorDiv(q.gx, SuperblockSize), floorDiv(q.gz, SuperblockSize)).built; };
+    const auto corner = [&](const LinkPoint& inside, const LinkPoint& outside) {
+        LinkPoint best = inside;
+        int64_t nearest = INT64_MAX;
+        const int64_t i = floorDiv(inside.gx, SuperblockSize), j = floorDiv(inside.gz, SuperblockSize);
+        for (int k = 0; k < 4; ++k) {
+            int64_t x, z;
+            latticeNode(i + (k & 1), j + (k >> 1), x, z);
+            const int64_t d = distance2(x, z, outside.gx, outside.gz);
+            if (d < nearest) nearest = d, best = {x, z, 0, 0};
+        }
+        return best;
+    };
+    size_t first = 0, last = l.points.size();
+    while (first < last && built(l.points[first])) ++first;
+    while (last > first && built(l.points[last - 1])) --last;
+    if (first < last && (first > 0 || last < l.points.size())) {
+        std::vector<LinkPoint> kept;
+        if (first > 0) kept.push_back(corner(l.points[first - 1], l.points[first]));
+        kept.insert(kept.end(), l.points.begin() + std::ptrdiff_t(first), l.points.begin() + std::ptrdiff_t(last));
+        if (last < l.points.size()) kept.push_back(corner(l.points[last], l.points[last - 1]));
+        l.points = profile(*this, p.kind, std::move(kept));
+    }
     l.minX = l.maxX = l.points.front().gx;
     l.minZ = l.maxZ = l.points.front().gz;
     for (const LinkPoint& q : l.points) {

@@ -12,7 +12,7 @@ enum Key : uint64_t { Sources = 201, Meander };
 // Any node's flow then depends on sources within that many nodes, so a block
 // of nodes can be computed alone.
 constexpr int MaxSteps = 48;
-constexpr int64_t Block = 16;
+constexpr int64_t FlowBlock = 16;
 constexpr int dxs[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dzs[8] = {0, 0, 1, -1, 1, -1, 1, -1};
 
 // The water surface sits this far below the ground at a node.
@@ -53,16 +53,16 @@ int8_t Generator::downhill(int64_t ix, int64_t iz) {
 const std::vector<int32_t>& Generator::flowBlock(int64_t bx, int64_t bz) {
     const uint64_t key = cellKey(bx, bz);
     if (const auto it = flows_.find(key); it != flows_.end()) return it->second;
-    std::vector<int32_t> flow(size_t(Block * Block), 0);
-    const int64_t x0 = bx * Block, z0 = bz * Block;
-    for (int64_t sz = z0 - MaxSteps; sz < z0 + Block + MaxSteps; ++sz)
-        for (int64_t sx = x0 - MaxSteps; sx < x0 + Block + MaxSteps; ++sx) {
+    std::vector<int32_t> flow(size_t(FlowBlock * FlowBlock), 0);
+    const int64_t x0 = bx * FlowBlock, z0 = bz * FlowBlock;
+    for (int64_t sz = z0 - MaxSteps; sz < z0 + FlowBlock + MaxSteps; ++sz)
+        for (int64_t sx = x0 - MaxSteps; sx < x0 + FlowBlock + MaxSteps; ++sx) {
             // Springs rise in the hills, more of them where the ground is high.
             const int32_t h = nodeRelief(sx, sz);
             if (h < 4000 || !det::Rng(det::child(det::child(seed_, Sources), sx, sz)).chance(h > 20000 ? 2 : 1, 5)) continue;
             int64_t x = sx, z = sz;
             for (int step = 0; step <= MaxSteps; ++step) {
-                if (x >= x0 && x < x0 + Block && z >= z0 && z < z0 + Block) ++flow[size_t((z - z0) * Block + (x - x0))];
+                if (x >= x0 && x < x0 + FlowBlock && z >= z0 && z < z0 + FlowBlock) ++flow[size_t((z - z0) * FlowBlock + (x - x0))];
                 const int8_t d = downhill(x, z);
                 if (d < 0) break;
                 x += dxs[d], z += dzs[d];
@@ -72,8 +72,8 @@ const std::vector<int32_t>& Generator::flowBlock(int64_t bx, int64_t bz) {
 }
 
 Generator::RiverNode Generator::riverNode(int64_t ix, int64_t iz) {
-    const int64_t bx = floorDiv(ix, Block), bz = floorDiv(iz, Block);
-    const int32_t flow = flowBlock(bx, bz)[size_t((iz - bz * Block) * Block + (ix - bx * Block))];
+    const int64_t bx = floorDiv(ix, FlowBlock), bz = floorDiv(iz, FlowBlock);
+    const int32_t flow = flowBlock(bx, bz)[size_t((iz - bz * FlowBlock) * FlowBlock + (ix - bx * FlowBlock))];
     const int32_t h = nodeRelief(ix, iz);
     // Ground falls along every path, so the level does too.
     return {h < 0 ? 0 : std::max(h - Sink, 0), flow, downhill(ix, iz)};
@@ -134,6 +134,7 @@ const Generator::RiverInfo& Generator::riverInfo(int64_t ix, int64_t iz) {
 
 Sample Generator::sample(int64_t gx, int64_t gz) {
     Sample out = relief(gx, gz);
+    const bool city = out.region == Region::NewCity || out.region == Region::OldCity;
     const int64_t ix = floorDiv(gx, RiverCell), iz = floorDiv(gz, RiverCell);
     for (int64_t nz = iz - 1; nz <= iz + 2; ++nz)
         for (int64_t nx = ix - 1; nx <= ix + 2; ++nx) {
@@ -161,7 +162,10 @@ Sample Generator::sample(int64_t gx, int64_t gz) {
             const int64_t d = int64_t(isqrt(uint64_t(best)));
             if (d >= half + Reach) continue;
             const int32_t level = s.levelA + int32_t(int64_t(s.levelB - s.levelA) * along / (4 * One));
-            if (d <= half) {
+            if (d <= half && city && s.flow < CulvertFlow) {
+                // Filled in over the culvert, level with the banks.
+                if (level < out.height) out.height = level;
+            } else if (d <= half) {
                 // A rounded bed under the water.
                 const int64_t t = half ? d * One / half : 0;
                 const int64_t bed = level - int64_t(depthFor(s.flow)) * (One - (t * t >> 16)) / One;
@@ -169,11 +173,13 @@ Sample Generator::sample(int64_t gx, int64_t gz) {
                 if (!out.water || level < out.level) out.level = level;
                 out.water = true;
             } else {
-                // Banks rise at 15 % from the water. Higher ground is pulled
-                // down towards them, fully at the water and not at all at
-                // `Reach`, so the valley meets the land without a step.
+                // Banks rise from the water at 4 % in flat towns, where
+                // people build embankments, up to 15 % in the hills; the
+                // ruggedness blends smoothly, so the slope does too. Higher
+                // ground is pulled down towards them, fully at the water and
+                // not at all at `Reach`, so the valley meets the land without a step.
                 const int64_t b = d - half;
-                const int64_t bank = level + b * 3 / 2;
+                const int64_t bank = level + b * (40 + 110 * int64_t(out.rugged) / One) / 100;
                 if (bank < out.height) out.height -= int32_t((out.height - bank) * (Reach - b) / Reach);
             }
         }

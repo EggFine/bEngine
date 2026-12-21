@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -38,8 +39,13 @@ bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t
 // One feature per line, positions in decimetres:
 // "settlement <kind> <x> <z> <radius>",
 // "link <kind> <points> (<x> <z> <flags>)...",
-// "river <width> <flow> <mouth> (<x> <z>)x5".
-bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t cz, int width, int height, int64_t pixel) {
+// "river <width> <flow> <mouth> (<x> <z>)x5",
+// "street <kind> <width> <bridge> <ax> <az> <bx> <bz>",
+// "block <use> (<x> <z>)x4",
+// "plot <use> <building> <frontage> <x> <z> <dirX> <dirZ> <width> <depth>",
+// "landmark <kind> <x> <z>".
+// Streets, blocks and plots only when `urban` is set: a 48 km map would hold millions.
+bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t cz, int width, int height, int64_t pixel, bool urban) {
     std::ofstream f(file);
     const int64_t x0 = cx - pixel * width / 2, z0 = cz - pixel * height / 2;
     const int64_t x1 = x0 + pixel * width, z1 = z0 + pixel * height;
@@ -62,12 +68,41 @@ bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64
                 for (const LinkPoint& p : l->points) f << ' ' << p.gx << ' ' << p.gz << ' ' << int(p.flags);
                 f << '\n';
             }
+    for (int64_t j = floorDiv(z0, SuperblockSize) - 1; j <= floorDiv(z1, SuperblockSize) + 1; ++j)
+        for (int64_t i = floorDiv(x0, SuperblockSize) - 1; i <= floorDiv(x1, SuperblockSize) + 1; ++i) {
+            const Superblock& sb = g.superblock(i, j);
+            for (const Landmark& l : sb.landmarks) f << "landmark " << int(l.kind) << ' ' << l.gx << ' ' << l.gz << '\n';
+            if (!urban) continue;
+            for (const Street& s : sb.streets)
+                f << "street " << int(s.kind) << ' ' << s.width << ' ' << int(s.bridge) << ' ' << s.ax << ' ' << s.az << ' ' << s.bx << ' ' << s.bz << '\n';
+            for (const Block& b : sb.blocks) {
+                f << "block " << int(b.use);
+                for (int k = 0; k < 4; ++k) f << ' ' << b.x[size_t(k)] << ' ' << b.z[size_t(k)];
+                f << '\n';
+            }
+            for (const Plot& p : sb.plots)
+                f << "plot " << int(p.use) << ' ' << int(p.building) << ' ' << int(p.frontage) << ' ' << p.gx << ' ' << p.gz << ' ' << p.dirX << ' '
+                  << p.dirZ << ' ' << p.width << ' ' << p.depth << '\n';
+        }
     return bool(f);
 }
 
-bool map(Generator& g, const std::filesystem::path& dir, const char* name, int64_t cx, int64_t cz, int size, int64_t pixel) {
-    return raster(g, dir / (std::string(name) + ".bin"), cx, cz, size, size, pixel) &&
-           features(g, dir / (std::string(name) + ".txt"), cx, cz, size, size, pixel);
+bool map(Generator& g, const std::filesystem::path& dir, const std::string& name, int64_t cx, int64_t cz, int size, int64_t pixel, bool urban) {
+    std::printf("%s\n", name.c_str());
+    return raster(g, dir / (name + ".bin"), cx, cz, size, size, pixel) && features(g, dir / (name + ".txt"), cx, cz, size, size, pixel, urban);
+}
+
+// Centres of the first cities and towns of each kind, nearest the origin first.
+std::vector<const Settlement*> places(Generator& g, Region region, SettlementKind kind, size_t count) {
+    std::vector<const Settlement*> out;
+    for (int64_t r = 0; r < 40 && out.size() < count; ++r)
+        for (int64_t z = -r; z <= r; ++z)
+            for (int64_t x = -r; x <= r; ++x) {
+                if (std::max(std::abs(x), std::abs(z)) != r) continue;
+                for (const Settlement& s : g.settlements(x, z))
+                    if (s.kind == kind && g.sample(s.gx, s.gz).region == region && out.size() < count) out.push_back(&s);
+            }
+    return out;
 }
 
 } // namespace
@@ -82,7 +117,17 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(dir);
     Generator g(seed);
     // 48 km at 40 m a pixel.
-    if (!map(g, dir, "overview", 0, 0, 1200, 400)) return 1;
+    if (!map(g, dir, "overview", 0, 0, 1200, 400, false)) return 1;
+    // Several kilometres at 5 m a pixel, and about a kilometre at 1 m a pixel.
+    const struct { Region region; SettlementKind kind; const char* name; } kinds[] = {
+        {Region::NewCity, SettlementKind::City, "new_city"}, {Region::OldCity, SettlementKind::City, "old_city"}, {Region::Town, SettlementKind::Town, "town"}};
+    for (const auto& k : kinds) {
+        int n = 0;
+        for (const Settlement* s : places(g, k.region, k.kind, 2)) {
+            const std::string tag = std::string(k.name) + "_" + std::to_string(++n);
+            if (!map(g, dir, "area_" + tag, s->gx, s->gz, 1200, 50, true) || !map(g, dir, "plan_" + tag, s->gx, s->gz, 1200, 10, true)) return 1;
+        }
+    }
     std::printf("Wrote layers for seed %llu to %s\n", (unsigned long long)seed, dir.string().c_str());
     return 0;
 }

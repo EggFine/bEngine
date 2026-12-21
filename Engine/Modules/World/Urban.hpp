@@ -1,0 +1,96 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+// Streets, blocks and plots inside cities and towns. A plot is the interface
+// to the building generator: an oriented rectangle that knows which of its
+// sides face a street, what the land is used for and what should stand on it.
+namespace be::world {
+
+// Arterial streets follow a jittered lattice shared by the whole world; each
+// lattice cell inside a built-up area is a superblock that local streets and
+// alleys divide into blocks.
+inline constexpr int64_t SuperblockSize = 5120; // Decimetres: 512 m.
+// Steepest street vehicles can use, parts per thousand. Arterials never
+// exceed it; steeper local streets and alleys are stairs.
+inline constexpr int32_t StreetGrade = 80;
+
+enum class StreetKind : uint8_t { Arterial, Local, Alley };
+inline constexpr int StreetKindCount = 3;
+
+struct Street {
+    int64_t ax = 0, az = 0, bx = 0, bz = 0; // Centre line in decimetres.
+    StreetKind kind = StreetKind::Local;
+    int32_t width = 0;   // Decimetres, kerb to kerb plus pavements.
+    int32_t grade = 0;   // Parts per thousand, end to end.
+    bool bridge = false; // Crosses water.
+    bool stairs = false; // Too steep for vehicles: a stepped lane, as in hill towns.
+    friend bool operator==(const Street&, const Street&) = default;
+};
+
+enum class LandUse : uint8_t { Residential, Commercial, Mixed, Industrial, Public, Green };
+inline constexpr int LandUseCount = 6;
+std::string_view name(LandUse);
+
+// What the building generator should put on a plot.
+enum class BuildingType : uint8_t {
+    None, WalkUp, Shophouse, SelfBuilt, Tower, Office, Mall, Factory, Warehouse, School, Hospital, Police, GasStation, Temple
+};
+inline constexpr int BuildingTypeCount = 14;
+std::string_view name(BuildingType);
+
+// Fixed point unit vectors: Unit is length one.
+inline constexpr int32_t Unit = 1 << 14;
+
+// Sides of a plot, as bits of `Plot::frontage`.
+enum PlotSide : uint8_t { Front = 1, Right = 2, Back = 4, Left = 8 };
+
+// A rectangle in world decimetres. The front faces along `-normal`, where
+// normal = (-dirZ, dirX); width runs along (dirX, dirZ) and depth inwards.
+struct Plot {
+    int64_t gx = 0, gz = 0;         // Centre.
+    int32_t dirX = Unit, dirZ = 0;  // Along the front, length `Unit`.
+    int32_t width = 0, depth = 0;   // Decimetres.
+    uint8_t frontage = 0;           // PlotSide bits of sides on a street.
+    LandUse use = LandUse::Residential;
+    BuildingType building = BuildingType::None;
+    int32_t height = 0;             // Centimetres: ground at the centre.
+    uint64_t seed = 0;              // For the building generator.
+    friend bool operator==(const Plot&, const Plot&) = default;
+};
+
+// A block: the land between streets, as a convex quadrilateral counter-clockwise.
+struct Block {
+    std::array<int64_t, 4> x{}, z{};
+    std::array<StreetKind, 4> edge{}; // Street along the side from corner i to i + 1.
+    LandUse use = LandUse::Residential;
+    friend bool operator==(const Block&, const Block&) = default;
+};
+
+enum class LandmarkKind : uint8_t { Plaza, Tower, Hospital, School, Temple, Chimney, WaterTower, Market };
+inline constexpr int LandmarkKindCount = 8;
+std::string_view name(LandmarkKind);
+
+struct Landmark {
+    int64_t gx = 0, gz = 0;
+    LandmarkKind kind = LandmarkKind::Plaza;
+    friend bool operator==(const Landmark&, const Landmark&) = default;
+};
+
+struct Superblock {
+    bool built = false;
+    int64_t i = 0, j = 0;        // Lattice cell.
+    uint8_t region = 0;          // be::world::Region of its centre.
+    int32_t centrality = 0;      // Fixed point: One at the settlement centre, 0 at its edge.
+    uint64_t settlement = 0;     // Key of the city or town it belongs to.
+    std::array<int64_t, 4> x{}, z{}; // Corners, counter-clockwise from the south-west.
+    std::vector<Street> streets; // Its own arterials and every local street and alley inside.
+    std::vector<Block> blocks;
+    std::vector<Plot> plots;
+    std::vector<Landmark> landmarks;
+};
+
+} // namespace be::world

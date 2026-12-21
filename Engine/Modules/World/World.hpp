@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules/World/Coord.hpp"
+#include "Modules/World/Urban.hpp"
 
 #include <array>
 #include <climits>
@@ -17,7 +18,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 4;
+inline constexpr uint32_t GeneratorVersion = 5;
 uint32_t generatorVersion();
 
 enum class Region : uint8_t { Sea, NewCity, OldCity, Town, Suburb, Wasteland, Jungle };
@@ -61,6 +62,8 @@ struct Sample {
 // neighbour, so streams merge and never split. Flow counts the sources
 // upstream of a node.
 inline constexpr int64_t RiverCell = 1024 * Decimetres;
+// Streams smaller than this run in culverts under city streets.
+inline constexpr int32_t CulvertFlow = 6;
 
 struct RiverSegment {
     int64_t ax = 0, az = 0, bx = 0, bz = 0; // Downstream from a to b, decimetres.
@@ -134,6 +137,14 @@ public:
     // The centre line of a river segment: five points, ends on the nodes.
     void riverLine(const RiverSegment&, int64_t (&x)[5], int64_t (&z)[5]) const;
 
+    // Corner (i, j) of the arterial lattice, in decimetres.
+    void latticeNode(int64_t i, int64_t j, int64_t& x, int64_t& z);
+    // The streets, blocks and plots of one lattice cell; empty outside towns.
+    const Superblock& superblock(int64_t i, int64_t j);
+    // Plots whose centre lies in the chunk, and streets that touch it.
+    std::vector<const Plot*> plots(ChunkPos);
+    std::vector<const Street*> streets(ChunkPos);
+
 private:
     // The ground before rivers carve it.
     Sample relief(int64_t gx, int64_t gz);
@@ -151,6 +162,11 @@ private:
     };
     const RiverInfo& riverInfo(int64_t ix, int64_t iz);
 
+    struct UrbanCell { bool built; uint8_t region; uint64_t settlement; int64_t cx, cz; int32_t radius; };
+    const UrbanCell& urbanCell(int64_t i, int64_t j);
+    // Whether a plot stands on dry ground gentle enough to build on; sets its height.
+    bool plotFits(Plot&);
+
     struct Node { int64_t gx, gz; uint64_t key; SettlementKind kind; };
     struct Pair { LinkKind kind; Node a, b; };
     // Settlements of one link network within `reach` region cells.
@@ -166,6 +182,8 @@ private:
     std::unordered_map<uint64_t, int32_t> reliefs_;
     std::unordered_map<uint64_t, std::vector<int32_t>> flows_;
     std::unordered_map<uint64_t, RiverInfo> riverInfo_;
+    std::unordered_map<uint64_t, UrbanCell> urbanCells_;
+    std::unordered_map<uint64_t, Superblock> superblocks_;
 };
 
 } // namespace be::world

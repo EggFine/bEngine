@@ -1,0 +1,34 @@
+#pragma once
+
+#include "Modules/World/World.hpp"
+
+// Shared by the street and plot layers of the urban generator. Geometry here
+// is in decimetres relative to the superblock's lattice anchor, so products of
+// two coordinates stay far inside 64 bits wherever the superblock lies.
+namespace be::world::urban {
+
+// How a kind of place is laid out.
+struct Style {
+    int64_t jitter;       // How far lattice corners stray, decimetres.
+    int64_t block;        // Local streets divide until blocks are at most this long.
+    int64_t alley;        // Alleys divide blocks that have them down to this.
+    int32_t width[StreetKindCount];
+    int32_t skew;         // Split points wander this far from the middle, fixed point.
+};
+const Style& style(Region);
+
+struct Quad {
+    int64_t x[4], z[4];
+    StreetKind edge[4];
+    int64_t length(int side) const;
+};
+
+// Lays plots along the inside of a block whose sides are streets of the
+// given widths. `use` and `building` say what the block holds; `rng` decides
+// widths. Plots come back in local decimetres.
+void placePlots(const Quad& inner, LandUse use, BuildingType building, uint64_t seed, std::vector<Plot>& out);
+
+// Shrinks a convex quadrilateral by a distance per side. False when it vanishes.
+bool inset(const Quad& q, const int64_t (&by)[4], Quad& out);
+
+} // namespace be::world::urban

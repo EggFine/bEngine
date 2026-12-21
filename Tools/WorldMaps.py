@@ -144,6 +144,93 @@ def elevation_panel(layer):
     return Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8))
 
 
+USES = [("住宅", (245, 222, 160)), ("商业", (240, 140, 110)), ("商住混合（骑楼）", (235, 175, 120)),
+        ("工业", (175, 160, 200)), ("公共设施", (120, 175, 225)), ("绿地广场", (150, 205, 130))]
+BUILDINGS = ["无", "老式居民楼", "骑楼", "自建房", "小区高层", "办公楼", "商场", "厂房", "仓库", "学校", "医院", "派出所", "加油站", "庙"]
+STREETS = [("主干道", (70, 70, 70)), ("支路", (120, 120, 120)), ("小巷", (175, 175, 175))]
+LANDMARKS = ["广场", "电视塔", "医院", "学校", "庙", "烟囱", "水塔", "市场"]
+
+
+def draw_urban(image, layer, features, plots):
+    draw = ImageDraw.Draw(image, "RGBA")
+    ox, oz = layer["origin"]
+    pixel = layer["pixel"]
+    height = image.size[1]
+
+    def at(x, z):
+        return (x - ox) / pixel, height - (z - oz) / pixel
+
+    for use, *corners in features.get("block", []):
+        draw.polygon([at(corners[2 * k], corners[2 * k + 1]) for k in range(4)], fill=USES[use][1] + (150,))
+    if plots:
+        for use, building, frontage, x, z, dx, dz, width, depth in features.get("plot", []):
+            ux, uz = dx / 16384, dz / 16384
+            nx, nz = -uz, ux
+            hw, hd = width / 2, depth / 2
+            pts = [(x + ux * a * hw + nx * b * hd, z + uz * a * hw + nz * b * hd) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            color = tuple(int(c * 0.8) for c in USES[use][1])
+            draw.polygon([at(*p) for p in pts], fill=color + (255,), outline=(60, 50, 40, 255))
+            # A tick on the front, which faces the street.
+            fx, fz = x - nx * hd, z - nz * hd
+            draw.line([at(fx - ux * hw * 0.6, fz - uz * hw * 0.6), at(fx + ux * hw * 0.6, fz + uz * hw * 0.6)], fill=(30, 30, 30, 255), width=2)
+    for kind, width, bridge, ax, az, bx, bz in sorted(features.get("street", []), key=lambda s: -s[0]):
+        w = max(1, round(width / pixel))
+        if bridge:
+            draw.line([at(ax, az), at(bx, bz)], fill=BRIDGE + (255,), width=w + 4)
+        draw.line([at(ax, az), at(bx, bz)], fill=STREETS[kind][1] + (255,), width=w)
+    label = font(15)
+    for kind, x, z in features.get("landmark", []):
+        cx, cy = at(x, z)
+        draw.rectangle([cx - 7, cy - 7, cx + 7, cy + 7], fill=(200, 30, 30, 255), outline=(255, 255, 255, 255), width=2)
+        draw.text((cx + 10, cy - 9), LANDMARKS[kind], fill=(20, 20, 20, 255), font=label, stroke_width=2, stroke_fill=(255, 255, 255))
+
+
+def compose_urban(layer, features, title, path, plots):
+    base = region_panel(layer)
+    # Fade the regions so streets and plots stand out.
+    base = Image.blend(base, Image.new("RGB", base.size, (250, 250, 247)), 0.55)
+    draw_features(base, layer, {"settlement": [], "link": features.get("link", []), "river": features.get("river", [])})
+    draw_urban(base, layer, features, plots)
+    w, h = base.size
+    margin = 24
+    canvas = Image.new("RGB", (w + 2 * margin + 330, h + 110), (250, 250, 247))
+    draw = ImageDraw.Draw(canvas)
+    big, small = font(26), font(17)
+    draw.text((margin, 18), title, fill=(20, 20, 20), font=big)
+    canvas.paste(base, (margin, 70))
+    draw.rectangle([margin - 1, 69, margin + w, 70 + h], outline=(60, 60, 60))
+    x, y = margin + w + 24, 74
+    draw.text((x, y), "用地", fill=(20, 20, 20), font=small)
+    for k, (name, color) in enumerate(USES):
+        yy = y + 28 + k * 26
+        draw.rectangle([x, yy, x + 22, yy + 18], fill=color, outline=(40, 40, 40))
+        draw.text((x + 30, yy - 2), name, fill=(20, 20, 20), font=small)
+    y += 28 + len(USES) * 26 + 16
+    draw.text((x, y), "道路", fill=(20, 20, 20), font=small)
+    for k, (name, color) in enumerate(STREETS + [("城市道路过水处（桥）", BRIDGE), ("公路干线", LINKS[0][1]), ("乡村公路", (150, 150, 150)), ("河流", RIVER)]):
+        yy = y + 28 + k * 26
+        draw.line([(x, yy + 9), (x + 30, yy + 9)], fill=color, width=6 - min(k, 3))
+        draw.text((x + 38, yy - 2), name, fill=(20, 20, 20), font=small)
+    y += 28 + 7 * 26 + 16
+    draw.rectangle([x, y, x + 14, y + 14], fill=(200, 30, 30), outline=(255, 255, 255))
+    draw.text((x + 22, y - 3), "地标", fill=(20, 20, 20), font=small)
+    if plots:
+        y += 30
+        draw.text((x, y), "地块：深色矩形，粗线为临街正面", fill=(20, 20, 20), font=small)
+    counts = {}
+    for p in features.get("plot", []):
+        counts[p[1]] = counts.get(p[1], 0) + 1
+    y += 34
+    draw.text((x, y), "建议建筑类型（地块数）", fill=(20, 20, 20), font=small)
+    for k, (building, n) in enumerate(sorted(counts.items(), key=lambda kv: -kv[1])):
+        draw.text((x, y + 26 + k * 22), f"{BUILDINGS[building]}  {n}", fill=(50, 50, 50), font=small)
+    scale_bar(draw, margin, 70 + h + 14, layer["pixel"] / 10.0, small)
+    ox, oz = layer["origin"]
+    draw.text((margin + 300, 70 + h + 20), f"生成器版本 {layer['version']}  每像素 {layer['pixel'] / 10:g} 米  西南角 ({ox / 10000:.2f} 公里, {oz / 10000:.2f} 公里)  上为北",
+              fill=(60, 60, 60), font=small)
+    canvas.save(path)
+
+
 def scale_bar(draw, x, y, pixel_metres, text_font):
     for km in (20, 10, 5, 2, 1, 0.5, 0.2, 0.1):
         length = km * 1000 / pixel_metres
@@ -197,7 +284,14 @@ def compose(layer, features, title, path):
     canvas.save(path)
 
 
-TITLES = {"overview": "总览：48 公里"}
+KINDS = {"new_city": "新城区", "old_city": "老城区", "town": "乡镇"}
+
+
+def title_of(stem):
+    if stem == "overview":
+        return "总览：48 公里"
+    scale, kind, n = stem.split("_", 1)[0], stem.split("_", 1)[1].rsplit("_", 1)[0], stem.rsplit("_", 1)[1]
+    return f"{KINDS.get(kind, kind)} {n}：" + ("区域图 6 公里" if scale == "area" else "城区图 1.2 公里")
 
 
 def main():
@@ -205,7 +299,10 @@ def main():
     for path in sorted(directory.glob("*.bin")):
         layer = read_layer(path)
         features = read_features(path.with_suffix(".txt"))
-        compose(layer, features, TITLES.get(path.stem, path.stem), path.with_suffix(".png"))
+        if path.stem == "overview":
+            compose(layer, features, title_of(path.stem), path.with_suffix(".png"))
+        else:
+            compose_urban(layer, features, title_of(path.stem), path.with_suffix(".png"), path.stem.startswith("plan"))
         print(f"Wrote {path.with_suffix('.png')}")
 
 
