@@ -30,6 +30,8 @@ bengine_target(bEngineInventory)
 add_subdirectory(Modules/Building)
 add_subdirectory(Modules/World)
 
+add_subdirectory(Modules/Motion)
+
 if(BENGINE_CHARACTER)
     add_subdirectory(Modules/Character)
 endif()
