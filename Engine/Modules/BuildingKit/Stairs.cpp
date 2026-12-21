@@ -63,7 +63,7 @@ Well well(const Building& b, int32_t floor, int32_t room) {
 
 int32_t plinth(const Building& b) {
     for (const Flight& s : b.flights)
-        if (s.floor == 0 && well(b, 0, s.lower).sunken) return Sunken;
+        if (!s.lift && s.floor == 0 && well(b, 0, s.lower).sunken) return Sunken;
     // A step up from the street keeps the rain out.
     return 150;
 }
@@ -72,6 +72,7 @@ std::vector<StairPlan> stairs(const Building& b) {
     std::vector<StairPlan> out;
     for (int32_t i = 0; i < int32_t(b.flights.size()); ++i) {
         const Flight& s = b.flights[size_t(i)];
+        if (s.lift) continue;
         // The landing serves the doors of both storeys.
         Well w = well(b, s.floor, s.lower);
         w.landing = std::max(w.landing, well(b, s.floor + 1, s.upper).landing);

@@ -134,7 +134,7 @@ struct StairPlan {
     // The line people walk, from the floor landing to the one above. Metres, building frame.
     std::vector<glm::vec3> path() const;
 };
-std::vector<StairPlan> stairs(const Building&);
+std::vector<StairPlan> stairs(const Building&); // Every flight but the lifts.
 
 // Shapes from `first` on, laid out for one upload; shape first + k begins at
 // `firstIndex[k]`.

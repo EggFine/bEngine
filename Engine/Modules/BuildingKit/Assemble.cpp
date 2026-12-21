@@ -32,6 +32,8 @@ Surface lining(const Floor& f, int32_t space) {
     switch (f.rooms[size_t(space)].type) {
     case RoomType::Kitchen:
     case RoomType::Bath: return Surface::Tile;
+    case RoomType::Lift: return Surface::Concrete;
+    case RoomType::Lobby:
     case RoomType::Stair: return Surface::StairWall;
     case RoomType::Courtyard:
     case RoomType::Yard:
@@ -44,6 +46,8 @@ Surface flooring(RoomType t) {
     case RoomType::Kitchen:
     case RoomType::Bath: return Surface::FloorWet;
     case RoomType::Stair:
+    case RoomType::Lobby:
+    case RoomType::Lift:
     case RoomType::Courtyard:
     case RoomType::Yard:
     case RoomType::Arcade: return Surface::FloorStair;
@@ -151,6 +155,8 @@ struct Assembler {
             } else if (f.rooms[size_t(space)].type == RoomType::Stair) {
                 // No slab hides the wall between storeys in a stairwell.
                 face.base = floor == 0 ? -sunken(floor, space) : -SlabThickness;
+            } else if (f.rooms[size_t(space)].type == RoomType::Lift) {
+                face.base = floor == building.ground ? 0 : -SlabThickness;
             }
         }
         if (options.shell) {
@@ -333,7 +339,7 @@ struct Assembler {
                 const Window& v = f.windows[size_t(c.source)];
                 tops[i] = std::min(c.top, f.elevation + f.height - SlabThickness - 100);
                 holes[{c.floor, v.wall}].push_back({v.offset, v.width, c.bottom - f.elevation, tops[i] - f.elevation});
-            } else if (c.part == Part::Door || c.part == Part::Gate || c.part == Part::Opening || c.part == Part::Shutter) {
+            } else if (c.part == Part::Door || c.part == Part::Gate || c.part == Part::LiftDoor || c.part == Part::Opening || c.part == Part::Shutter) {
                 const Door& d = f.doors[size_t(c.source)];
                 const int32_t drop = d.from == Outside || d.to == Outside ? sunken(c.floor, d.to >= 0 ? d.to : d.from) : 0;
                 holes[{c.floor, d.wall}].push_back({d.offset, d.width, c.bottom - f.elevation - drop, c.top - f.elevation - drop});
@@ -369,6 +375,15 @@ struct Assembler {
             case Part::Gate:
             case Part::Door: doorPiece(f, c); break;
             case Part::Opening: break; // Only a hole in its wall.
+            case Part::LiftDoor: {
+                // Shut, a leaf towards the lobby and one towards the shaft.
+                if (options.shell) break;
+                const Door& d = f.doors[size_t(c.source)];
+                for (const int32_t turned : {0, 2})
+                    put(panel(library, d.width, c.top - c.bottom, Surface::DoorSteel), local(x, y, c.bottom),
+                        quarter((f.walls[size_t(d.wall)].vertical() ? 1 : 0) + turned), SmallReach);
+                break;
+            }
             case Part::Shutter:
                 // Past an open shop front the shop is dark.
                 if (options.shell) {
@@ -382,7 +397,7 @@ struct Assembler {
             case Part::Window: windowPiece(f, c, tops[i]); break;
             case Part::Stair: {
                 if (options.shell) break;
-                const StairPlan& p = flights[size_t(c.source)];
+                const StairPlan& p = *std::ranges::find(flights, c.source, &StairPlan::flight);
                 put(flight(library, p), p.origin, p.turn, InsideReach);
                 break;
             }
