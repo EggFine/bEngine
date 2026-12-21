@@ -67,6 +67,8 @@ Design design(det::Rng& rng, int32_t maxDepth, int32_t maxWidth) {
         if (living[0] < 3300) std::swap(living[0], living[1]); // The living room takes the wide bay.
         d.owner.north = northRooms(rng, d.owner.width, d.depth - d.owner.hallEnd);
         d.other.north = northRooms(rng, d.other.width, d.depth - d.other.hallEnd);
+        vary(rng, d.owner, false);
+        vary(rng, d.other, true);
         return d;
     }
     for (FlatDesign* side : {&d.left, &d.right}) {
@@ -76,6 +78,7 @@ Design design(det::Rng& rng, int32_t maxDepth, int32_t maxWidth) {
         side->southBays = bays(rng, side->width, 2, 2700);
         if (side->southBays[0] < 3300) std::swap(side->southBays[0], side->southBays[1]);
         side->north = northRooms(rng, side->width, d.depth - side->hallEnd);
+        vary(rng, *side, true);
     }
     d.kitchenLeft = rng.chance(1, 2);
     const int32_t notches = maxWidth - d.stairWidth - d.left.width - d.right.width;
@@ -111,6 +114,7 @@ Pending twoFlats(Floor& f, Building& b, const Design& d, int32_t x0, int32_t oy)
     p.stair = addRoom(f, RoomType::Stair, -1, {sx0, landing, sx1, oy + d.depth});
     p.strip = addRoom(f, RoomType::Living, first, {sx0, oy, sx1, landing});
     p.owner = flat(f, d.depth, d.owner, first, d.ownerLeft ? x0 : sx1, d.ownerLeft, false, oy);
+    p.owner.living = p.strip; // The owner's living room is the strip before the stair.
     p.other = flat(f, d.depth, d.other, first + 1, d.ownerLeft ? sx1 : x0, !d.ownerLeft, true, oy);
     for (const Flat* fl : {&p.owner, &p.other})
         if (!fl->shaft.empty()) p.shafts.push_back(fl->shaft);

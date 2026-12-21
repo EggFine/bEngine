@@ -21,10 +21,14 @@ struct FlatDesign {
     int32_t south = 0, hallEnd = 0; // Depths from the front facade.
     std::vector<int32_t> southBays;  // From the gable inwards.
     std::vector<NorthRoom> north;
+    int32_t livingBay = 0;           // Which south bay is the living room, in a flat that has one there.
+    int32_t eat = 0;                 // Width of a dining room at the gable end of the hall row, or minus that of a store room.
+    bool offLiving = false;          // The bedroom beside the living room opens off it.
 };
 
 struct Flat {
-    int32_t household = 0, hall = -1;
+    int32_t household = 0, hall = -1, dining = -1, living = -1, store = -1;
+    bool offLiving = false;
     std::vector<int32_t> south, north;
     Rect shaft;
 };
@@ -40,7 +44,11 @@ Flat flat(Floor&, int32_t depth, const FlatDesign&, int32_t household, int32_t x
           int32_t oy);
 int32_t doorWidth(RoomType);
 int32_t windowWidth(RoomType);
-// Doors from the hall into every room of the flat; living and dining rooms get open arches.
+// Picks the variations of a flat once its rows and rooms are known: where the
+// living room is, a dining room beside the hall, a bedroom off the living room.
+void vary(det::Rng&, FlatDesign&, bool living);
+// Doors from the hall or the dining room beside it into every room of the
+// flat; living and dining rooms get open arches.
 void connect(Floor&, det::Rng&, const Flat&);
 
 } // namespace be::building

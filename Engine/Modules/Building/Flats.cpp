@@ -74,11 +74,22 @@ Flat flat(Floor& f, int32_t depth, const FlatDesign& fd, int32_t household, int3
     int32_t at = 0;
     for (size_t i = 0; i < fd.southBays.size(); ++i) {
         const auto [a, b] = span(at, fd.southBays[i]);
-        const RoomType type = living && i == 0 ? RoomType::Living : RoomType::Bedroom;
-        out.south.push_back(addRoom(f, type, household, {a, oy, b, oy + fd.south}));
+        const bool here = living && int32_t(i) == fd.livingBay;
+        out.south.push_back(addRoom(f, here ? RoomType::Living : RoomType::Bedroom, household, {a, oy, b, oy + fd.south}));
+        if (here) out.living = out.south.back();
         at += fd.southBays[i];
     }
-    out.hall = addRoom(f, RoomType::Hall, household, {x0, oy + fd.south, x0 + width, oy + fd.hallEnd});
+    if (fd.eat != 0) {
+        const int32_t eat = std::abs(fd.eat);
+        const auto [a, b] = span(0, eat);
+        const RoomType type = fd.eat > 0 ? RoomType::Dining : RoomType::Storage;
+        (fd.eat > 0 ? out.dining : out.store) = addRoom(f, type, household, {a, oy + fd.south, b, oy + fd.hallEnd});
+        const auto [c, d] = span(eat, width - eat);
+        out.hall = addRoom(f, RoomType::Hall, household, {c, oy + fd.south, d, oy + fd.hallEnd});
+    } else {
+        out.hall = addRoom(f, RoomType::Hall, household, {x0, oy + fd.south, x0 + width, oy + fd.hallEnd});
+    }
+    out.offLiving = fd.offLiving;
     at = 0;
     for (size_t i = 0; i < fd.north.size(); ++i) {
         const NorthRoom& r = fd.north[i];
@@ -115,17 +126,76 @@ int32_t windowWidth(RoomType t) {
     }
 }
 
+void vary(det::Rng& rng, FlatDesign& fd, bool living) {
+    // The living room on the gable side or the stair side, in the wide bay.
+    if (living && fd.southBays.size() > 1) {
+        fd.livingBay = rng.chance(1, 2) ? 0 : int32_t(fd.southBays.size()) - 1;
+        size_t wide = 0;
+        for (size_t i = 1; i < fd.southBays.size(); ++i)
+            if (fd.southBays[i] > fd.southBays[wide]) wide = i;
+        std::swap(fd.southBays[wide], fd.southBays[size_t(fd.livingBay)]);
+    }
+    fd.offLiving = rng.chance(1, 3);
+    // A dining room at the gable end of the hall row, so the hall is only the
+    // stretch the doors need. It ends on a north room's side wall, so every
+    // north room meets one of the two along its whole width, and it is deep
+    // enough for a table. Where the row is too shallow for one, a store room
+    // narrow enough that the rooms either side still meet the hall.
+    bool northDining = false;
+    for (const NorthRoom& r : fd.north) northDining = northDining || r.type == RoomType::Dining;
+    if (northDining) return;
+    const int32_t deep = fd.hallEnd - fd.south;
+    if (deep >= 2300) {
+        int32_t at = 0;
+        for (const NorthRoom& r : fd.north) {
+            at += r.width;
+            if (at > fd.width - 3000) break;
+            if (at >= 3000 && int64_t(at) * deep >= 4'000'000) {
+                fd.eat = at;
+                return;
+            }
+        }
+    }
+    const int32_t store = std::min({1500, fd.north.front().width - 1300, fd.southBays.front() - 1300});
+    if (store >= 1200 && rng.chance(2, 3)) fd.eat = -store;
+}
+
+namespace {
+// The middle-row room that shares the longest wall with `room`.
+int32_t across(const Floor& f, const Flat& flat, int32_t room, int32_t least) {
+    const int32_t hall = findWall(f, flat.hall, room, least);
+    if (flat.dining < 0) return hall >= 0 ? flat.hall : -1;
+    const int32_t dining = findWall(f, flat.dining, room, least);
+    if (dining < 0) return hall >= 0 ? flat.hall : -1;
+    if (hall < 0) return flat.dining;
+    return f.walls[size_t(dining)].length() > f.walls[size_t(hall)].length() ? flat.dining : flat.hall;
+}
+} // namespace
+
 void connect(Floor& f, det::Rng& rng, const Flat& flat) {
+    if (flat.store >= 0) addDoor(f, flat.hall, flat.store, 800, true, DoorAt::Middle);
+    if (flat.dining >= 0) {
+        const int32_t wall = findWall(f, flat.hall, flat.dining, 1100);
+        const int32_t open = wall < 0 ? 900 : std::min(1800, f.walls[size_t(wall)].length() - 4 * Grid);
+        addDoor(f, flat.hall, flat.dining, open, false, DoorAt::Middle);
+    }
     for (const auto* list : {&flat.south, &flat.north})
         for (int32_t room : *list) {
             const RoomType type = f.rooms[size_t(room)].type;
+            const DoorAt at = rng.chance(1, 2) ? DoorAt::Start : DoorAt::End;
             if (type == RoomType::Living || type == RoomType::Dining) {
-                const int32_t wall = findWall(f, flat.hall, room, 1100);
-                const int32_t open = wall < 0 ? 900 : std::min(1500, f.walls[size_t(wall)].length() - 4 * Grid);
-                addDoor(f, flat.hall, room, open, false, DoorAt::Middle);
-            } else {
-                addDoor(f, flat.hall, room, doorWidth(type), true, rng.chance(1, 2) ? DoorAt::Start : DoorAt::End);
+                const int32_t from = across(f, flat, room, 1100);
+                if (from < 0) continue;
+                const int32_t wall = findWall(f, from, room, 1100);
+                addDoor(f, from, room, std::min(1500, f.walls[size_t(wall)].length() - 4 * Grid), false, DoorAt::Middle);
+                continue;
             }
+            // A bedroom beside the living room may open off it, as in many flats.
+            if (flat.offLiving && type == RoomType::Bedroom && flat.living >= 0 &&
+                addDoor(f, flat.living, room, doorWidth(type), true, at) >= 0)
+                continue;
+            const int32_t from = across(f, flat, room, doorWidth(type) + 4 * Grid);
+            if (from >= 0) addDoor(f, from, room, doorWidth(type), true, at);
         }
 }
 

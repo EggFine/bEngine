@@ -24,6 +24,7 @@ void check(bool ok, const std::string& reason) {
 struct Stats {
     std::set<uint64_t> topologies, plans;
     std::vector<int32_t> areas; // Square metres per household.
+    std::vector<int32_t> halls; // Square decimetres of the largest hall of each household that has one.
 
     // A Weisfeiler-Lehman style key of the room graph: rooms labelled by type,
     // refined twice by their neighbours through doors and stairs, then the
@@ -39,13 +40,14 @@ struct Stats {
             };
             std::vector<std::vector<int32_t>> next(rooms.size());
             std::vector<uint64_t> label(rooms.size());
-            int64_t area = 0;
+            int64_t area = 0, hall = 0;
             uint64_t plan = 0;
             for (size_t i = 0; i < rooms.size(); ++i) {
                 const Floor& f = b.floors[size_t(rooms[i].floor)];
                 const Room& room = f.rooms[size_t(rooms[i].room)];
                 label[i] = uint64_t(room.type) + 1;
                 area += room.box.area();
+                if (room.type == RoomType::Hall) hall = std::max<int64_t>(hall, room.box.area() / 10'000);
                 plan = be::det::hash(plan ^ be::det::hash(uint64_t(room.type) << 40 | uint64_t(room.box.width()) << 20 |
                                                           uint64_t(room.box.depth())));
                 for (const Door& d : f.doors) {
@@ -77,6 +79,7 @@ struct Stats {
             topologies.insert(key);
             plans.insert(plan ^ key);
             areas.push_back(int32_t(area / 1'000'000));
+            if (hall) halls.push_back(int32_t(hall));
         }
     }
 
@@ -85,6 +88,10 @@ struct Stats {
         const auto at = [&](size_t percent) { return areas[std::min(areas.size() - 1, areas.size() * percent / 100)]; };
         std::printf("  %zu topologies, %zu distinct plans; area m2: min %d, 10%% %d, median %d, 90%% %d, max %d\n",
                     topologies.size(), plans.size(), areas.front(), at(10), at(50), at(90), areas.back());
+        std::ranges::sort(halls);
+        if (!halls.empty())
+            std::printf("  largest hall m2: median %.1f, 90%% %.1f, max %.1f\n", halls[halls.size() / 2] / 100.0,
+                        halls[halls.size() * 9 / 10] / 100.0, halls.back() / 100.0);
         std::string bars = "  area histogram:";
         for (int32_t from = areas.front() / 20 * 20; from <= areas.back(); from += 20) {
             int32_t n = 0;
@@ -168,7 +175,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x08cb5ac8f6774b69;
+    constexpr uint64_t expected = 0xabec719b4f5f8e13;
     std::printf("Digest of 16 walk-ups, 8 self-built houses and 4 shophouses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
