@@ -11,8 +11,6 @@ enum Key : uint64_t { Reach = 401, Parcels, ParcelWarpX, ParcelWarpZ };
 // How far fields reach beyond the built-up edge of each kind of settlement.
 constexpr int64_t Fields[3] = {4000 * Metre, 2500 * Metre, 1000 * Metre};
 
-bool farmable(Region r) { return r == Region::Wasteland || r == Region::Jungle || r == Region::Suburb || r == Region::Town; }
-
 } // namespace
 
 std::string_view name(Crop c) {
@@ -22,8 +20,14 @@ std::string_view name(Crop c) {
 
 Sample Generator::surface(int64_t gx, int64_t gz) {
     Sample s = sample(gx, gz);
-    if (s.water || !farmable(s.region) || s.height < 100 || s.height > 15000) return s;
-    if (urbanCell(floorDiv(gx, SuperblockSize), floorDiv(gz, SuperblockSize)).built) return s;
+    size_t block;
+    if (const District* d = blockAt(gx, gz, block)) {
+        s.region = d->regions[block];
+        return s;
+    }
+    // Town and city land that is not built up is country.
+    if (s.region == Region::NewCity || s.region == Region::OldCity || s.region == Region::Town || s.region == Region::Suburb) s.region = countryside(gx, gz);
+    if (s.water || (s.region != Region::Wasteland && s.region != Region::Jungle) || s.height < 100 || s.height > 15000) return s;
     // Within reach of a settlement, by a distance that wanders by up to 40 %
     // so the fields do not end on circles.
     const int64_t wander = One + fractal(det::child(seed_, Reach), gx, gz, 1500 * Metre, 2) * 2 / 5;

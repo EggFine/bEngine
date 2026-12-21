@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Core/Deterministic.hpp"
 #include "Modules/World/World.hpp"
 
 // Shared by the street and plot layers of the urban generator. Geometry here
@@ -27,6 +28,15 @@ struct Quad {
 // given widths. `use` and `building` say what the block holds; `rng` decides
 // widths. Plots come back in local decimetres.
 void placePlots(const Quad& inner, LandUse use, BuildingType building, uint64_t seed, std::vector<Plot>& out);
+
+constexpr int64_t lerp64(int64_t a, int64_t b, int32_t t) { return a + (b - a) * t / (1 << 16); }
+
+std::array<int64_t, 4> cutAcross(const Quad&, StreetKind cut, int32_t ta, int32_t tb, Quad& a, Quad& b);
+void subdivide(const Quad&, const Style&, det::Rng&, std::vector<Quad>& leaves, std::vector<std::array<int64_t, 4>>& cuts, int depth = 0);
+void gridCut(uint64_t seed, const Quad& whole, int64_t ox, int64_t oz, int64_t spacing, int64_t wobble, std::vector<Quad>& leaves,
+             std::vector<std::array<int64_t, 4>>& cuts);
+int64_t area(const Quad&);
+bool inside(const Quad&, int64_t x, int64_t z);
 
 // Shrinks a convex quadrilateral by a distance per side. False when it vanishes.
 bool inset(const Quad& q, const int64_t (&by)[4], Quad& out);

@@ -3,6 +3,7 @@
 #include "Modules/World/World.hpp"
 
 #include <algorithm>
+#include <iterator>
 
 namespace be::world {
 namespace {
@@ -54,6 +55,19 @@ std::vector<Generator::Node> Generator::nodes(LinkKind k, int64_t cx, int64_t cz
     return out;
 }
 
+std::vector<Generator::Node> Generator::partners(const Settlement& s) {
+    const Node a{s.gx, s.gz, s.key(), s.kind};
+    const std::vector<Node> around = nodes(LinkKind::Rural, s.cellX, s.cellZ, reach(LinkKind::Rural));
+    std::vector<Node> towns, out;
+    std::ranges::copy_if(around, std::back_inserter(towns), [](const Node& n) { return member(LinkKind::Highway, n.kind); });
+    for (const Node& b : around) {
+        if (b.key == a.key || distance2(a.gx, a.gz, b.gx, b.gz) > Longest[int(LinkKind::Rural)] * Longest[int(LinkKind::Rural)]) continue;
+        const bool highway = member(LinkKind::Highway, a.kind) && member(LinkKind::Highway, b.kind) && neighbours(LinkKind::Highway, a, b, towns);
+        if (highway || neighbours(LinkKind::Rural, a, b, around)) out.push_back(b);
+    }
+    return out;
+}
+
 const std::vector<Generator::Pair>& Generator::pairs(int64_t cx, int64_t cz) {
     const uint64_t key = cellKey(cx, cz);
     if (const auto it = pairs_.find(key); it != pairs_.end()) return it->second;
@@ -90,39 +104,24 @@ const Link& Generator::routed(const Pair& p) {
     l.from = p.a.key;
     l.to = p.b.key;
     l.points = route(*this, p.kind, p.a.gx, p.a.gz, p.b.gx, p.b.gz, p.a.key, p.b.key);
-    // Inside a built district its arterials carry the traffic: each end of
-    // the line stops where it leaves the district, on the nearest corner of
-    // the arterial lattice.
-    // Built districts of the settlement at either end.
+    // Inside a town its streets carry the traffic: each end of the line stops
+    // where it last leaves its own town, on the nearest street.
     const auto own = [&](const LinkPoint& q, uint64_t settlement) {
-        const UrbanCell& c = urbanCell(floorDiv(q.gx, SuperblockSize), floorDiv(q.gz, SuperblockSize));
-        return c.built && c.settlement == settlement;
+        size_t block;
+        const District* d = blockAt(q.gx, q.gz, block);
+        return d && d->settlement == settlement;
     };
-    const auto corner = [&](const LinkPoint& inside, const LinkPoint& outside) {
-        LinkPoint best = inside;
-        int64_t nearest = INT64_MAX;
-        const int64_t i = floorDiv(inside.gx, SuperblockSize), j = floorDiv(inside.gz, SuperblockSize);
-        for (int k = 0; k < 4; ++k) {
-            int64_t x, z;
-            latticeNode(i + (k & 1), j + (k >> 1), x, z);
-            const int64_t d = distance2(x, z, outside.gx, outside.gz);
-            if (d < nearest) nearest = d, best = {x, z, 0, 0};
-        }
-        return best;
-    };
-    // Each end is cut after the last point in its own town's districts, so a
-    // line through a patchy suburb does not run on over the built parts.
     const size_t n = l.points.size();
     size_t first = 0, last = n;
     for (size_t i = 0; i < n / 2; ++i)
         if (own(l.points[i], p.a.key)) first = i + 1;
     for (size_t i = n; i-- > n / 2;)
         if (own(l.points[i], p.b.key)) last = i;
-    if (first < last && (first > 0 || last < l.points.size())) {
-        std::vector<LinkPoint> kept;
-        if (first > 0) kept.push_back(corner(l.points[first - 1], l.points[first]));
-        kept.insert(kept.end(), l.points.begin() + std::ptrdiff_t(first), l.points.begin() + std::ptrdiff_t(last));
-        if (last < l.points.size()) kept.push_back(corner(l.points[last], l.points[last - 1]));
+    if (first < last && (first > 0 || last < n)) {
+        std::vector<LinkPoint> kept(l.points.begin() + std::ptrdiff_t(first), l.points.begin() + std::ptrdiff_t(last));
+        LinkPoint in = kept.front(), out = kept.back();
+        if (first > 0 && nearestStreet(in.gx, in.gz, p.a.key)) kept.insert(kept.begin(), in);
+        if (last < n && nearestStreet(out.gx, out.gz, p.b.key)) kept.push_back(out);
         l.points = profile(*this, p.kind, std::move(kept));
     }
     l.minX = l.maxX = l.points.front().gx;

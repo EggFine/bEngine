@@ -5,7 +5,7 @@ namespace be::world {
 namespace {
 
 // Branches of the seed tree. Never renumber: every world depends on them.
-enum Key : uint64_t { Continent = 1, Urban, Moisture, Age, Jitter, Hills, Ridges, Mountains, Towns, WarpX, WarpZ, Valleys, Gullies, Outline };
+enum Key : uint64_t { Continent = 1, Urban, Moisture, Age, Jitter, Hills, Ridges, Mountains, Towns, WarpX, WarpZ, Valleys, Gullies };
 
 
 // How much of the hills and mountains each region keeps. Built-up land is
@@ -39,14 +39,13 @@ std::string_view name(Region r) {
     return names[size_t(r)];
 }
 
-Region Generator::countryside(const Site& s) {
-    return fractal(det::child(seed_, Moisture), s.gx, s.gz, 9000 * Metre, 2) > -fixed(1, 10) ? Region::Jungle : Region::Wasteland;
+Region Generator::countryside(int64_t gx, int64_t gz) {
+    return fractal(det::child(seed_, Moisture), gx, gz, 9000 * Metre, 2) > -fixed(1, 10) ? Region::Jungle : Region::Wasteland;
 }
 
 // The centre of the city a city cell belongs to: climb to the neighbour that
 // outranks this cell until none does, as `settlements` decides centres.
-// Returns the city's radius and leaves the centre cell in cityX_, cityZ_.
-int64_t Generator::cityReach(int64_t cx, int64_t cz) {
+Generator::CityCentre Generator::cityCentre(int64_t cx, int64_t cz) {
     const auto city = [](Region r) { return r == Region::NewCity || r == Region::OldCity; };
     const auto ranks = [](const Site& a, int64_t ax, int64_t az, const Site& b, int64_t bx, int64_t bz) {
         if (a.urban != b.urban) return a.urban > b.urban;
@@ -65,8 +64,7 @@ int64_t Generator::cityReach(int64_t cx, int64_t cz) {
     int around = 0;
     for (int64_t dz = -1; dz <= 1; ++dz)
         for (int64_t dx = -1; dx <= 1; ++dx) around += (dx || dz) && city(site(cx + dx, cz + dz).region);
-    cityX_ = cx, cityZ_ = cz;
-    return (1500 + 350 * around) * Metre;
+    return {cx, cz, int32_t((1500 + 350 * around) * Metre)};
 }
 
 const Site& Generator::site(int64_t cx, int64_t cz) {
@@ -85,7 +83,7 @@ const Site& Generator::site(int64_t cx, int64_t cz) {
         s.region = fractal(det::child(seed_, Age), s.gx, s.gz, 15000 * Metre, 1) > 0 ? Region::OldCity : Region::NewCity;
     else if (s.urban > fixed(2, 25)) s.region = Region::Suburb;
     else if (mask < One / 2 && rng.chance(1, 6)) s.region = Region::Town;
-    else s.region = fractal(det::child(seed_, Moisture), s.gx, s.gz, 9000 * Metre, 2) > -fixed(1, 10) ? Region::Jungle : Region::Wasteland;
+    else s.region = countryside(s.gx, s.gz);
     return sites_.emplace(key, s).first->second;
 }
 
@@ -142,24 +140,19 @@ Sample Generator::relief(int64_t gx, int64_t gz) {
     const int64_t mountains = peaks * 60000 / One;
 
     Sample out;
-    out.region = own.region;
-    // A city or town cell only says a settlement is there. Its built area
-    // ends at a distance from the centre that wanders by up to 35 %; beyond it
-    // lies the countryside of the cell. Cities keep a ring of suburb.
-    const int64_t ocx = cx + best % 5 - 2, ocz = cz + best / 5 - 2;
+    out.region = out.cell = own.region;
+    out.cellX = cx + best % 5 - 2, out.cellZ = cz + best / 5 - 2;
+    // A city or town cell only says a settlement is there. This is the land
+    // the town may claim; `urbanAt` decides what is built up.
     if (own.region == Region::Town || own.region == Region::NewCity || own.region == Region::OldCity) {
-        const int64_t outline = One + int64_t(fractal(det::child(seed_, Outline), gx, gz, 1200 * Metre, 2)) * 7 / 20;
-        const auto from = [&](const Site& c) {
-            return int64_t(isqrt(uint64_t((gx - c.gx) * (gx - c.gx) + (gz - c.gz) * (gz - c.gz)))) * One / outline;
-        };
+        const auto from = [&](const Site& c) { return int64_t(isqrt(uint64_t((gx - c.gx) * (gx - c.gx) + (gz - c.gz) * (gz - c.gz)))); };
         if (own.region == Region::Town) {
-            if (from(own) > townRadius(seed_, ocx, ocz) + 400 * Metre) out.region = countryside(own);
+            if (from(own) > townRadius(seed_, out.cellX, out.cellZ) * 2) out.region = countryside(gx, gz);
         } else {
-            const int64_t reach = cityReach(ocx, ocz);
-            const Site& centre = site(cityX_, cityZ_);
-            const int64_t d = from(centre);
-            if (d > 2 * reach) out.region = countryside(own);
-            else if (d * 5 > 7 * reach) out.region = Region::Suburb;
+            const CityCentre c = cityCentre(out.cellX, out.cellZ);
+            const int64_t d = from(site(c.cellX, c.cellZ));
+            if (d > 2 * c.radius) out.region = countryside(gx, gz);
+            else if (d * 5 > 7 * c.radius) out.region = Region::Suburb;
         }
     }
     out.rugged = rugged;

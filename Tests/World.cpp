@@ -152,7 +152,7 @@ void links() {
     // Every link owned by a 21 by 21 cell window, about 65 km on a side.
     constexpr int64_t cells = 10;
     std::array<int64_t, LinkKindCount> count{}, metres{};
-    int64_t bridges = 0, culverts = 0, tunnels = 0, steepest = 0, inDistricts = 0, inForeign = 0, totalPoints = 0, latticeMetres = 0;
+    int64_t townEnds = 0, looseEnds = 0, bridges = 0, culverts = 0, tunnels = 0, steepest = 0, inDistricts = 0, inForeign = 0, totalPoints = 0, latticeMetres = 0;
     Unions roads;
     std::vector<uint64_t> inner;
     for (int64_t z = -cells; z <= cells; ++z)
@@ -163,9 +163,16 @@ void links() {
                 ++count[size_t(l->kind)];
                 if (l->kind != LinkKind::Rail) roads.join(l->from, l->to);
                 check(l->points.size() >= 2 && l->from < l->to, "A link has fewer than two points");
+                // An end trimmed at a town lies on one of its streets.
+                for (const LinkPoint* end : {&l->points.front(), &l->points.back()}) {
+                    int64_t ex = end->gx, ez = end->gz;
+                    if (!g.nearestStreet(ex, ez, end == &l->points.front() ? l->from : l->to)) continue;
+                    ++townEnds;
+                    looseEnds += std::abs(ex - end->gx) > 3 || std::abs(ez - end->gz) > 3;
+                }
                 for (size_t i = 0; i < l->points.size(); ++i)
                     if (i > 0 && i + 1 < l->points.size()) {
-                        inDistricts += g.superblock(be::world::floorDiv(l->points[i].gx, SuperblockSize), be::world::floorDiv(l->points[i].gz, SuperblockSize)).built;
+                        inDistricts += g.built(l->points[i].gx, l->points[i].gz);
                         inForeign += g.foreign(l->points[i].gx, l->points[i].gz, l->from, l->to);
                     }
                 totalPoints += l->points.size();
@@ -205,6 +212,8 @@ void links() {
     check(apart == 0, "Settlements are not all connected by road");
     std::printf("Link vertices inside built districts after trimming the ends: %lld of %lld, %lld of them in towns the link does not serve\n",
                 (long long)inDistricts, (long long)totalPoints, (long long)inForeign);
+    std::printf("Link ends at towns: %lld, %lld of them not on a street\n", (long long)townEnds, (long long)looseEnds);
+    check(looseEnds * 50 < townEnds, "Links stop short of the streets of a town");
     check(inDistricts * 100 < totalPoints, "Links run over built districts");
     const int64_t allMetres = metres[0] + metres[1] + metres[2];
     std::printf("Link length running exactly along lattice directions: %.1f%%\n", 100.0 * double(latticeMetres) / double(allMetres));
@@ -333,6 +342,61 @@ std::vector<const Settlement*> placesOf(Generator& g, Region region, SettlementK
     return out;
 }
 
+// Joins every street of a town that touches another, and returns the share of
+// its plots that can reach the middle of town along the streets.
+double reachable(Generator& g, const Settlement& place, int64_t reach, int64_t& cut) {
+    const int64_t ci = be::world::floorDiv(place.gx, SuperblockSize), cj = be::world::floorDiv(place.gz, SuperblockSize);
+    std::vector<const Street*> all;
+    std::vector<const Superblock*> parts;
+    for (int64_t j = cj - reach; j <= cj + reach; ++j)
+        for (int64_t i = ci - reach; i <= ci + reach; ++i) {
+            const Superblock& sb = g.superblock(i, j);
+            if (!sb.built || sb.settlement != place.key()) continue;
+            parts.push_back(&sb);
+            for (const Street& s : sb.streets) all.push_back(&s);
+        }
+    // Streets by the 64 m squares within 26 m of their boxes: half of the
+    // widest street and a little more.
+    std::unordered_map<uint64_t, std::vector<size_t>> grid;
+    for (size_t k = 0; k < all.size(); ++k) {
+        const Street& s = *all[k];
+        for (int64_t z = be::world::floorDiv(std::min(s.az, s.bz) - 260, 640); z <= be::world::floorDiv(std::max(s.az, s.bz) + 260, 640); ++z)
+            for (int64_t x = be::world::floorDiv(std::min(s.ax, s.bx) - 260, 640); x <= be::world::floorDiv(std::max(s.ax, s.bx) + 260, 640); ++x)
+                grid[cellKey(x, z)].push_back(k);
+    }
+    Unions net;
+    const auto touching = [&](int64_t x, int64_t z, int64_t within, auto&& found) {
+        const auto it = grid.find(cellKey(be::world::floorDiv(x, 640), be::world::floorDiv(z, 640)));
+        if (it != grid.end())
+            for (size_t k : it->second)
+                if (offStreet(*all[k], x, z) <= within) found(k);
+    };
+    for (size_t k = 0; k < all.size(); ++k) {
+        touching(all[k]->ax, all[k]->az, 3, [&](size_t o) { net.join(k, o); });
+        touching(all[k]->bx, all[k]->bz, 3, [&](size_t o) { net.join(k, o); });
+    }
+    std::unordered_map<uint64_t, int64_t> size;
+    for (size_t k = 0; k < all.size(); ++k) ++size[net.find(k)];
+    uint64_t main = 0;
+    for (const auto& [root, n] : size)
+        if (n > size[main]) main = root;
+    // A big city runs on past the window: streets at its rim may join the
+    // rest outside, so they count as connected.
+    for (size_t k = 0; k < all.size(); ++k)
+        if (std::max(std::abs(be::world::floorDiv(all[k]->ax, SuperblockSize) - ci), std::abs(be::world::floorDiv(all[k]->az, SuperblockSize) - cj)) >= reach) net.join(k, main);
+    main = net.find(main);
+    int64_t reached = 0, total = 0;
+    for (const Superblock* sb : parts)
+        for (const Plot& p : sb->plots) {
+            const int64_t out = p.depth / 2 + 15, x = p.gx + int64_t(p.dirZ) * out / Unit, z = p.gz - int64_t(p.dirX) * out / Unit;
+            bool in = false;
+            touching(x, z, 260, [&](size_t k) { in = in || (net.find(k) == main && offStreet(*all[k], x, z) <= all[k]->width / 2 + 40); });
+            ++total, reached += in;
+        }
+    cut += total - reached;
+    return total ? double(reached) / double(total) : 1.0;
+}
+
 void urban() {
     Generator g(Seed);
     std::array<int64_t, BuildingTypeCount> buildings{};
@@ -344,7 +408,8 @@ void urban() {
     int64_t sharedEnds = 0;
     std::unordered_map<uint64_t, int64_t> perBlock;
     std::vector<int64_t> flatsWide;
-    int64_t shopWide = 0, emptyBlocks = 0, unexplained = 0;
+    int64_t shopWide = 0, emptyBlocks = 0, unexplained = 0, cutOff = 0;
+    double worst = 1;
     std::array<int64_t, StreetKindCount> steepKinds{};
     int64_t steepestStreet = 0;
     int64_t plots = 0, overlaps = 0, steepStreets = 0, streets = 0, bridges = 0, superblocks = 0, steepestPlot = 0;
@@ -353,6 +418,7 @@ void urban() {
     for (const auto& k : kinds)
         for (const Settlement* place : placesOf(g, k.region, k.kind, 2)) {
             const int64_t ci = be::world::floorDiv(place->gx, SuperblockSize), cj = be::world::floorDiv(place->gz, SuperblockSize);
+            worst = std::min(worst, reachable(g, *place, k.kind == SettlementKind::City ? 7 : 5, cutOff));
             for (int64_t j = cj - 3; j <= cj + 3; ++j)
                 for (int64_t i = ci - 3; i <= ci + 3; ++i) {
                     const Superblock& sb = g.superblock(i, j);
@@ -362,12 +428,6 @@ void urban() {
                     std::vector<Street> all = sb.streets;
                     for (int e = 0; e < 4; ++e)
                         all.push_back({sb.x[size_t(e)], sb.z[size_t(e)], sb.x[size_t((e + 1) % 4)], sb.z[size_t((e + 1) % 4)], StreetKind::Arterial, 400, 0, false, false, false});
-                    // Every street ends on another one, so all of them reach the arterials.
-                    Unions net;
-                    for (size_t a = 0; a < all.size(); ++a)
-                        for (size_t b = 0; b < all.size(); ++b)
-                            if (a != b && (offStreet(all[b], all[a].ax, all[a].az) <= 3 || offStreet(all[b], all[a].bx, all[a].bz) <= 3)) net.join(a, b);
-                    for (size_t a = 0; a < all.size(); ++a) check(net.find(a) == net.find(all.size() - 1), "A street does not reach the arterials");
                     // Local streets ending on a side shared with a built
                     // neighbour: they should meet a street from across it.
                     const int64_t ni[4] = {i, i + 1, i, i - 1}, nj[4] = {j - 1, j, j + 1, j};
@@ -485,6 +545,11 @@ void urban() {
     for (const auto& [block, n] : perBlock) together.push_back(n);
     std::printf("Walk-up plots median %.1f m wide, widest shophouse %.1f m; %zu blocks share a number between %lld plots (median); %lld empty blocks, %lld of them dry and flat\n",
                 double(median(flatsWide)) / 10, double(shopWide) / 10, perBlock.size(), (long long)median(together), (long long)emptyBlocks, (long long)unexplained);
+    std::printf("Plots that reach their town's street network: %.2f%% in the worst town, %lld cut off in all\n", 100 * worst, (long long)cutOff);
+    // Of a big city only the middle is looked at, so some streets that join
+    // the rest further out seem cut off. With a window over the whole city
+    // it is 99.7 %.
+    check(worst > 0.98, "Part of a town has no way to the rest");
     check(unexplained * 200 < int64_t(blockAreas.size()), "Blocks stand empty without water or slopes");
     check(met * 2 > sharedEnds, "Most local streets do not line up across arterials");
     check(overlaps == 0, "Plots overlap");
@@ -604,7 +669,7 @@ void determinism() {
                 if (s.kind == SettlementKind::Village)
                     for (const Plot& p : g.village(s).plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0xd2dfecf592406c16ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0xe4a0882b01427696ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {

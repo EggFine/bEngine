@@ -18,7 +18,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 14;
+inline constexpr uint32_t GeneratorVersion = 15;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -69,6 +69,10 @@ struct Sample {
     // Water a road can cross on a culvert rather than a bridge.
     bool culvertable() const;
     Crop crop = Crop::None; // Set by `Generator::surface` on farmland.
+    // The region cell the point belongs to and what its site is. `region`
+    // differs where a town does not fill its cell.
+    Region cell = Region::Sea;
+    int64_t cellX = 0, cellZ = 0;
 };
 
 // Rivers run between nodes of a lattice, each node draining to its lowest
@@ -161,9 +165,13 @@ public:
     void latticeNode(int64_t i, int64_t j, int64_t& x, int64_t& z);
     // The streets, blocks and plots of one lattice cell; empty outside towns.
     const Superblock& superblock(int64_t i, int64_t j);
-    // Whether a point lies in a built district of a town other than the two
-    // given settlements.
+    // Whether a point lies in a standing block of a city or town, out to the
+    // middle of the streets around it; `foreign` leaves out two settlements.
+    bool built(int64_t gx, int64_t gz);
     bool foreign(int64_t gx, int64_t gz, uint64_t a, uint64_t b);
+    // Moves a point to the nearest street of a town, alleys left out. False
+    // when none is near.
+    bool nearestStreet(int64_t& gx, int64_t& gz, uint64_t settlement);
     // The lanes and houses of a village, in the same form as a superblock.
     const Superblock& village(const Settlement&);
     // Villages whose lanes and houses may reach into a rectangle of decimetres.
@@ -176,9 +184,9 @@ public:
 private:
     // The ground before rivers carve it.
     Sample relief(int64_t gx, int64_t gz);
-    Region countryside(const Site&);
-    int64_t cityReach(int64_t cellX, int64_t cellZ);
-    int64_t cityX_ = 0, cityZ_ = 0;
+    Region countryside(int64_t gx, int64_t gz);
+    struct CityCentre { int64_t cellX, cellZ; int32_t radius; };
+    CityCentre cityCentre(int64_t cellX, int64_t cellZ);
     // down: direction, -1 a hollow with no way out, -2 sea, -3 a hollow
     // that fills and spills over its lowest rim.
     struct RiverNode { int32_t level; int32_t flow; int8_t down; };
@@ -204,19 +212,58 @@ private:
     };
     const RiverInfo& riverInfo(int64_t ix, int64_t iz);
 
-    struct UrbanCell { bool built; uint8_t region; uint64_t settlement; int64_t cx, cz; int32_t radius; };
-    const UrbanCell& urbanCell(int64_t i, int64_t j);
+    struct Town {
+        Settlement at;
+        Region region = Region::Town;
+        int32_t height = 0;
+        std::vector<std::array<int64_t, 2>> roads; // Unit directions to the places it is linked with.
+    };
+    const Town& town(const Settlement&);
+    const Town* urbanAt(int64_t gx, int64_t gz, Region&);
+    // One lattice cell of a town before and after blocks cut off from the
+    // rest of it are given up.
+    struct Plan {
+        Region region = Region::Suburb;         // Sets the street pattern.
+        uint64_t settlement = 0;
+        int64_t cx = 0, cz = 0;                 // The settlement's centre.
+        int32_t radius = 0;
+        std::array<int64_t, 4> x{}, z{};        // Corners, counter-clockwise from the south-west.
+        std::vector<Block> blocks;              // Before alleys divide them.
+        std::vector<Region> regions;            // One per block.
+        std::vector<std::array<int64_t, 4>> cuts; // Lines of the local streets.
+        std::vector<int> group;                 // Of blocks that touch, one per block.
+        std::vector<std::array<bool, 4>> touches; // Sides of the cell each group borders.
+        int root = -1;                          // The group at the settlement's centre.
+    };
+    struct District {
+        bool built = false;
+        Region region = Region::Suburb;
+        uint64_t settlement = 0;
+        int64_t cx = 0, cz = 0;
+        int32_t radius = 0;
+        std::array<int64_t, 4> x{}, z{};
+        std::vector<Block> blocks;
+        std::vector<Region> regions;
+        std::vector<std::array<int64_t, 4>> streets; // Local streets between the blocks.
+        std::array<bool, 4> side{};             // Whether a block borders the side,
+        std::array<std::array<int64_t, 4>, 4> along{}; // and the part of it that has blocks.
+    };
+    const Plan& plan(int64_t i, int64_t j);
+    bool joined(int64_t i, int64_t j, int group);
+    const District& district(int64_t i, int64_t j);
+    const District* blockAt(int64_t gx, int64_t gz, size_t& block);
     // Whether a plot stands on dry ground gentle enough to build on; sets its height.
     bool plotFits(Plot&);
     // Grade, bridge, culvert and stairs of a street from the ground under it.
     void measure(Street&);
-
 
     struct Node { int64_t gx, gz; uint64_t key; SettlementKind kind; };
     struct Pair { LinkKind kind; Node a, b; };
     // Settlements of one link network within `reach` region cells.
     std::vector<Node> nodes(LinkKind, int64_t cellX, int64_t cellZ, int reach);
     const std::vector<Pair>& pairs(int64_t cellX, int64_t cellZ);
+    // Settlements within 8 km that a road links to this one.
+    std::vector<Node> partners(const Settlement&);
     const Link& routed(const Pair&);
 
     uint64_t seed_;
@@ -228,7 +275,10 @@ private:
     std::unordered_map<uint64_t, std::vector<int32_t>> flows_;
     std::unordered_map<uint64_t, RiverInfo> riverInfo_;
     std::unordered_map<uint64_t, Basin> basins_;
-    std::unordered_map<uint64_t, UrbanCell> urbanCells_;
+    std::unordered_map<uint64_t, Town> towns_;
+    std::unordered_map<uint64_t, Plan> plans_;
+    std::unordered_map<uint64_t, bool> joined_;
+    std::unordered_map<uint64_t, District> districts_;
     std::unordered_map<uint64_t, Superblock> superblocks_;
     std::unordered_map<uint64_t, Superblock> villages_;
 };
