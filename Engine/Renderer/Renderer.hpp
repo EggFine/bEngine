@@ -110,8 +110,8 @@ public:
     // ones (positive drawDistance) need world bounds and are culled. Changes
     // never wait for the GPU: a removed part's slot is reused once no frame in
     // flight can read it. Call between frames. reloadScene removes every chunk.
-    // Not yet streamed: ray query scenes, irradiance, and the distant shadow
-    // map's coverage, which stays the scene mesh's bounds.
+    // Not yet streamed: ray query scenes and irradiance. Set
+    // Mesh::farShadowRadius for a distant shadow map that follows the camera.
     uint32_t addChunk(std::span<const DrawRange> parts);
     void removeChunk(uint32_t chunk);
     [[nodiscard]] size_t streamedParts() const; // Parts in chunks now.

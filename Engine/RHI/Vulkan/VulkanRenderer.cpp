@@ -233,8 +233,8 @@ struct Renderer::Impl {
         for(size_t s=ranges.size();s>baseParts;--s)freeSlots.push_back(uint32_t(s-1));
         retired.clear();
         chunks.clear();
-        sunAdds.clear();
-        sunClears.clear();
+        sunPatches.clear();
+        farPatches.clear();
         streamPositions.clear();streamIndices.clear();
         if(streamCapacity){
             streamPositions.reserve(mesh.vertices.size());
@@ -249,19 +249,28 @@ struct Renderer::Impl {
     // its window; the distant map is patched where they are.
     void sceneChanged(std::span<const uint32_t> slots,bool added){
         bool near=false;
-        glm::vec4 area(1e9f,1e9f,-1e9f,-1e9f);
+        glm::vec4 area(1e9f,1e9f,-1e9f,-1e9f),farArea=area;
         for(const auto s:slots){
             const auto& p=ranges[s];
             if(materials->nearRadius>0&&!near)
                 for(const int k:{materials->nearActive,materials->nearBuilding})
                     if(k>=0&&insideNear(p,materials->nearSlots[size_t(k)].matrix)){near=true;break;}
-            if(added)sunAdds.push_back(s);
-            else{
-                const auto r=sunRect(p);
+            if(added){
+                sunPatches.adds.push_back(s);
+                if(materials->farBuilding)farPatches.adds.push_back(s);
+            } else{
+                const auto r=sunRect(p,materials->lightMatrix);
                 area={glm::min(glm::vec2(area),glm::vec2(r)),glm::max(glm::vec2(area.z,area.w),glm::vec2(r.z,r.w))};
+                if(materials->farBuilding){
+                    const auto q=sunRect(p,materials->farNext.matrix);
+                    farArea={glm::min(glm::vec2(farArea),glm::vec2(q)),glm::max(glm::vec2(farArea.z,farArea.w),glm::vec2(q.z,q.w))};
+                }
             }
         }
-        if(!added&&!slots.empty())sunClears.push_back(area);
+        if(!added&&!slots.empty()){
+            sunPatches.clears.push_back(area);
+            if(materials->farBuilding)farPatches.clears.push_back(farArea);
+        }
         if(near)materials->invalidateNear();
     }
     uint32_t addChunk(std::span<const DrawRange> parts){
@@ -635,23 +644,25 @@ struct Renderer::Impl {
     }
     // Chunk changes since the distant map was drawn whole: parts to add, and
     // light-space rectangles (NDC min and max) to clear and draw again where
-    // parts left. Patching costs what changed, not the whole scene.
-    std::vector<uint32_t> sunAdds;
-    std::vector<glm::vec4> sunClears;
-    glm::vec4 sunRect(const DrawRange& p) const {
-        const glm::vec2 c=materials->lightMatrix*glm::vec4(p.center,1);
-        const float r=(p.radius+.42f)/materials->radius;
+    // parts left. Patching costs what changed, not the whole scene. A map being
+    // rebuilt over several frames keeps lists of its own, in its own frame.
+    struct Patches {
+        std::vector<uint32_t> adds;
+        std::vector<glm::vec4> clears;
+        bool empty() const { return adds.empty()&&clears.empty(); }
+        void clear() { adds.clear(); clears.clear(); }
+    };
+    Patches sunPatches, farPatches;
+    glm::vec4 sunRect(const DrawRange& p,const glm::mat4& matrix) const {
+        const glm::vec2 c=matrix*glm::vec4(p.center,1);
+        const float r=(p.radius+.42f)/materials->shadowRadius;
         return {c-r,c+r};
     }
-    void patchSun(vk::CommandBuffer cmd,const SceneView& view){
-        const auto& map=*materials->shadow;
+    // Inside a shadow pass drawn with `matrix`.
+    void drawPatches(vk::CommandBuffer cmd,const SceneView& view,const Patches& patches,const glm::mat4& matrix){
         constexpr auto dim=vulkan::Materials::shadowSize;
-        transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eNone,
-                   Layout::eDepthStencilAttachmentOptimal,Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
-                   Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
-        beginShadow(cmd,map.view(),dim,false,materials->lightMatrix,view);
         std::vector<vk::ClearRect> areas;
-        for(const auto& r:sunClears){
+        for(const auto& r:patches.clears){
             const auto lo=glm::clamp((glm::vec2(r.x,r.y)*.5f+.5f)*float(dim),glm::vec2(0),glm::vec2(float(dim)));
             const auto hi=glm::clamp((glm::vec2(r.z,r.w)*.5f+.5f)*float(dim),glm::vec2(0),glm::vec2(float(dim)));
             const vk::Rect2D area({int32_t(lo.x),int32_t(lo.y)},{uint32_t(std::ceil(hi.x))-uint32_t(lo.x),uint32_t(std::ceil(hi.y))-uint32_t(lo.y)});
@@ -663,19 +674,96 @@ struct Renderer::Impl {
         }
         // Every caster over a cleared rectangle goes back in, once. Where its
         // depth was not cleared it writes the same values again.
-        for(size_t i=0;i<ranges.size();++i){
-            if(!live[i]||!sunCaster(i,view,false))continue;
-            const auto q=sunRect(ranges[i]);
-            if(std::ranges::any_of(sunClears,[&](const glm::vec4& r){return q.x<=r.z&&q.z>=r.x&&q.y<=r.w&&q.w>=r.y;}))addSun(i);
-        }
-        for(const auto s:sunAdds)
+        if(!patches.clears.empty())
+            for(size_t i=0;i<ranges.size();++i){
+                if(!live[i]||!sunCaster(i,view,false))continue;
+                const auto q=sunRect(ranges[i],matrix);
+                if(std::ranges::any_of(patches.clears,[&](const glm::vec4& r){return q.x<=r.z&&q.z>=r.x&&q.y<=r.w&&q.w>=r.y;}))addSun(i);
+            }
+        for(const auto s:patches.adds)
             if(live[s]&&sunCaster(s,view,false))addSun(s);
         flush(cmd);
+    }
+    void patchSun(vk::CommandBuffer cmd,const SceneView& view){
+        const auto& map=*materials->shadow;
+        constexpr auto dim=vulkan::Materials::shadowSize;
+        transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eNone,
+                   Layout::eDepthStencilAttachmentOptimal,Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
+                   Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
+        beginShadow(cmd,map.view(),dim,false,materials->lightMatrix,view);
+        drawPatches(cmd,view,sunPatches,materials->lightMatrix);
         cmd.endRendering();
         transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
                    Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
-        sunAdds.clear();
-        sunClears.clear();
+        sunPatches.clear();
+    }
+    // The camera-centred distant map: this frame's share of a rebuild into
+    // farTarget, then on its last step the patches since it began and a copy
+    // into the sampled map. Otherwise the sampled map is patched in place.
+    std::vector<std::pair<size_t,uint32_t>> farList;
+    std::array<size_t,vulkan::Materials::FarSteps+1> farBounds{};
+    void recordFar(vk::CommandBuffer cmd,const SceneView& view){
+        auto& m=*materials;
+        constexpr auto dim=vulkan::Materials::shadowSize;
+        constexpr auto Steps=vulkan::Materials::FarSteps;
+        constexpr auto Tests=Stage::eEarlyFragmentTests|Stage::eLateFragmentTests;
+        constexpr auto DepthAccess=Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite;
+        const bool finishing=m.farFinishing();
+        if(m.farChunks){
+            const auto& target=m.farNext;
+            const auto& image=*m.farTarget;
+            const bool fresh=m.farStep==0;
+            if(fresh){
+                farList.clear();
+                farPatches.clear();
+                size_t total=0;
+                const float reach=1.f/m.farRadius;
+                for(size_t i=0;i<ranges.size();++i){
+                    if(!live[i]||!sunCaster(i,view,false))continue;
+                    const auto& p=ranges[i];
+                    if(p.drawDistance>0){
+                        const glm::vec2 c=target.matrix*glm::vec4(p.center,1);
+                        const float limit=1.f+(p.radius+.42f)*reach;
+                        if(std::abs(c.x)>limit||std::abs(c.y)>limit)continue;
+                    }
+                    farList.emplace_back(i,p.indexCount/3);
+                    total+=p.indexCount/3;
+                }
+                size_t j=0,sum=0;
+                for(uint32_t k=1;k<Steps;++k){
+                    while(j<farList.size()&&sum<total*k/Steps)sum+=farList[j++].second;
+                    farBounds[k]=j;
+                }
+                farBounds[0]=0;
+                farBounds[Steps]=farList.size();
+            }
+            transition(cmd,image.image(),Aspect::eDepth,fresh?Layout::eUndefined:Layout::eDepthStencilAttachmentOptimal,
+                       fresh?vk::PipelineStageFlags2(Stage::eNone):vk::PipelineStageFlags2(Tests),fresh?Mask::eNone:Mask::eDepthStencilAttachmentWrite,
+                       Layout::eDepthStencilAttachmentOptimal,Tests,DepthAccess);
+            beginShadow(cmd,image.view(),dim,fresh,target.matrix,view);
+            for(size_t j=farBounds[m.farStep];j<farBounds[std::min(Steps,m.farStep+m.farChunks)];++j)
+                if(live[farList[j].first])addSun(farList[j].first);
+            flush(cmd);
+            if(finishing)drawPatches(cmd,view,farPatches,target.matrix);
+            cmd.endRendering();
+            if(finishing){
+                transition(cmd,image.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Tests,Mask::eDepthStencilAttachmentWrite,
+                           Layout::eTransferSrcOptimal,Stage::eCopy,Mask::eTransferRead);
+                const auto& map=*m.shadow;
+                transition(cmd,map.image(),Aspect::eDepth,shadowReady?Layout::eDepthStencilReadOnlyOptimal:Layout::eUndefined,
+                           Stage::eFragmentShader,Mask::eNone,Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite);
+                const vk::ImageSubresourceLayers layer(vk::ImageAspectFlagBits::eDepth,0,0,1);
+                cmd.copyImage(image.image(),Layout::eTransferSrcOptimal,map.image(),Layout::eTransferDstOptimal,
+                              vk::ImageCopy(layer,{},layer,{},{dim,dim,1}));
+                transition(cmd,map.image(),Aspect::eDepth,Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite,
+                           Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
+                // The old map's patches died with it.
+                sunPatches.clear();
+                farPatches.clear();
+            }
+        }
+        if(!finishing&&!sunPatches.empty()&&m.farReady)patchSun(cmd,view);
+        m.farRecorded();
     }
 
     // The distant map covers the whole scene. Without a near cascade, casters
@@ -909,17 +997,18 @@ struct Renderer::Impl {
         const auto temporal = history.begin(view,{int(size.width),int(size.height)},
             {int(swap->size.width),int(swap->size.height)},ctx.presentation.active());
         if (materials) {
+            if(!shadowReady)materials->resetFar();
             materials->update(current,view,temporal,shadowRays,reflectionRays);
             const std::array sets{materials->scene,materials->skySets[current]};
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline->layout,1,sets,{});
             const bool relight=!shadowReady || lastSunHour != materials->farHour;
             materials->atmosphere.record(cmd,view,*pipeline->atmosphere,relight);
             mark(cmd,1);
-            if (relight) {
+            if (materials->farRadius>0) recordFar(cmd,view);
+            else if (relight) {
                 recordSun(cmd,view,false);
-                sunAdds.clear();
-                sunClears.clear();
-            } else if (!sunAdds.empty() || !sunClears.empty()) patchSun(cmd,view);
+                sunPatches.clear();
+            } else if (!sunPatches.empty()) patchSun(cmd,view);
             mark(cmd,2);
             count(cmd,0,true);
             if (materials->nearRadius>0) recordNear(cmd,view);

@@ -40,6 +40,7 @@ struct Materials final {
     struct NearSlot {
         glm::mat4 matrix{1};
         glm::vec2 center{}; // Light-space XY of the window centre.
+        float depth{};      // Light-space depth of the focus, camera-centred maps only.
         float hour=-1;
         uint32_t variant{};
     };
@@ -49,6 +50,26 @@ struct Materials final {
     uint32_t nearStep=0, nearChunks=0; // Chunks recorded so far and to record this frame.
     float nearMargin{}, nearCover{};   // Metres the focus may drift; window half size.
     void nearRecorded();
+    // Camera-centred distant map. The map in `shadow` is sampled while the
+    // next is drawn into `farTarget` over FarSteps frames, then copied in.
+    // A rebuild starts when the focus drifts, the sun steps or the variant
+    // changes; after a camera cut it happens at once.
+    float farRadius{};    // Zero: the distant map covers the mesh's bounds.
+    float shadowRadius{}; // Half width of the distant map, metres.
+    static constexpr uint32_t FarSteps=8;
+    struct FarSlot {
+        glm::mat4 matrix{1};
+        glm::vec2 center{}; // Light-space XY of the window, metres.
+        float depth{}, hour=-1;
+        uint32_t variant{};
+    };
+    FarSlot farSlot, farNext;
+    bool farReady{}, farBuilding{};
+    uint32_t farStep=0, farChunks=0;
+    std::unique_ptr<ImageResource> farTarget;
+    void farRecorded();
+    void resetFar() { farReady=farBuilding=false; farStep=farChunks=0; }
+    [[nodiscard]] bool farFinishing() const { return farBuilding && farStep+farChunks>=FarSteps; }
     float farHour{};
     std::unique_ptr<ImageResource> shadow, movingShadow;
     vk::UniqueSampler shadowSampler;

@@ -266,10 +266,16 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
     std::vector<Parameters> uniforms(count);
 
     shadow = std::make_unique<ImageResource>(ctx,vk::Extent2D(shadowSize,shadowSize),ctx.depthFormat,
-        Usage::eDepthStencilAttachment | Usage::eSampled,vk::SampleCountFlagBits::e1);
+        Usage::eDepthStencilAttachment | Usage::eSampled | Usage::eTransferDst,vk::SampleCountFlagBits::e1);
     center = (mesh.maximum+mesh.minimum)*0.5f;
     radius = std::max(0.1f,glm::length(mesh.maximum-mesh.minimum)*0.505f);
-    if(mesh.nearShadowRadius>0 && mesh.nearShadowRadius<radius){
+    if(mesh.farShadowRadius>0 && mesh.nearShadowRadius>0){
+        farRadius=mesh.farShadowRadius;
+        farTarget=std::make_unique<ImageResource>(ctx,vk::Extent2D(shadowSize,shadowSize),ctx.depthFormat,
+            Usage::eDepthStencilAttachment | Usage::eTransferSrc,vk::SampleCountFlagBits::e1);
+    }
+    shadowRadius=farRadius>0?farRadius:radius;
+    if(mesh.nearShadowRadius>0 && (mesh.nearShadowRadius<radius || farRadius>0)){
         nearRadius=mesh.nearShadowRadius;
         // The cached window is wider than the cascade by the drift margin.
         // Its texels match a 3072 map over the cascade itself.
@@ -425,6 +431,34 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
     }
 }
 
+void Materials::farRecorded() {
+    if(!farBuilding)return;
+    farStep+=farChunks;
+    farChunks=0;
+    if(farStep>=FarSteps){
+        farSlot=farNext;
+        farReady=true;
+        farBuilding=false;
+        farStep=0;
+    }
+}
+
+namespace {
+// Light view: the sun's direction from the world origin, so light-space XY is
+// a fixed frame for a given sun and texel snapping holds as the window moves.
+glm::mat4 lightView(glm::vec3 direction) {
+    return glm::lookAtRH(direction,glm::vec3(0),glm::vec3(0,1,0));
+}
+// An orthographic window of half width `half` around light-space XY `c`, whose
+// depth spans 1.9 `range` towards the sun and 2 `range` away from `depth`, as
+// the scene-wide map does around the scene's centre. Shaders assume 3.9 range.
+glm::mat4 cascade(const glm::mat4& view, glm::vec2 c, float half, float depth, float range) {
+    glm::mat4 flip(1.f);
+    flip[1][1]=-1;
+    return flip*glm::orthoRH_ZO(c.x-half,c.x+half,c.y-half,c.y+half,depth-1.9f*range,depth+2.f*range)*view;
+}
+} // namespace
+
 void Materials::nearRecorded() {
     if(nearBuilding<0)return;
     nearStep+=nearChunks;
@@ -446,26 +480,77 @@ void Materials::update(uint32_t frame,const SceneView& view,const TemporalFrame&
     farHour=nearRadius>0?std::round(hour*120.f)/120.f:hour;
     const auto distant=daylight(farHour);
     const auto light=projection*glm::lookAtRH(center+2.f*radius*distant.direction,center,glm::vec3(0,1,0));
-    Lighting data{light,{sun.direction,radius},{sun.radiance,sun.day},
+    glm::vec3 forward{-view.cameraView[0][2],-view.cameraView[1][2],-view.cameraView[2][2]};
+    auto sampled=light;
+    if(farRadius>0){
+        const auto basis=lightView(distant.direction);
+        const glm::vec3 f=basis*glm::vec4(view.eye+forward*(.25f*farRadius),1);
+        const glm::vec2 xy(f);
+        const float depth=-f.z;
+        const auto stale=[&](const FarSlot& s){
+            return s.hour!=farHour||s.variant!=view.variant||std::abs(depth-s.depth)>.3f*farRadius||
+                   glm::any(glm::greaterThan(glm::abs(xy-s.center),glm::vec2(.2f*farRadius)));
+        };
+        // A cut may land anywhere: draw the map it needs now.
+        const bool jump=view.cameraCut;
+        if(jump&&farBuilding&&stale(farNext))farBuilding=false;
+        if(!farBuilding&&(!farReady||stale(farSlot))){
+            const float step=2.f*farRadius/float(shadowSize);
+            const auto c=glm::round(xy/step)*step;
+            const float d=std::round(depth);
+            farNext={cascade(basis,c,farRadius,d,farRadius),c,d,farHour,view.variant};
+            farBuilding=true;
+            farStep=0;
+        }
+        farChunks=farBuilding?(!farReady||jump?FarSteps-farStep:1u):0u;
+        sampled=farFinishing()?farNext.matrix:farSlot.matrix;
+    }
+    Lighting data{sampled,{sun.direction,shadowRadius},{sun.radiance,sun.day},
                   {sun.sunset,float(panorama),hour,1.f/float(shadowSize)},{},{},
                   temporal.previousViewProjection,temporal.previousSurface,
                   {temporal.jitterPixels,temporal.previousSeconds,float(temporal.reset)},
                   {float(shadowRays),float(reflectionRays),view.reflectionPlanes},view.viewProjection,
                   {1.f/mirrorWidth,1.f/mirrorHeight,-view.projection[2][2],view.projection[3][2]},
-                  atmosphere.constants(view,sun.direction),light,glm::vec4(sun.solar,0),glm::vec4(sun.lunar,0)};
+                  atmosphere.constants(view,sun.direction),sampled,glm::vec4(sun.solar,0),glm::vec4(sun.lunar,0)};
     data.captureProjection=glm::scale(glm::mat4(1),glm::vec3(.88f,.88f,1))*view.viewProjection;
     const auto count = std::min(view.lights.size(),data.lights.size());
     std::copy_n(view.lights.begin(),count,data.lights.begin());
     data.localCount.x = float(count);
     data.localCount.y = movingShadow ? 1.f/float(dynamicSize) : 0.f;
-    lightMatrix=closeMatrix=light;
-    if(nearRadius>0){
+    lightMatrix=closeMatrix=sampled;
+    if(nearRadius>0&&farRadius>0){
+        // The same light frame as the distant map, at the near sun step, with
+        // the depth window following the focus and the distant map's range.
+        const float zoom=shadowRadius/nearCover;
+        const float nearHour=std::round(hour*480.f)/480.f;
+        const auto basis=lightView(daylight(nearHour).direction);
+        const glm::vec3 f=basis*glm::vec4(view.eye+forward*std::min(4.f,nearRadius*.3f),1);
+        const glm::vec2 xy(f);
+        const float depth=-f.z;
+        const auto stale=[&](const NearSlot& s){
+            return s.hour!=nearHour||s.variant!=view.variant||std::abs(depth-s.depth)>.3f*shadowRadius||
+                   glm::any(glm::greaterThan(glm::abs(xy-s.center),glm::vec2(.5f*nearMargin)));
+        };
+        if(view.cameraCut)nearActive=nearBuilding=-1;
+        if(nearBuilding<0&&(nearActive<0||stale(nearSlots[size_t(nearActive)]))){
+            const float step=2.f*nearCover/float(dynamicSize);
+            const auto c=glm::round(xy/step)*step;
+            const float d=std::round(depth);
+            nearBuilding=nearActive==0?1:0;
+            nearSlots[size_t(nearBuilding)]={cascade(basis,c,nearCover,d,shadowRadius),c,d,nearHour,view.variant};
+            nearStep=0;
+        }
+        nearChunks=nearBuilding<0?0u:nearActive<0?NearSteps-nearStep:1u;
+        nearSource=nearBuilding>=0&&nearStep+nearChunks>=NearSteps?nearBuilding:nearActive;
+        const auto& source=nearSlots[size_t(nearSource)];
+        data.closeMatrix=closeMatrix=source.matrix;
+        data.localCount={float(count),zoom,source.center};
+    } else if(nearRadius>0){
         // Retain the distant map's depth range, including tall occluders.
         // Snap the XY window to texels in light space to avoid swimming. The
         // sun steps by 7.5 game seconds, well under a texel for near casters.
         const float zoom=radius/nearCover;
         const float nearHour=std::round(hour*480.f)/480.f;
-        const glm::vec3 forward{-view.cameraView[0][2],-view.cameraView[1][2],-view.cameraView[2][2]};
         const auto close=projection*glm::lookAtRH(center+2.f*radius*daylight(nearHour).direction,center,glm::vec3(0,1,0));
         const glm::vec2 focus=close*glm::vec4(view.eye+forward*std::min(4.f,nearRadius*.3f),1);
         // Rebuild once the focus has used half the margin, leaving the other
@@ -483,7 +568,7 @@ void Materials::update(uint32_t frame,const SceneView& view,const TemporalFrame&
             crop[0][0]=crop[1][1]=zoom;
             crop[3][0]=-snapped.x*zoom;crop[3][1]=-snapped.y*zoom;
             nearBuilding=nearActive==0?1:0;
-            nearSlots[size_t(nearBuilding)]={crop*close,snapped,nearHour,view.variant};
+            nearSlots[size_t(nearBuilding)]={crop*close,snapped,0.f,nearHour,view.variant};
             nearStep=0;
         }
         // Without a ready slot the whole rebuild happens now.
