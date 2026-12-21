@@ -70,7 +70,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x5bf3f248b21bca0b;
+    constexpr uint64_t expected = 0xde694a8ee968bd18;
     std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -114,6 +114,10 @@ void breakages() {
     broken(Rule::Overlap, [](Building& b) { b.floors[0].rooms[3].box.x1 += Grid; });
     broken(Rule::Tiling, [](Building& b) { b.floors[0].rooms.pop_back(); });
     broken(Rule::Door, [](Building& b) { b.floors[0].doors[0].offset += 100 * Grid; });
+    broken(Rule::Door, [](Building& b) {
+        const Door d = b.floors[1].doors[0];
+        b.floors[1].windows.push_back({d.wall, d.offset, d.width}); // A window over a door.
+    });
     broken(Rule::Storey, [](Building& b) { b.flights.pop_back(); });
     broken(Rule::Storey, [](Building& b) { b.entrances.clear(); });
     broken(Rule::Bearing, [](Building& b) {

@@ -152,7 +152,9 @@ Building generateSelfBuilt(const Request& req) {
             // A shop opens to the street behind a roller shutter; a house through double doors.
             b.households[0].entrance =
                 h.shop ? addDoorOn(f, mainWall, Outside, main, std::min(3600, length - 6 * Grid), false, DoorAt::Middle)
-                       : addDoorOn(f, mainWall, Outside, main, 1200, true, DoorAt::Middle);
+                       : length >= 3600 ? addDoorOn(f, mainWall, Outside, main, 1200, true, DoorAt::Middle)
+                                        // A narrow front keeps room for its window beside a single door.
+                                        : addDoorOn(f, mainWall, Outside, main, 1000, true, DoorAt::Start);
             b.entrances.push_back(b.households[0].entrance);
             if (h.split) {
                 const int32_t width = std::min(900, h.stair - 4 * Grid);

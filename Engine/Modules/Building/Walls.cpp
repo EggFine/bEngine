@@ -110,20 +110,42 @@ int32_t addDoorOn(Floor& f, int32_t w, int32_t from, int32_t to, int32_t width, 
     return int32_t(f.doors.size()) - 1;
 }
 
+// The longest stretch of the wall that no door takes, keeping 300 mm from
+// the wall's ends and 100 mm from each door.
+std::pair<int32_t, int32_t> freeSpan(const Floor& f, int32_t wall) {
+    std::vector<std::pair<int32_t, int32_t>> taken;
+    for (const Door& d : f.doors)
+        if (d.wall == wall) taken.push_back({d.offset - Grid, d.offset + d.width + Grid});
+    std::ranges::sort(taken);
+    std::pair<int32_t, int32_t> best{0, 0};
+    int32_t at = 3 * Grid;
+    const int32_t end = f.walls[size_t(wall)].length() - 3 * Grid;
+    for (const auto& [a, c] : taken) {
+        if (a - at > best.second - best.first) best = {at, a};
+        at = std::max(at, c);
+    }
+    if (end - at > best.second - best.first) best = {at, end};
+    return best;
+}
+
 int32_t addWindow(Floor& f, int32_t room, int32_t width) {
     int32_t best = -1;
+    std::pair<int32_t, int32_t> span{};
+    // Facades before gable ends: old walk-ups keep their end walls blind.
+    const auto score = [&](int32_t i, std::pair<int32_t, int32_t> s) {
+        return int64_t(s.second - s.first) + (f.walls[size_t(i)].vertical() ? 0 : 1'000'000);
+    };
     for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
         const Wall& w = f.walls[size_t(i)];
         if (!w.exterior() || (w.low != room && w.high != room)) continue;
-        // Facades before gable ends: old walk-ups keep their end walls blind.
-        const auto score = [&](const Wall& c) { return int64_t(c.length()) + (c.vertical() ? 0 : 1'000'000); };
-        if (best < 0 || score(w) > score(f.walls[size_t(best)])) best = i;
+        const auto s = freeSpan(f, i);
+        if (s.second - s.first < 6 * Grid) continue;
+        if (best < 0 || score(i, s) > score(best, span)) best = i, span = s;
     }
     if (best < 0) return -1;
-    const int32_t length = f.walls[size_t(best)].length();
-    const int32_t fit = std::min(width, (length - 6 * Grid) / Grid * Grid);
-    if (fit < 6 * Grid) return -1;
-    f.windows.push_back({best, (length - fit) / 2 / Grid * Grid, fit});
+    const int32_t room_ = span.second - span.first;
+    const int32_t fit = std::min(width, room_ / Grid * Grid);
+    f.windows.push_back({best, span.first + (room_ - fit) / 2 / Grid * Grid, fit});
     return int32_t(f.windows.size()) - 1;
 }
 

@@ -56,6 +56,28 @@ void checkDoors(const Floor& f, Report& rep) {
         if (!pair || d.offset < 0 || d.width <= 0 || d.offset + d.width > w.length())
             rep.add(Rule::Door, std::format("floor {} door {}-{} off its wall", f.level, d.from, d.to));
     }
+    // Openings on one wall keep apart, and two leaves swinging into the same
+    // room never sweep the same ground.
+    struct Span {
+        int32_t wall, from, to;
+    };
+    std::vector<Span> spans;
+    for (const Door& d : f.doors)
+        if (d.wall >= 0 && d.wall < int32_t(f.walls.size())) spans.push_back({d.wall, d.offset, d.offset + d.width});
+    for (const Window& w : f.windows)
+        if (w.wall >= 0 && w.wall < int32_t(f.walls.size())) spans.push_back({w.wall, w.offset, w.offset + w.width});
+    for (size_t i = 0; i < spans.size(); ++i)
+        for (size_t j = i + 1; j < spans.size(); ++j)
+            if (spans[i].wall == spans[j].wall && spans[i].from < spans[j].to && spans[j].from < spans[i].to)
+                rep.add(Rule::Door, std::format("floor {} openings overlap on wall {}", f.level, spans[i].wall));
+    for (size_t i = 0; i < f.doors.size(); ++i)
+        for (size_t j = i + 1; j < f.doors.size(); ++j) {
+            const Door& a = f.doors[i];
+            const Door& c = f.doors[j];
+            if (!a.leaf || !c.leaf || a.to != c.to || a.to < 0 || a.wall < 0 || c.wall < 0) continue;
+            if (!intersect(doorZone(f, a, a.to), doorZone(f, c, c.to)).empty())
+                rep.add(Rule::Door, std::format("floor {} doors into room {} swing into each other", f.level, a.to));
+        }
 }
 
 void checkRooms(const Building& b, const Floor& f, Report& rep) {
