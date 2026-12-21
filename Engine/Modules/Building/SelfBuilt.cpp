@@ -218,9 +218,18 @@ Building lay(const Request& req, bool tenement) {
         }
         if (below >= 0) b.flights.push_back({level - 1, below, l.stair});
         below = l.stair;
-        // Upper front rooms step out onto balconies over the yard.
-        if (level > 0 && h.balcony > 0)
-            for (int32_t r : l.front) addBalcony(f, r, Side::Front, b, h.balcony);
+        // Upper rooms step out onto balconies over the yard, or at the back
+        // when that is the south side and the plot leaves room behind.
+        if (level > 0 && h.balcony > 0) {
+            const bool back = plot.south == bit(Side::Back);
+            for (int32_t r : back ? l.back : l.front) {
+                const Room& room = f.rooms[size_t(r)];
+                const bool use = room.type == RoomType::Bedroom || room.type == RoomType::Living;
+                // A small back bedroom needs its walls for the bed.
+                const bool roomy = !back || (std::min(room.box.width(), room.box.depth()) >= 2700 && room.box.area() >= 8'000'000);
+                if (use && roomy) addBalcony(f, r, back ? Side::Back : Side::Front, b, h.balcony);
+            }
+        }
         for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
             const Room& room = f.rooms[size_t(r)];
             if (room.household >= 0) b.households[size_t(room.household)].rooms.push_back({level, r});

@@ -1,5 +1,7 @@
 #include "Modules/Building/Plan.hpp"
 
+#include <array>
+
 namespace be::building {
 
 Building generateWalkUp(const Request&);
@@ -18,19 +20,36 @@ const char* name(RoomType t) {
 }
 
 namespace {
-// Which plot edge the generator's front edge lands on. A town house fronts a
-// street, trying the plot's edges in a fixed order. A walk-up keeps its
-// living rooms on the front edge and its stair doors on the back, so when
-// only the front edge is a street it turns round to face its doors to it.
+// Plot edges by how nearly they face south: the south edge, its neighbours,
+// then the edge opposite. Without a south edge, a fixed order.
+std::array<Side, 4> bySun(uint8_t south) {
+    int s = 0;
+    while (s < 4 && south != bit(Side(s))) ++s;
+    if (s == 4) return {Side::Front, Side::Back, Side::Left, Side::Right};
+    return {Side(s), Side((s + 1) % 4), Side((s + 3) % 4), Side((s + 2) % 4)};
+}
+
+// Which plot edge the generator's front edge lands on.
+// - A walk-up keeps its living rooms on the front edge and its stair doors on
+//   the back. It turns its living rooms to the south edge if it fits that
+//   way; without one, it turns its doors to a street on the front edge.
+// - A town house or narrow walk-up fronts a street, the sunniest that fits.
 Side facing(const Request& req) {
-    const uint8_t s = req.plot.streets;
-    if (req.kind == Kind::WalkUp && req.plot.width >= StairUnitWidth)
-        return (s & bit(Side::Front)) && !(s & bit(Side::Back)) ? Side::Back : Side::Front;
-    // Town houses and narrow walk-ups front a street.
+    const Plot& p = req.plot;
+    if (req.kind == Kind::WalkUp) {
+        if (p.south)
+            for (Side side : bySun(p.south)) {
+                const Plot c = canonical(p, side);
+                if (c.width >= StairUnitWidth && c.depth >= 9300) return side;
+            }
+        if (p.width >= StairUnitWidth && p.depth >= 9300)
+            return (p.streets & bit(Side::Front)) && !(p.streets & bit(Side::Back)) ? Side::Back : Side::Front;
+    }
     const int32_t least = req.kind == Kind::WalkUp ? TenementWidth : 5400;
-    for (Side side : {Side::Front, Side::Back, Side::Left, Side::Right}) {
-        const Plot c = canonical(req.plot, side);
-        if ((s & bit(side)) && c.width >= least && c.depth >= 9000) return side;
+    const int32_t shallowest = req.kind == Kind::WalkUp ? TenementDepth : 9000;
+    for (Side side : bySun(p.south)) {
+        const Plot c = canonical(p, side);
+        if ((p.streets & bit(side)) && c.width >= least && c.depth >= shallowest) return side;
     }
     return Side::Front;
 }

@@ -57,6 +57,12 @@ int32_t blockOf(const bw::Superblock& sb, int64_t x, int64_t z) {
     return -1;
 }
 
+bb::Side sideOf(uint8_t bit) {
+    for (int k = 0; k < 4; ++k)
+        if (bit == bb::bit(bb::Side(k))) return bb::Side(k);
+    return bb::Side::Front;
+}
+
 // A world plot as a building request. The world measures in decimetres with
 // the front along -normal; the building generator in millimetres with the
 // front at y = 0, x along the front from the plot's left. Plots of one block
@@ -68,8 +74,17 @@ bb::Request request(const bw::Superblock& sb, const bw::Plot& p) {
     r.plot.depth = p.depth * 100;
     const std::pair<uint8_t, bb::Side> sides[] = {
         {bw::Front, bb::Side::Front}, {bw::Right, bb::Side::Right}, {bw::Back, bb::Side::Back}, {bw::Left, bb::Side::Left}};
-    for (const auto& [world, local] : sides)
+    // South is -Z. Outward normals: front (dirZ, -dirX), right (dirX, dirZ),
+    // back (-dirZ, dirX), left (-dirX, -dirZ); the side whose normal has the
+    // most negative Z faces south.
+    const int32_t southward[] = {p.dirX, -p.dirZ, -p.dirX, p.dirZ};
+    int best = 0;
+    for (int k = 1; k < 4; ++k)
+        if (southward[k] > southward[best]) best = k;
+    for (const auto& [world, local] : sides) {
         if (p.frontage & world) r.plot.streets |= bb::bit(local);
+        if (world == uint8_t(1 << best)) r.plot.south = bb::bit(local);
+    }
     const int32_t block = blockOf(sb, p.gx, p.gz);
     r.estate = be::det::child(be::det::child(sb.settlement, uint64_t(sb.i), uint64_t(sb.j)), uint64_t(block + 1));
     r.building = p.seed;
@@ -78,6 +93,7 @@ bb::Request request(const bw::Superblock& sb, const bw::Plot& p) {
 
 struct Tally {
     int64_t plots = 0, built = 0, households = 0, violations = 0;
+    int64_t sunny = 0, sunnyCould = 0; // Buildings fronting south, and those whose plot and streets allowed it.
     std::array<int64_t, size_t(bb::Refusal::Count)> refused{};
     std::vector<std::pair<int32_t, int32_t>> refusedSizes; // Width and depth in decimetres.
     double ms = 0;
@@ -115,6 +131,20 @@ void street() {
                         }
                         ++t.built;
                         t.households += int64_t(b.households.size());
+                        // A front can face south when a stair unit fits with its living rooms
+                        // that way, or a house or narrow walk-up has a street on the south edge.
+                        const bb::Side sun = sideOf(req.plot.south);
+                        const bool across = sun == bb::Side::Left || sun == bb::Side::Right;
+                        const int32_t w = across ? req.plot.depth : req.plot.width, d = across ? req.plot.width : req.plot.depth;
+                        // A stair unit wins over a narrow walk-up whichever way it has to face.
+                        const auto holds = [](int32_t width, int32_t depth) { return width >= 16100 && depth >= 9300; };
+                        const bool anyUnit = req.kind == bb::Kind::WalkUp &&
+                                             (holds(req.plot.width, req.plot.depth) || holds(req.plot.depth, req.plot.width));
+                        const bool could = anyUnit ? holds(w, d) : (req.plot.streets & req.plot.south) != 0;
+                        if (could) {
+                            ++t.sunnyCould;
+                            t.sunny += b.front == sideOf(req.plot.south);
+                        }
                         const bb::Report rep = bb::validate(b);
                         t.violations += rep.total();
                         if (t.firstViolation.empty() && rep.total()) {
@@ -138,6 +168,7 @@ void street() {
                     kinds[k], (long long)t.plots, (long long)t.built, (long long)t.households,
                     (long long)(t.plots - t.built), why.c_str(), (long long)t.violations, t.ms,
                     t.plots ? t.ms / double(t.plots) : 0.0);
+        std::printf("    front faces south: %lld of %lld that could\n", (long long)t.sunny, (long long)t.sunnyCould);
         // Refused plots by width in 4 m classes and depth in metres.
         std::array<std::array<int, 10>, 10> grid{};
         for (const auto& [w, d] : t.refusedSizes) ++grid[size_t(std::min(w / 40, 9))][size_t(std::min(d / 10, 9))];
@@ -153,6 +184,7 @@ void street() {
         check(t.plots > 0, "No plots of a kind in the sample");
         check(t.violations == 0, "A building on a real plot breaks a hard rule");
         check(t.built == t.plots, "A real plot was refused");
+        check(t.sunny == t.sunnyCould, "A building that could face south does not");
     }
 }
 

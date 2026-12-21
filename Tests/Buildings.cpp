@@ -160,7 +160,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x17462f990eff9716;
+    constexpr uint64_t expected = 0xd5086992490be918;
     std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -215,6 +215,25 @@ void orientation() {
             for (const Household& h : house.households)
                 if (h.floor == 0) check(onEdge(house, h.entrance, side), std::format("House door faces the street {}", s));
         }
+    }
+    // With a south edge known, a walk-up turns its living rooms and balconies
+    // to it where it fits, and a house fronts its sunniest street.
+    for (int s = 0; s < 4; ++s) {
+        const Side sun = Side(s);
+        Plot plot{300 * Grid, 300 * Grid, bit(Side::Front), bit(sun)};
+        const Building flats = generate({plot, Kind::WalkUp, 5, uint64_t(s)});
+        check(validate(flats).total() == 0 && flats.front == sun, std::format("Walk-up living rooms face south {}", s));
+        for (const Floor& f : flats.floors)
+            for (const Balcony& c : f.balconies) {
+                const Rect& r = flats.footprint;
+                const bool on = sun == Side::Front ? c.box.y1 == r.y0 : sun == Side::Back ? c.box.y0 == r.y1
+                                : sun == Side::Left ? c.box.x1 == r.x0 : c.box.x0 == r.x1;
+                check(on, "Balconies on the south facade");
+            }
+        plot.streets = uint8_t(bit(Side::Front) | bit(sun));
+        plot.width = plot.depth = 140 * Grid;
+        const Building house = generate({plot, Kind::SelfBuilt, 5, uint64_t(s)});
+        check(validate(house).total() == 0 && house.front == sun, std::format("House fronts its south street {}", s));
     }
     const Building block = generate({{420 * Grid, 160 * Grid, bit(Side::Front)}, Kind::WalkUp, 3, 4});
     check(validate(block).total() == 0, "Turned walk-up is valid");

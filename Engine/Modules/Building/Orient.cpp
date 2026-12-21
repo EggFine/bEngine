@@ -37,12 +37,18 @@ struct Turn {
 
 } // namespace
 
+// A canonical side c lies on plot side (front + c) mod 4: the turns are
+// rotations, so the sides keep their order round the plot.
 Plot canonical(const Plot& plot, Side front) {
     const bool quarter = front == Side::Left || front == Side::Right;
-    return {quarter ? plot.depth : plot.width, quarter ? plot.width : plot.depth, bit(Side::Front)};
+    Plot c{quarter ? plot.depth : plot.width, quarter ? plot.width : plot.depth, bit(Side::Front), 0};
+    for (int s = 0; s < 4; ++s)
+        if (plot.south == bit(Side(s))) c.south = bit(Side((s - int(front) + 4) % 4));
+    return c;
 }
 
 void orient(Building& b, Side front, const Plot& plot) {
+    b.front = front;
     if (front == Side::Front || b.empty()) return;
     const Turn t{front, plot.width, plot.depth};
     b.plot = {0, 0, plot.width, plot.depth};

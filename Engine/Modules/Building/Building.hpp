@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 18;
+inline constexpr uint32_t GeneratorVersion = 19;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -39,6 +39,9 @@ enum class Kind : uint8_t { WalkUp, SelfBuilt };
 struct Plot {
     int32_t width = 0, depth = 0;
     uint8_t streets = 0; // Bits from `bit(Side)` for edges on a street.
+    // The `bit(Side)` of the edge facing most nearly south, or 0 when unknown.
+    // Living rooms and balconies turn to it where the streets allow.
+    uint8_t south = 0;
 };
 
 // The estate seed fixes the design every building of an estate shares; the
@@ -163,6 +166,7 @@ const char* name(Refusal);
 struct Building {
     Kind kind = Kind::WalkUp;
     Refusal refusal = Refusal::None; // Set when the building is empty.
+    Side front = Side::Front;        // The plot edge its main facade faces: living rooms, or the street door of a house.
     Rect plot;      // The plot itself, in its own coordinates.
     Rect footprint; // Outside wall centre lines; balconies stand out past it.
     std::vector<Floor> floors;
