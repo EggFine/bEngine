@@ -291,8 +291,15 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
 
     // Plots inside each block, clear of the streets; then drop the ones on
     // water or on ground too steep to build on.
+    const auto urbanRegionAt = [&](const Quad& q) {
+        const Region r = relief((q.x[0] + q.x[1] + q.x[2] + q.x[3]) / 4 + ox, (q.z[0] + q.z[1] + q.z[2] + q.z[3]) / 4 + oz).region;
+        return r == Region::NewCity || r == Region::OldCity || r == Region::Town || r == Region::Suburb;
+    };
     for (size_t k = 0; k < leaves.size(); ++k) {
         const Quad& q = leaves[k];
+        // Blocks past the edge of the town stay fields, so the town ends
+        // block by block instead of on the lattice.
+        if (!urbanRegionAt(q)) continue;
         int64_t by[4];
         for (int e = 0; e < 4; ++e) by[e] = look.width[int(q.edge[e])] / 2 + 10;
         Quad inner;
@@ -309,17 +316,20 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
         }
     }
 
-    // Arterials on the south and west sides belong to this superblock, the
-    // others to its neighbours unless they are not built.
+    // Sides on the south and west belong to this superblock, the others to
+    // its neighbours unless they are not built.
     const auto street = [&](int64_t ax, int64_t az, int64_t bx, int64_t bz, StreetKind kind) {
         Street s{ax, az, bx, bz, kind, look.width[int(kind)], 0, false, false, false};
         measure(s);
         sb.streets.push_back(s);
     };
-    street(sb.x[0], sb.z[0], sb.x[1], sb.z[1], StreetKind::Arterial);
-    street(sb.x[3], sb.z[3], sb.x[0], sb.z[0], StreetKind::Arterial);
-    if (!urbanCell(i + 1, j).built) street(sb.x[1], sb.z[1], sb.x[2], sb.z[2], StreetKind::Arterial);
-    if (!urbanCell(i, j + 1).built) street(sb.x[2], sb.z[2], sb.x[3], sb.z[3], StreetKind::Arterial);
+    // A side on the edge of the town, with fields beyond, is an ordinary
+    // street: the arterial grid belongs inside the town.
+    const auto side = [&](bool beyond) { return beyond ? StreetKind::Arterial : StreetKind::Local; };
+    street(sb.x[0], sb.z[0], sb.x[1], sb.z[1], side(urbanCell(i, j - 1).built));
+    street(sb.x[3], sb.z[3], sb.x[0], sb.z[0], side(urbanCell(i - 1, j).built));
+    if (!urbanCell(i + 1, j).built) street(sb.x[1], sb.z[1], sb.x[2], sb.z[2], StreetKind::Local);
+    if (!urbanCell(i, j + 1).built) street(sb.x[2], sb.z[2], sb.x[3], sb.z[3], StreetKind::Local);
     for (const auto& c : locals) street(c[0] + ox, c[1] + oz, c[2] + ox, c[3] + oz, StreetKind::Local);
     for (const auto& c : alleys) street(c[0] + ox, c[1] + oz, c[2] + ox, c[3] + oz, StreetKind::Alley);
     return superblocks_.emplace(key, std::move(sb)).first->second;

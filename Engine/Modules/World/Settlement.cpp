@@ -37,6 +37,10 @@ static bool dry(Generator& g, int64_t& x, int64_t& z) {
     return false;
 }
 
+int32_t townRadius(uint64_t seed, int64_t cx, int64_t cz) {
+    return int32_t(det::Rng(det::child(det::child(seed, Villages), cx, cz)).range(450, 800) * Metre);
+}
+
 const std::vector<Settlement>& Generator::settlements(int64_t cx, int64_t cz) {
     const uint64_t key = cellKey(cx, cz);
     if (const auto it = settlements_.find(key); it != settlements_.end()) return it->second;
@@ -58,9 +62,8 @@ const std::vector<Settlement>& Generator::settlements(int64_t cx, int64_t cz) {
         int64_t x = own.gx, z = own.gz;
         if (centre && dry(*this, x, z)) out.push_back({x, z, SettlementKind::City, int32_t((1500 + 350 * around) * Metre), 0, cx, cz});
     } else if (own.region == Region::Town) {
-        det::Rng rng(det::child(det::child(seed_, Villages), cx, cz));
         int64_t x = own.gx, z = own.gz;
-        if (dry(*this, x, z)) out.push_back({x, z, SettlementKind::Town, int32_t(rng.range(450, 800) * Metre), 0, cx, cz});
+        if (dry(*this, x, z)) out.push_back({x, z, SettlementKind::Town, townRadius(seed_, cx, cz), 0, cx, cz});
     }
     if (rural(own.region)) {
         // Villages keep a seventh of a cell from its border, so two villages of

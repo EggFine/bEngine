@@ -5,7 +5,7 @@ namespace be::world {
 namespace {
 
 // Branches of the seed tree. Never renumber: every world depends on them.
-enum Key : uint64_t { Continent = 1, Urban, Moisture, Age, Jitter, Hills, Ridges, Mountains, Towns, WarpX, WarpZ, Valleys, Gullies };
+enum Key : uint64_t { Continent = 1, Urban, Moisture, Age, Jitter, Hills, Ridges, Mountains, Towns, WarpX, WarpZ, Valleys, Gullies, Outline };
 
 
 // How much of the hills and mountains each region keeps. Built-up land is
@@ -39,6 +39,36 @@ std::string_view name(Region r) {
     return names[size_t(r)];
 }
 
+Region Generator::countryside(const Site& s) {
+    return fractal(det::child(seed_, Moisture), s.gx, s.gz, 9000 * Metre, 2) > -fixed(1, 10) ? Region::Jungle : Region::Wasteland;
+}
+
+// The centre of the city a city cell belongs to: climb to the neighbour that
+// outranks this cell until none does, as `settlements` decides centres.
+// Returns the city's radius and leaves the centre cell in cityX_, cityZ_.
+int64_t Generator::cityReach(int64_t cx, int64_t cz) {
+    const auto city = [](Region r) { return r == Region::NewCity || r == Region::OldCity; };
+    const auto ranks = [](const Site& a, int64_t ax, int64_t az, const Site& b, int64_t bx, int64_t bz) {
+        if (a.urban != b.urban) return a.urban > b.urban;
+        return az != bz ? az < bz : ax < bx;
+    };
+    for (int step = 0; step < 8; ++step) {
+        int64_t nx = cx, nz = cz;
+        for (int64_t dz = -1; dz <= 1; ++dz)
+            for (int64_t dx = -1; dx <= 1; ++dx) {
+                if ((!dx && !dz) || !city(site(cx + dx, cz + dz).region)) continue;
+                if (ranks(site(cx + dx, cz + dz), cx + dx, cz + dz, site(nx, nz), nx, nz)) nx = cx + dx, nz = cz + dz;
+            }
+        if (nx == cx && nz == cz) break;
+        cx = nx, cz = nz;
+    }
+    int around = 0;
+    for (int64_t dz = -1; dz <= 1; ++dz)
+        for (int64_t dx = -1; dx <= 1; ++dx) around += (dx || dz) && city(site(cx + dx, cz + dz).region);
+    cityX_ = cx, cityZ_ = cz;
+    return (1500 + 350 * around) * Metre;
+}
+
 const Site& Generator::site(int64_t cx, int64_t cz) {
     const uint64_t key = cellKey(cx, cz);
     if (const auto it = sites_.find(key); it != sites_.end()) return it->second;
@@ -62,7 +92,7 @@ const Site& Generator::site(int64_t cx, int64_t cz) {
 Sample Generator::relief(int64_t gx, int64_t gz) {
     // Regions are looked up at a displaced point, so their borders wander like
     // real ones instead of running straight between sites.
-    constexpr int64_t warp = 700 * Metre;
+    constexpr int64_t warp = 1100 * Metre;
     const int64_t wx = gx + int64_t(fractal(det::child(seed_, WarpX), gx, gz, 4000 * Metre, 3)) * warp / One;
     const int64_t wz = gz + int64_t(fractal(det::child(seed_, WarpZ), gx, gz, 4000 * Metre, 3)) * warp / One;
     const int64_t cx = floorDiv(wx, RegionCell), cz = floorDiv(wz, RegionCell);
@@ -113,6 +143,25 @@ Sample Generator::relief(int64_t gx, int64_t gz) {
 
     Sample out;
     out.region = own.region;
+    // A city or town cell only says a settlement is there. Its built area
+    // ends at a distance from the centre that wanders by up to 35 %; beyond it
+    // lies the countryside of the cell. Cities keep a ring of suburb.
+    const int64_t ocx = cx + best % 5 - 2, ocz = cz + best / 5 - 2;
+    if (own.region == Region::Town || own.region == Region::NewCity || own.region == Region::OldCity) {
+        const int64_t outline = One + int64_t(fractal(det::child(seed_, Outline), gx, gz, 1200 * Metre, 2)) * 7 / 20;
+        const auto from = [&](const Site& c) {
+            return int64_t(isqrt(uint64_t((gx - c.gx) * (gx - c.gx) + (gz - c.gz) * (gz - c.gz)))) * One / outline;
+        };
+        if (own.region == Region::Town) {
+            if (from(own) > townRadius(seed_, ocx, ocz) + 400 * Metre) out.region = countryside(own);
+        } else {
+            const int64_t reach = cityReach(ocx, ocz);
+            const Site& centre = site(cityX_, cityZ_);
+            const int64_t d = from(centre);
+            if (d > 2 * reach) out.region = countryside(own);
+            else if (d * 5 > 7 * reach) out.region = Region::Suburb;
+        }
+    }
     out.rugged = rugged;
     out.edge = edge;
     // Valleys: troughs along the zero lines of two noises, broad valleys

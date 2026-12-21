@@ -545,7 +545,7 @@ void determinism() {
                 if (s.kind == SettlementKind::Village)
                     for (const Plot& p : g.village(s).plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x54f0a50a9afc066aull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x12ec5914122509dcull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {

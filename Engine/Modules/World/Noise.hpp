@@ -61,6 +61,9 @@ constexpr uint64_t isqrt(uint64_t v) {
 }
 static_assert(isqrt(99) == 9 && isqrt(100) == 10);
 
+// The radius of the town whose site lies in a region cell, decimetres.
+int32_t townRadius(uint64_t seed, int64_t cellX, int64_t cellZ);
+
 // Coarse terrain fields that several layers read.
 int32_t continent(uint64_t seed, int64_t gx, int64_t gz);
 int32_t mountainMask(uint64_t seed, int64_t gx, int64_t gz);

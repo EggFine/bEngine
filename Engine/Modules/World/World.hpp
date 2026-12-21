@@ -18,7 +18,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 11;
+inline constexpr uint32_t GeneratorVersion = 12;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -176,6 +176,9 @@ public:
 private:
     // The ground before rivers carve it.
     Sample relief(int64_t gx, int64_t gz);
+    Region countryside(const Site&);
+    int64_t cityReach(int64_t cellX, int64_t cellZ);
+    int64_t cityX_ = 0, cityZ_ = 0;
     // down: direction, -1 a hollow with no way out, -2 sea, -3 a hollow
     // that fills and spills over its lowest rim.
     struct RiverNode { int32_t level; int32_t flow; int8_t down; };
