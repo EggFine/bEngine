@@ -11,8 +11,8 @@ const Style& style(Region r) {
     // straight streets; old quarters are dense with crooked lanes.
     static const Style newCity{400, 2600, 900, {360, 160, 60}, fixed(1, 20)};
     static const Style oldCity{900, 1100, 450, {240, 100, 40}, fixed(3, 20)};
-    static const Style town{700, 1400, 0, {200, 100, 40}, fixed(1, 10)};
-    static const Style suburb{600, 3000, 0, {260, 120, 50}, fixed(1, 10)};
+    static const Style town{700, 1400, 500, {200, 100, 40}, fixed(1, 10)};
+    static const Style suburb{600, 3000, 600, {260, 120, 50}, fixed(1, 10)};
     switch (r) {
     case Region::NewCity: return newCity;
     case Region::OldCity: return oldCity;
@@ -58,7 +58,7 @@ namespace {
 using urban::Quad;
 using urban::Style;
 
-enum Key : uint64_t { Lattice = 301, Split, Zone, Public, Plots, Industry };
+enum Key : uint64_t { Lattice = 301, Split, Zone, Public, Plots, Industry, Blocks };
 
 int64_t lerp64(int64_t a, int64_t b, int32_t t) { return a + (b - a) * t / One; }
 
@@ -83,20 +83,27 @@ std::array<int64_t, 4> cutAcross(const Quad& q, StreetKind cut, int32_t ta, int3
 }
 
 // Alleys divide a quad until it is short enough. Every cut ends on a side, so
-// each block touches streets all round and its streets are connected.
-void subdivide(const Quad& q, int64_t target, StreetKind cut, int32_t skew, det::Rng& rng, std::vector<Quad>& leaves,
-               std::vector<std::array<int64_t, 4>>& cuts, int depth = 0) {
+// each block touches streets all round and its streets are connected. Clear
+// of the streets on either side, each piece keeps room for a row of houses.
+constexpr int64_t ClearWidth = 150;
+
+void subdivide(const Quad& q, const Style& look, det::Rng& rng, std::vector<Quad>& leaves, std::vector<std::array<int64_t, 4>>& cuts, int depth = 0) {
     const int64_t across = (q.length(0) + q.length(2)) / 2, along = (q.length(1) + q.length(3)) / 2;
-    if (std::max(across, along) <= target || depth > 10) {
+    const bool wide = across >= along; // As `cutAcross` decides.
+    const int64_t shorter = wide ? std::min(q.length(0), q.length(2)) : std::min(q.length(1), q.length(3));
+    const auto needs = [&](StreetKind beside) { return ClearWidth + 20 + (look.width[int(beside)] + look.width[int(StreetKind::Alley)]) / 2; };
+    const int64_t first = needs(q.edge[wide ? 3 : 0]), second = needs(q.edge[wide ? 1 : 2]);
+    if (std::max(across, along) <= look.alley || shorter < first + second || depth > 10) {
         leaves.push_back(q);
         return;
     }
-    const int32_t ta = One / 2 + rng.range(-skew, skew);
-    const int32_t tb = ta + rng.range(-skew / 2, skew / 2);
+    const int32_t least = int32_t(first * One / shorter), most = One - int32_t(second * One / shorter);
+    const int32_t ta = clampFixed(One / 2 + rng.range(-look.skew, look.skew), least, most);
+    const int32_t tb = clampFixed(ta + rng.range(-look.skew / 2, look.skew / 2), least, most);
     Quad a, b;
-    cuts.push_back(cutAcross(q, cut, ta, tb, a, b));
-    subdivide(a, target, cut, skew, rng, leaves, cuts, depth + 1);
-    subdivide(b, target, cut, skew, rng, leaves, cuts, depth + 1);
+    cuts.push_back(cutAcross(q, StreetKind::Alley, ta, tb, a, b));
+    subdivide(a, look, rng, leaves, cuts, depth + 1);
+    subdivide(b, look, rng, leaves, cuts, depth + 1);
 }
 
 // Local streets lie on two families of lines shared by the whole world, one
@@ -314,12 +321,19 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
             zones.insert(zones.begin() + std::ptrdiff_t(k) + 1, zones[k]);
         }
     };
+    // Dry at the middle and halfway to every corner.
+    const auto dry = [&](const Quad& q) {
+        const int64_t mx = (q.x[0] + q.x[1] + q.x[2] + q.x[3]) / 4, mz = (q.z[0] + q.z[1] + q.z[2] + q.z[3]) / 4;
+        bool wet = sample(mx + ox, mz + oz).water;
+        for (int e = 0; e < 4 && !wet; ++e) wet = sample((mx + q.x[e]) / 2 + ox, (mz + q.z[e]) / 2 + oz).water;
+        return !wet;
+    };
     const auto claim = [&](uint32_t numerator, uint32_t denominator, int64_t minArea, int64_t maxArea, Zoning z, LandmarkKind mark, bool landmark) {
         if (!civic.chance(numerator, denominator)) return;
         const size_t pick = civic.below(uint32_t(blocks.size()));
         for (size_t n = 0; n < blocks.size(); ++n) {
             const size_t k = (pick + n) % blocks.size();
-            if (area(blocks[k]) < minArea || zones[k].use == LandUse::Public || zones[k].use == LandUse::Green) continue;
+            if (area(blocks[k]) < minArea || zones[k].use == LandUse::Public || zones[k].use == LandUse::Green || !dry(blocks[k])) continue;
             const Quad before = blocks[k];
             fit(k, maxArea, (before.x[0] + before.x[2]) / 2, (before.z[0] + before.z[2]) / 2);
             zones[k] = z;
@@ -350,15 +364,17 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
     // Alleys through dense blocks and lanes between the towers of an estate.
     std::vector<Quad> leaves;
     std::vector<Zoning> leafZones;
+    std::vector<uint64_t> leafBlocks; // Leaves of one block share its number.
     for (size_t k = 0; k < blocks.size(); ++k) {
         const Zoning z = zones[k];
-        const bool lanes = look.alley > 0 && (z.building == BuildingType::Tower || z.building == BuildingType::WalkUp ||
-                                              (z.building == BuildingType::Shophouse && region == Region::OldCity));
+        const bool lanes = z.building == BuildingType::Tower || z.building == BuildingType::WalkUp || z.building == BuildingType::Shophouse ||
+                           z.building == BuildingType::SelfBuilt;
         const size_t before = leaves.size();
         if (lanes)
-            subdivide(blocks[k], look.alley, StreetKind::Alley, look.skew, split, leaves, alleys);
+            subdivide(blocks[k], look, split, leaves, alleys);
         else leaves.push_back(blocks[k]);
         leafZones.insert(leafZones.end(), leaves.size() - before, z);
+        leafBlocks.insert(leafBlocks.end(), leaves.size() - before, det::child(det::child(det::child(seed_, Blocks), i, j), k));
         // At most one chimney per superblock, or they stop being landmarks.
         const bool chimney = std::ranges::any_of(sb.landmarks, [](const Landmark& l) { return l.kind == LandmarkKind::Chimney; });
         if (z.use == LandUse::Industrial && !chimney && split.chance(1, 3))
@@ -382,12 +398,16 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
         Block b;
         for (int e = 0; e < 4; ++e) b.x[size_t(e)] = q.x[e] + ox, b.z[size_t(e)] = q.z[e] + oz, b.edge[size_t(e)] = q.edge[e];
         b.use = leafZones[k].use;
-        sb.blocks.push_back(b);
-        if (!urban::inset(q, by, inner)) continue;
         std::vector<Plot> plots;
-        urban::placePlots(inner, leafZones[k].use, leafZones[k].building, det::child(det::child(det::child(seed_, Plots), i, j), k), plots);
+        if (urban::inset(q, by, inner)) {
+            const uint64_t seed = det::child(det::child(det::child(seed_, Plots), i, j), k);
+            urban::placePlots(inner, leafZones[k].use, leafZones[k].building, seed, plots);
+            if (plots.empty()) urban::placePlots(inner, b.use = LandUse::Green, BuildingType::None, seed, plots); // Too small to build on: a pocket garden.
+        }
+        sb.blocks.push_back(b);
         for (Plot& p : plots) {
             p.gx += ox, p.gz += oz;
+            p.block = leafBlocks[k];
             if (plotFits(p)) sb.plots.push_back(p);
         }
     }
@@ -407,7 +427,27 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
     if (!urbanCell(i + 1, j).built) street(sb.x[1], sb.z[1], sb.x[2], sb.z[2], StreetKind::Local);
     if (!urbanCell(i, j + 1).built) street(sb.x[2], sb.z[2], sb.x[3], sb.z[3], StreetKind::Local);
     for (const auto& c : locals) street(c[0] + ox, c[1] + oz, c[2] + ox, c[3] + oz, StreetKind::Local);
+    const size_t streets = sb.streets.size();
     for (const auto& c : alleys) street(c[0] + ox, c[1] + oz, c[2] + ox, c[3] + oz, StreetKind::Alley);
+    // Nobody bridges a river for an alley that no house faces and nothing
+    // leads to. An alley only ends on earlier ones, so backwards finds them all.
+    const auto offLine = [](const Street& s, int64_t x, int64_t z) {
+        const int64_t dx = s.bx - s.ax, dz = s.bz - s.az;
+        const int64_t t = clampFixed(((x - s.ax) * dx + (z - s.az) * dz) * One / std::max<int64_t>(1, dx * dx + dz * dz), 0, One);
+        const int64_t ex = s.ax + dx * t / One - x, ez = s.az + dz * t / One - z;
+        return int64_t(isqrt(uint64_t(ex * ex + ez * ez)));
+    };
+    for (size_t n = sb.streets.size(); n-- > streets;) {
+        const Street& s = sb.streets[n];
+        if (!s.bridge) continue;
+        const bool faced = std::ranges::any_of(sb.plots, [&](const Plot& p) {
+            const int64_t out = p.depth / 2 + 15;
+            return offLine(s, p.gx + p.dirZ * out / Unit, p.gz - p.dirX * out / Unit) <= s.width / 2 + 40;
+        });
+        const bool joined = std::any_of(sb.streets.begin() + std::ptrdiff_t(n) + 1, sb.streets.end(),
+                                        [&](const Street& o) { return offLine(s, o.ax, o.az) <= 3 || offLine(s, o.bx, o.bz) <= 3; });
+        if (!faced && !joined) sb.streets.erase(sb.streets.begin() + std::ptrdiff_t(n));
+    }
     return superblocks_.emplace(key, std::move(sb)).first->second;
 }
 

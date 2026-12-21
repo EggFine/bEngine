@@ -81,6 +81,10 @@ struct Plot {
     // The side facing most nearly south, for living rooms and balconies in a
     // southern climate. One PlotSide bit.
     uint8_t south = Front;
+    // The same for every plot of one block between streets, before alleys and
+    // estate lanes divide it, and different elsewhere. Seeds what buildings
+    // of an estate have in common. One value for a whole village.
+    uint64_t block = 0;
     friend bool operator==(const Plot&, const Plot&) = default;
 };
 

@@ -7,18 +7,31 @@ namespace be::world {
 namespace urban {
 namespace {
 
-// Plot sizes per building type, decimetres. `whole` takes the whole block.
-struct Size { int32_t minWidth, maxWidth, minDepth, maxDepth, gap; bool whole; };
+// Plot sizes per building type, decimetres. `least` is the shallowest plot
+// that still takes the building; `whole` takes the whole block.
+struct Size { int32_t minWidth, maxWidth, minDepth, maxDepth, least, gap; bool whole; };
 Size sizeOf(BuildingType b) {
     switch (b) {
-    case BuildingType::WalkUp: return {180, 300, 140, 200, 60, false};
-    case BuildingType::Shophouse: return {45, 80, 160, 240, 0, false}; // Includes the arcade over the pavement.
-    case BuildingType::SelfBuilt: return {80, 140, 100, 160, 20, false};
-    case BuildingType::Tower: return {260, 340, 220, 280, 220, false};
-    case BuildingType::Office: return {300, 500, 250, 400, 120, false};
-    case BuildingType::Warehouse: return {400, 800, 300, 500, 80, false};
-    default: return {0, 0, 0, 0, 0, true}; // Malls, factories, schools, hospitals, temples, parks.
+    // A stair with a flat on either side needs about 16 m of front.
+    case BuildingType::WalkUp: return {180, 300, 140, 200, 100, 60, false};
+    // Depth includes the arcade over the pavement; under 10 m there is no
+    // room for the arcade, the shop and a stair.
+    case BuildingType::Shophouse: return {45, 80, 160, 240, 100, 0, false};
+    case BuildingType::SelfBuilt: return {80, 140, 100, 160, 90, 20, false};
+    case BuildingType::Tower: return {260, 340, 220, 280, 200, 220, false};
+    case BuildingType::Office: return {300, 500, 250, 400, 180, 120, false};
+    case BuildingType::Warehouse: return {400, 800, 300, 500, 200, 80, false};
+    default: return {0, 0, 0, 0, 0, 0, true}; // Malls, factories, schools, hospitals, temples, parks.
     }
+}
+
+// What a row of this length and depth can hold: the building asked for, a
+// self-built house where that has no room, or nothing.
+BuildingType fitting(BuildingType wanted, int64_t span, int64_t depth) {
+    const Size size = sizeOf(wanted), house = sizeOf(BuildingType::SelfBuilt);
+    if (span >= size.minWidth && depth >= size.least) return wanted;
+    const bool homes = wanted == BuildingType::WalkUp || wanted == BuildingType::Shophouse;
+    return homes && span >= house.minWidth && depth >= house.least ? BuildingType::SelfBuilt : BuildingType::None;
 }
 
 struct Side { int64_t x, z, len, ux, uz; }; // Start, length, unit direction.
@@ -57,64 +70,90 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, uint64_t seed
     const auto finish = [&](Plot p, BuildingType b) {
         p.use = use, p.building = b, p.seed = rng.next();
         p.south = southSide(p.dirX, p.dirZ);
-        if (b == BuildingType::WalkUp && use == LandUse::Mixed) p.use = LandUse::Residential;
+        if (use == LandUse::Mixed && b != BuildingType::Shophouse) p.use = LandUse::Residential;
         out.push_back(p);
     };
     // Shophouses need passing trade: on an alley they give way to flats.
     const auto onSide = [&](int i) { return building == BuildingType::Shophouse && q.edge[i] == StreetKind::Alley ? BuildingType::WalkUp : building; };
+    // The inside angle at the start of a side, as cosine and sine.
+    const auto cosAt = [&](int i) { return std::max<int64_t>(-dot(sides[(i + 3) % 4], sides[i]), 0); };
+    const auto sinAt = [&](int i) { return cross(sides[(i + 3) % 4], sides[i]); };
 
-    const int longest = int(std::max_element(sides, sides + 4, [](const Side& a, const Side& b) { return a.len < b.len; }) - sides);
-    const bool narrow = std::min(room[0], room[1]) < 2 * size.minDepth + 40;
-    if (size.whole || narrow) {
+    if (size.whole) {
         // One rectangle on the longest side, as deep as the block allows,
         // clear of the neighbouring sides where their corners are sharp.
-        const int i = longest;
-        const Side &s = sides[i], &prev = sides[(i + 3) % 4], &next = sides[(i + 1) % 4];
+        const int i = int(std::max_element(sides, sides + 4, [](const Side& a, const Side& b) { return a.len < b.len; }) - sides);
+        const int next = (i + 1) % 4;
         const int64_t depth = room[i] - 20;
-        if (depth < 60) return;
-        const int64_t start = depth * std::max<int64_t>(-dot(prev, s), 0) / cross(prev, s) + 10;
-        const int64_t end = s.len - depth * std::max<int64_t>(-dot(s, next), 0) / cross(s, next) - 10;
-        if (end - start < 60) return;
-        if (!size.whole) {
-            // A narrow block in a dense area: one row of plots facing both streets.
-            int64_t at = start;
-            const int64_t n = std::max<int64_t>(1, (end - start) / ((size.minWidth + size.maxWidth) / 2 + size.gap));
-            const int64_t width = ((end - start) - size.gap * (n - 1)) / n;
-            for (int64_t k = 0; k < n; ++k, at += width + size.gap)
-                finish(rectangle(s, at, width, depth, uint8_t(Front | Back | (k == 0 ? Left : 0) | (k == n - 1 ? Right : 0))), onSide(i));
-            return;
-        }
-        finish(rectangle(s, start, end - start, depth, Front | Back | Left | Right), building);
+        const int64_t start = depth * cosAt(i) / sinAt(i) + 10, end = sides[i].len - depth * cosAt(next) / sinAt(next) - 10;
+        if (depth >= 60 && end - start >= 60) finish(rectangle(sides[i], start, end - start, depth, Front | Back | Left | Right), building);
         return;
     }
 
-    // A row along each side. Each side takes the corner at its start; it
-    // stops short of its end by as much as the next side's row needs there.
-    int64_t depth[4];
-    Size sizes[4];
+    // Depth of the row along each side, zero for none, and which side of
+    // each corner runs on to it: `takes[i]` gives the corner at the start of
+    // side i to side i, otherwise the side before it has it.
+    int64_t depth[4] = {};
+    uint8_t across = 0; // Sides whose plots reach through to the street behind.
+    const bool narrow = std::min(room[0], room[1]) < 2 * size.minDepth + 40;
+    if (narrow) {
+        // Too shallow for two rows: one row the full depth of the block, on
+        // the better street of its two long sides.
+        int front = sides[0].len + sides[2].len >= sides[1].len + sides[3].len ? 0 : 1;
+        const int behind = front + 2;
+        if (q.edge[behind] < q.edge[front] || (q.edge[behind] == q.edge[front] && sides[behind].len > sides[front].len)) front = behind;
+        depth[front] = room[front] - 20;
+        across = uint8_t(1 << front);
+        // Where the ends face a street and the long sides only alleys, the
+        // shophouses stand at the ends.
+        if (building == BuildingType::Shophouse && q.edge[front] == StreetKind::Alley)
+            for (const int end : {(front + 1) % 4, (front + 3) % 4})
+                if (q.edge[end] != StreetKind::Alley && fitting(building, room[front] - 20, size.minDepth) == building)
+                    depth[end] = std::min<int64_t>(rng.range(size.minDepth, size.maxDepth), room[end] / 2 - 20);
+    } else {
+        for (int i = 0; i < 4; ++i) {
+            const Size fit = sizeOf(onSide(i));
+            depth[i] = std::min<int64_t>(rng.range(fit.minDepth, fit.maxDepth), room[i] / 2 - 20);
+        }
+    }
+    for (int i = 0; i < 4; ++i)
+        if (depth[i] < 90) depth[i] = 0; // Too shallow for any house.
+    // The busier street keeps the corner.
+    bool takes[4];
     for (int i = 0; i < 4; ++i) {
-        sizes[i] = sizeOf(onSide(i));
-        depth[i] = std::min<int64_t>(rng.range(sizes[i].minDepth, sizes[i].maxDepth), room[i] / 2 - 20);
+        const int before = (i + 3) % 4;
+        takes[i] = !depth[before] || (depth[i] && q.edge[i] <= q.edge[before]);
     }
     for (int i = 0; i < 4; ++i) {
-        const Side &s = sides[i], &prev = sides[(i + 3) % 4], &next = sides[(i + 1) % 4];
-        const Size& fit = sizes[i];
         const int64_t d = depth[i];
-        if (d < fit.minDepth * 2 / 3) continue;
-        const int64_t start = d * std::max<int64_t>(-dot(prev, s), 0) / cross(prev, s);
-        const int64_t cosEnd = -dot(s, next); // Cosine of the inside angle at the end.
-        const int64_t end = s.len - (depth[(i + 1) % 4] + d * std::max<int64_t>(cosEnd, 0) / Unit) * Unit / cross(s, next) - 10;
+        if (!d) continue;
+        const int next = (i + 1) % 4, before = (i + 3) % 4;
+        // The row starts and ends clear of the neighbouring sides, and by the
+        // depth of their rows where those have the corner.
+        const int64_t start = ((takes[i] ? 0 : depth[before] * Unit) + d * cosAt(i)) / sinAt(i) + (takes[i] ? 0 : 10);
+        const int64_t end = sides[i].len - ((takes[next] ? depth[next] * Unit : 0) + d * cosAt(next)) / sinAt(next) - 10;
         const int64_t span = end - start;
-        if (span < fit.minWidth) continue;
-        const int64_t n = std::max<int64_t>(1, (span + fit.gap) / ((fit.minWidth + fit.maxWidth) / 2 + fit.gap));
-        const int64_t base = (span - fit.gap * (n - 1)) / n;
+        const BuildingType kind = fitting(onSide(i), span, d);
+        if (kind == BuildingType::None) continue;
+        const Size fit = sizeOf(kind);
+        // As many plots as bring their width closest to the usual one, and
+        // neither under nor over the limits while that can be helped.
+        const int64_t usual = (fit.minWidth + fit.maxWidth) / 2 + fit.gap;
+        const auto widthFor = [&](int64_t n) { return (span - fit.gap * (n - 1)) / n; };
+        int64_t n = std::max<int64_t>(1, (span + fit.gap + usual / 2) / usual);
+        while (n > 1 && widthFor(n) < fit.minWidth) --n;
+        while (widthFor(n) > fit.maxWidth && widthFor(n + 1) >= fit.minWidth) ++n;
+        const int64_t base = widthFor(n);
+        const bool through = (across >> i) & 1;
         int64_t at = start, carry = 0;
         for (int64_t k = 0; k < n; ++k) {
             // Neighbours differ a little in width; each pair keeps its sum.
-            const int64_t swing = (k + 1 < n && k % 2 == 0) ? rng.range(0, int32_t(base / 8)) : 0;
+            const int64_t give = std::min(base / 8, base - fit.minWidth);
+            const int64_t swing = (k + 1 < n && k % 2 == 0 && give > 0) ? rng.range(0, int32_t(give)) : 0;
             const int64_t width = k + 1 == n ? end - at : base + swing - (k % 2 == 1 ? carry : 0);
             carry = swing;
-            finish(rectangle(s, at, width, d, uint8_t(Front | (k == 0 ? Left : 0))), onSide(i));
+            const uint8_t frontage = uint8_t(Front | (through ? Back : 0) | (k == 0 && takes[i] ? Left : 0) | (k == n - 1 && !takes[next] ? Right : 0));
+            finish(rectangle(sides[i], at, width, d, frontage), kind);
             at += width + fit.gap;
         }
     }

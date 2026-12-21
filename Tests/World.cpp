@@ -342,6 +342,9 @@ void urban() {
     std::vector<int64_t> blockAreas, frontWidths, depths;
     std::map<std::pair<int64_t, int64_t>, int> ends;
     int64_t sharedEnds = 0;
+    std::unordered_map<uint64_t, int64_t> perBlock;
+    std::vector<int64_t> flatsWide;
+    int64_t shopWide = 0, emptyBlocks = 0, unexplained = 0;
     std::array<int64_t, StreetKindCount> steepKinds{};
     int64_t steepestStreet = 0;
     int64_t plots = 0, overlaps = 0, steepStreets = 0, streets = 0, bridges = 0, superblocks = 0, steepestPlot = 0;
@@ -393,11 +396,40 @@ void urban() {
                         blockAreas.push_back(twice / 200); // Square metres.
                     }
                     for (const Landmark& l : sb.landmarks) ++marks[size_t(l.kind)];
+                    for (const Block& b : sb.blocks) {
+                        const auto within = [&](const Plot& p) {
+                            for (int e = 0; e < 4; ++e) {
+                                const int64_t ex = b.x[size_t((e + 1) % 4)] - b.x[size_t(e)], ez = b.z[size_t((e + 1) % 4)] - b.z[size_t(e)];
+                                if (ex * (p.gz - b.z[size_t(e)]) - ez * (p.gx - b.x[size_t(e)]) < 0) return false;
+                            }
+                            return true;
+                        };
+                        if (std::ranges::any_of(sb.plots, within)) continue;
+                        // Only water or steep ground may leave a block empty.
+                        ++emptyBlocks;
+                        bool excused = false;
+                        for (int cell = 0; cell < 81; ++cell) {
+                            const int64_t u = cell % 9, w = cell / 9;
+                            const int64_t x = (b.x[0] * (8 - u) * (8 - w) + b.x[1] * u * (8 - w) + b.x[2] * u * w + b.x[3] * (8 - u) * w) / 64;
+                            const int64_t z = (b.z[0] * (8 - u) * (8 - w) + b.z[1] * u * (8 - w) + b.z[2] * u * w + b.z[3] * (8 - u) * w) / 64;
+                            const Sample s = g.sample(x, z), e = g.sample(x + 80, z), n = g.sample(x, z + 80);
+                            excused = excused || s.water || std::abs(e.height - s.height) * 12 > 700 || std::abs(n.height - s.height) * 12 > 700;
+                        }
+                        unexplained += !excused;
+                    }
                     for (size_t a = 0; a < sb.plots.size(); ++a) {
                         const Plot& p = sb.plots[a];
                         ++plots, ++buildings[size_t(p.building)];
                         uses[size_t(p.use)] += int64_t(p.width) * p.depth;
                         check((p.frontage & Front) != 0, "A plot has no front on a street");
+                        // What the building generator needs to build on it.
+                        if (p.building == BuildingType::WalkUp) check(p.width >= 180 && p.depth >= 100, "A plot is too small for walk-up flats");
+                        if (p.building == BuildingType::Shophouse) check(p.width >= 45 && p.depth >= 100, "A plot is too shallow for a shophouse");
+                        if (p.building == BuildingType::SelfBuilt) check(p.width >= 80 && p.depth >= 90, "A plot is too small for a self-built house");
+                        check(p.block != 0, "A plot has no block number");
+                        ++perBlock[p.block];
+                        shopWide = std::max<int64_t>(shopWide, p.building == BuildingType::Shophouse ? p.width : 0);
+                        flatsWide.push_back(p.building == BuildingType::WalkUp ? p.width : 0);
                         // Just outside the front lies a street.
                         const int64_t fx = p.gx + int64_t(p.dirZ) * (p.depth / 2 + 15) / Unit, fz = p.gz - int64_t(p.dirX) * (p.depth / 2 + 15) / Unit;
                         bool reached = false;
@@ -448,6 +480,12 @@ void urban() {
     for (const auto& [point, n] : ends) met += n >= 2 ? n : 0;
     std::printf("Local streets ending on a shared arterial that meet one from across it: %lld of %lld (%.0f%%)\n", (long long)met,
                 (long long)sharedEnds, 100.0 * double(met) / double(std::max<int64_t>(sharedEnds, 1)));
+    std::erase(flatsWide, 0);
+    std::vector<int64_t> together;
+    for (const auto& [block, n] : perBlock) together.push_back(n);
+    std::printf("Walk-up plots median %.1f m wide, widest shophouse %.1f m; %zu blocks share a number between %lld plots (median); %lld empty blocks, %lld of them dry and flat\n",
+                double(median(flatsWide)) / 10, double(shopWide) / 10, perBlock.size(), (long long)median(together), (long long)emptyBlocks, (long long)unexplained);
+    check(unexplained * 200 < int64_t(blockAreas.size()), "Blocks stand empty without water or slopes");
     check(met * 2 > sharedEnds, "Most local streets do not line up across arterials");
     check(overlaps == 0, "Plots overlap");
     check(steepestPlot <= 84, "A plot is steeper than 1 in 12");
@@ -545,6 +583,7 @@ void determinism() {
                 d.add(uint64_t(p.gx) ^ uint64_t(p.building) << 58);
                 d.add(uint64_t(p.gz) ^ uint64_t(p.width) << 40 ^ uint64_t(p.frontage) << 60);
                 d.add(uint64_t(uint32_t(p.dirX)) << 32 | uint32_t(p.depth));
+                d.add(p.block);
             }
     for (int64_t z = -1; z <= 1; ++z)
         for (int64_t x = -1; x <= 1; ++x)
@@ -565,7 +604,7 @@ void determinism() {
                 if (s.kind == SettlementKind::Village)
                     for (const Plot& p : g.village(s).plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0xb71d1853d4425f62ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0xd2dfecf592406c16ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
