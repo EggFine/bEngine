@@ -22,6 +22,13 @@ bool member(LinkKind k, SettlementKind s) {
     return false;
 }
 
+// Whether a region cell can have a settlement of the network. Its site tells,
+// which costs far less than working out its settlements.
+bool mayHold(LinkKind k, Region site) {
+    const bool city = site == Region::NewCity || site == Region::OldCity;
+    return k == LinkKind::Rural || city || (k == LinkKind::Highway && site == Region::Town);
+}
+
 int64_t distance2(int64_t ax, int64_t az, int64_t bx, int64_t bz) { return (ax - bx) * (ax - bx) + (az - bz) * (az - bz); }
 
 // A pair links unless a third settlement is closer to both: the relative
@@ -49,9 +56,11 @@ int64_t stray(int64_t ax, int64_t az, int64_t bx, int64_t bz) {
 std::vector<Generator::Node> Generator::nodes(LinkKind k, int64_t cx, int64_t cz, int r) {
     std::vector<Node> out;
     for (int64_t z = cz - r; z <= cz + r; ++z)
-        for (int64_t x = cx - r; x <= cx + r; ++x)
+        for (int64_t x = cx - r; x <= cx + r; ++x) {
+            if (!mayHold(k, site(x, z).region)) continue;
             for (const Settlement& s : settlements(x, z))
                 if (member(k, s.kind)) out.push_back({s.gx, s.gz, s.key(), s.kind});
+        }
     return out;
 }
 
@@ -145,11 +154,22 @@ std::vector<const Link*> Generator::links(ChunkPos c) {
 }
 
 std::vector<const Link*> Generator::linksNear(int64_t x0, int64_t z0, int64_t x1, int64_t z1) {
-    const int r = reach(LinkKind::Rail) - 1;
+    // A line starts at most its length and what it may stray away, plus the
+    // rectangle itself.
+    const auto cells = [&](LinkKind k) {
+        const int64_t length = Longest[int(k)];
+        return int((length + stray(0, 0, length, 0) + std::max(x1 - x0, z1 - z0)) / RegionCell) + 2;
+    };
+    const int near = cells(LinkKind::Rural), far = cells(LinkKind::Highway), r = cells(LinkKind::Rail);
     const int64_t cx = floorDiv(x0, RegionCell), cz = floorDiv(z0, RegionCell);
     std::vector<const Link*> out;
     for (int64_t z = cz - r; z <= cz + r; ++z)
-        for (int64_t x = cx - r; x <= cx + r; ++x)
+        for (int64_t x = cx - r; x <= cx + r; ++x) {
+            // Beyond the reach of the shorter networks only the ones that
+            // span so far can matter.
+            const int off = int(std::max(std::abs(x - cx), std::abs(z - cz)));
+            const Region here = site(x, z).region;
+            if (off > near && !(off <= far ? mayHold(LinkKind::Highway, here) : mayHold(LinkKind::Rail, here))) continue;
             for (const Pair& p : pairs(x, z)) {
                 // Route only the pairs whose line could reach the chunk.
                 const int64_t m = stray(p.a.gx, p.a.gz, p.b.gx, p.b.gz);
@@ -159,6 +179,7 @@ std::vector<const Link*> Generator::linksNear(int64_t x0, int64_t z0, int64_t x1
                 const Link& l = routed(p);
                 if (l.minX <= x1 && l.maxX >= x0 && l.minZ <= z1 && l.maxZ >= z0) out.push_back(&l);
             }
+        }
     return out;
 }
 

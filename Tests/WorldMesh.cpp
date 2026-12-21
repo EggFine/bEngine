@@ -294,6 +294,22 @@ void water(Generator& g) {
 }
 
 void timing(Generator& g) {
+    {
+        // What a player waits for the first time: one tile, then the ring round it.
+        const Settlement town = place(g, Region::Town, SettlementKind::Town);
+        const ChunkPos c = WorldPos::at(town.gx, town.gz).chunk;
+        Generator fresh(Seed);
+        Mesher first(fresh);
+        const auto t0 = std::chrono::steady_clock::now();
+        first.build(c);
+        const auto t1 = std::chrono::steady_clock::now();
+        for (int k = 0; k < 49; ++k) first.build(ChunkPos{c.x + k % 7 - 3, c.z + k / 7 - 3});
+        const auto t2 = std::chrono::steady_clock::now();
+        for (int k = 0; k < 9; ++k) first.build(Tile{2, tileAt(c, 2).x + k % 3 - 1, tileAt(c, 2).z + k / 3 - 1});
+        const auto t3 = std::chrono::steady_clock::now();
+        const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        std::printf("From nothing: %.0f ms for the first chunk of a town, %.0f ms for the 48 around it, %.0f ms for 3 by 3 km at level 2\n", ms(t0, t1), ms(t1, t2), ms(t2, t3));
+    }
     Mesher m(g);
     const Settlement town = place(g, Region::OldCity, SettlementKind::City);
     const ChunkPos c = WorldPos::at(town.gx, town.gz).chunk;
