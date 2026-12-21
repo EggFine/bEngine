@@ -35,7 +35,8 @@ bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t
 }
 
 // One feature per line, positions in decimetres:
-// "settlement <kind> <x> <z> <radius>".
+// "settlement <kind> <x> <z> <radius>",
+// "link <kind> <points> (<x> <z> <flags>)...".
 bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t cz, int width, int height, int64_t pixel) {
     std::ofstream f(file);
     const int64_t x0 = cx - pixel * width / 2, z0 = cz - pixel * height / 2;
@@ -44,6 +45,13 @@ bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64
         for (int64_t x = floorDiv(x0, RegionCell) - 1; x <= floorDiv(x1, RegionCell) + 1; ++x)
             for (const Settlement& s : g.settlements(x, z))
                 f << "settlement " << int(s.kind) << ' ' << s.gx << ' ' << s.gz << ' ' << s.radius << '\n';
+    for (int64_t z = floorDiv(z0, RegionCell) - 1; z <= floorDiv(z1, RegionCell) + 1; ++z)
+        for (int64_t x = floorDiv(x0, RegionCell) - 1; x <= floorDiv(x1, RegionCell) + 1; ++x)
+            for (const Link* l : g.links(x, z)) {
+                f << "link " << int(l->kind) << ' ' << l->points.size();
+                for (const LinkPoint& p : l->points) f << ' ' << p.gx << ' ' << p.gz << ' ' << int(p.flags);
+                f << '\n';
+            }
     return bool(f);
 }
 

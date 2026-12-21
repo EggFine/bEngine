@@ -22,6 +22,8 @@ REGIONS = [  # Index order matches be::world::Region.
     ("丛林", (60, 130, 70)),
 ]
 WATER = (90, 150, 205)
+LINKS = [("公路干线", (200, 30, 30), 3), ("乡村公路", (250, 250, 250), 2), ("铁路", (20, 20, 20), 2)]
+BRIDGE, TUNNEL = (255, 0, 255), (120, 120, 120)
 SETTLEMENTS = [("城市", 9, (120, 20, 20)), ("镇", 6, (90, 50, 10)), ("村", 3, (40, 40, 40))]
 
 
@@ -43,6 +45,21 @@ def draw_features(image, layer, features):
     def at(x, z):
         return (x - ox) / pixel, height - (z - oz) / pixel
 
+    for kind, n, *values in sorted(features.get("link", []), key=lambda l: -l[0]):
+        _, color, width = LINKS[kind]
+        points = [at(values[3 * i], values[3 * i + 1]) for i in range(n)]
+        flags = [values[3 * i + 2] for i in range(n)]
+        if kind == 1:
+            draw.line(points, fill=(90, 90, 90), width=width + 2)
+        draw.line(points, fill=color, width=width)
+        if kind == 2:  # Sleepers.
+            for i in range(0, n - 1, 2):
+                draw.line([points[i], points[i + 1]], fill=(250, 250, 250), width=1)
+        for i in range(n - 1):
+            if flags[i] & 1:
+                draw.line([points[i], points[i + 1]], fill=BRIDGE, width=width + 3)
+            elif flags[i] & 2:
+                draw.line([points[i], points[i + 1]], fill=TUNNEL, width=width + 1)
     for kind, x, z, radius in features["settlement"]:
         cx, cy = at(x, z)
         r = max(radius / pixel, 1)
@@ -162,6 +179,11 @@ def compose(layer, features, title, path):
         xx, yy = x + k * 120, y + 56
         draw.ellipse([xx + 11 - mark, yy + 9 - mark, xx + 11 + mark, yy + 9 + mark], fill=color, outline=(255, 255, 255))
         draw.text((xx + 26, yy - 2), name + "（圈为范围）" * (k == 0), fill=(20, 20, 20), font=small)
+    for k, (name, color, width) in enumerate(LINKS + [("桥", BRIDGE, 4), ("隧道", TUNNEL, 3)]):
+        xx, yy = margin + 860 + (k % 3) * 130, y + (k // 3) * 30
+        draw.line([(xx, yy + 9), (xx + 30, yy + 9)], fill=(90, 90, 90), width=width + 2)
+        draw.line([(xx, yy + 9), (xx + 30, yy + 9)], fill=color, width=width)
+        draw.text((xx + 38, yy - 2), name, fill=(20, 20, 20), font=small)
     scale_bar(draw, margin, y + 70, pixel_metres, small)
     ox, oz = layer["origin"]
     note = f"生成器版本 {layer['version']}  每像素 {pixel_metres:g} 米  西南角 ({ox / 10000:.1f} 公里, {oz / 10000:.1f} 公里)  上为北"

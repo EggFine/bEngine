@@ -16,7 +16,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 2;
+inline constexpr uint32_t GeneratorVersion = 3;
 uint32_t generatorVersion();
 
 enum class Region : uint8_t { Sea, NewCity, OldCity, Town, Suburb, Wasteland, Jungle };
@@ -63,7 +63,36 @@ struct Settlement {
     int32_t radius = 0;     // Decimetres from the centre to the built-up edge.
     uint32_t id = 0;        // Unique within the region cell, for seeds and names.
     int64_t cellX = 0, cellZ = 0; // The region cell that owns it.
+    // Unique in the world: links and seeds refer to settlements by it.
+    uint64_t key() const { return (uint64_t(uint32_t(cellX)) << 36) ^ (uint64_t(uint32_t(cellZ)) << 8) ^ id; }
 };
+
+// Roads between settlements and railway lines between cities.
+enum class LinkKind : uint8_t { Highway, Rural, Rail };
+inline constexpr int LinkKindCount = 3;
+
+enum LinkFlag : uint8_t { Bridge = 1, Tunnel = 2 };
+
+// A vertex of a link. The flags describe the stretch from this point to the
+// next: a bridge where it crosses water, a tunnel where the line runs deep
+// under the ground.
+struct LinkPoint {
+    int64_t gx = 0, gz = 0;
+    int32_t height = 0; // Centimetres: the road or track surface, after cuts and fills.
+    uint8_t flags = 0;
+    friend bool operator==(const LinkPoint&, const LinkPoint&) = default;
+};
+
+struct Link {
+    LinkKind kind = LinkKind::Rural;
+    uint64_t from = 0, to = 0; // Settlement keys, from < to.
+    std::vector<LinkPoint> points;
+    int64_t minX = 0, minZ = 0, maxX = 0, maxZ = 0; // Bounding box of the points.
+    friend bool operator==(const Link&, const Link&) = default;
+};
+
+// Steepest grade each kind of link may have, in parts per thousand.
+inline constexpr int32_t MaxGrade[LinkKindCount] = {60, 90, 25};
 
 // Generates the world of one seed. Caches what it has computed, so asking for
 // a place twice is cheap, but the result never depends on what was asked
@@ -79,11 +108,24 @@ public:
     ChunkTerrain terrain(ChunkPos);
     // Settlements owned by one region cell.
     const std::vector<Settlement>& settlements(int64_t cellX, int64_t cellZ);
+    // Links whose first settlement belongs to this region cell.
+    std::vector<const Link*> links(int64_t cellX, int64_t cellZ);
+    // Links that pass through a chunk.
+    std::vector<const Link*> links(ChunkPos);
 
 private:
+    struct Node { int64_t gx, gz; uint64_t key; SettlementKind kind; };
+    struct Pair { LinkKind kind; Node a, b; };
+    // Settlements of one link network within `reach` region cells.
+    std::vector<Node> nodes(LinkKind, int64_t cellX, int64_t cellZ, int reach);
+    const std::vector<Pair>& pairs(int64_t cellX, int64_t cellZ);
+    const Link& routed(const Pair&);
+
     uint64_t seed_;
     std::unordered_map<uint64_t, Site> sites_;
     std::unordered_map<uint64_t, std::vector<Settlement>> settlements_;
+    std::unordered_map<uint64_t, std::vector<Pair>> pairs_;
+    std::unordered_map<uint64_t, Link> routes_; // Element references stay valid as it grows.
 };
 
 } // namespace be::world

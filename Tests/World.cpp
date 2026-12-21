@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -120,6 +121,92 @@ void settlements() {
                 double(median(anyNearest)) / 1e4, double(*std::ranges::min_element(anyNearest)) / 1e4);
 }
 
+struct Unions {
+    std::unordered_map<uint64_t, uint64_t> parent;
+    uint64_t find(uint64_t k) {
+        auto it = parent.try_emplace(k, k).first;
+        while (it->second != k) {
+            k = it->second;
+            it = parent.find(k);
+        }
+        return k;
+    }
+    void join(uint64_t a, uint64_t b) { parent[find(a)] = find(b); }
+};
+
+int64_t length(const LinkPoint& a, const LinkPoint& b) {
+    const int64_t dx = b.gx - a.gx, dz = b.gz - a.gz;
+    return int64_t(isqrt(uint64_t(dx * dx + dz * dz)));
+}
+
+void links() {
+    Generator g(Seed);
+    // Every link owned by a 21 by 21 cell window, about 65 km on a side.
+    constexpr int64_t cells = 10;
+    std::array<int64_t, LinkKindCount> count{}, metres{};
+    int64_t bridges = 0, tunnels = 0, steepest = 0;
+    Unions roads;
+    std::vector<uint64_t> inner;
+    for (int64_t z = -cells; z <= cells; ++z)
+        for (int64_t x = -cells; x <= cells; ++x) {
+            for (const Settlement& s : g.settlements(x, z))
+                if (std::abs(x) <= cells - 3 && std::abs(z) <= cells - 3) inner.push_back(s.key());
+            for (const Link* l : g.links(x, z)) {
+                ++count[size_t(l->kind)];
+                if (l->kind != LinkKind::Rail) roads.join(l->from, l->to);
+                check(l->points.size() >= 2 && l->from < l->to, "A link has fewer than two points");
+                for (size_t i = 0; i + 1 < l->points.size(); ++i) {
+                    const LinkPoint &a = l->points[i], &b = l->points[i + 1];
+                    const int64_t run = length(a, b);
+                    metres[size_t(l->kind)] += run;
+                    bridges += (a.flags & Bridge) && !(i && (l->points[i - 1].flags & Bridge));
+                    tunnels += (a.flags & Tunnel) && !(i && (l->points[i - 1].flags & Tunnel));
+                    // Grade in parts per thousand, centimetres over centimetres.
+                    const int64_t rise = std::abs(int64_t(b.height) - a.height);
+                    check(rise * 1000 <= int64_t(MaxGrade[int(l->kind)]) * run * 10 + 1000, "A link is steeper than its grade limit");
+                    if (run > 0 && rise * 1000 / (run * 10) > steepest) steepest = rise * 1000 / (run * 10);
+                    // Water anywhere along a stretch makes it a bridge.
+                    if (!(a.flags & Bridge))
+                        for (int64_t t = 0; t <= run; t += 100)
+                            check(g.sample(a.gx + (b.gx - a.gx) * t / std::max<int64_t>(run, 1), a.gz + (b.gz - a.gz) * t / std::max<int64_t>(run, 1)).height >= 0,
+                                  "A link crosses water without a bridge");
+                }
+            }
+        }
+    const uint64_t root = roads.find(inner.front());
+    int64_t apart = 0;
+    for (uint64_t k : inner) apart += roads.find(k) != root;
+    std::printf("Links over 65 km: %lld highways, %lld rural roads, %lld railways; %lld bridges, %lld tunnels, steepest %lld per mille\n",
+                (long long)count[0], (long long)count[1], (long long)count[2], (long long)bridges, (long long)tunnels, (long long)steepest);
+    const double area = double(2 * cells + 1) * double(2 * cells + 1) * 3.072 * 3.072;
+    std::printf("Road density %.3f km/km2 (highways %.3f), rail %.3f km/km2; %lld of %zu inner settlements off the main road network\n",
+                double(metres[0] + metres[1]) / 1e4 / area, double(metres[0]) / 1e4 / area, double(metres[2]) / 1e4 / area,
+                (long long)apart, inner.size());
+    check(apart == 0, "Settlements are not all connected by road");
+
+    // Links of a chunk are the same alone and after its neighbours, and a
+    // link leaving through an edge enters the chunk beyond it.
+    be::det::Rng rng(be::det::child(Seed, 3));
+    for (int i = 0; i < 12; ++i) {
+        const ChunkPos c{rng.range(-1500, 1500), rng.range(-1500, 1500)};
+        Generator fresh(Seed);
+        const auto alone = fresh.links(c);
+        const auto together = g.links(c);
+        check(alone.size() == together.size(), "A chunk has different links alone");
+        for (size_t k = 0; k < alone.size(); ++k) check(*alone[k] == *together[k], "A link differs when generated alone");
+        const int64_t east = int64_t(c.x + 1) * ChunkSize;
+        const auto beyond = g.links({c.x + 1, c.z});
+        for (const Link* l : together)
+            for (size_t k = 0; k + 1 < l->points.size(); ++k) {
+                const LinkPoint &a = l->points[k], &b = l->points[k + 1];
+                if ((a.gx < east) == (b.gx < east)) continue;
+                const int64_t z = a.gz + (b.gz - a.gz) * (east - a.gx) / (b.gx - a.gx);
+                if (z < int64_t(c.z) * ChunkSize || z > int64_t(c.z + 1) * ChunkSize) continue;
+                check(std::ranges::find(beyond, l) != beyond.end(), "A link leaves a chunk but is missing beyond the edge");
+            }
+    }
+}
+
 void determinism() {
     Digest d;
     Generator g(Seed);
@@ -138,8 +225,16 @@ void determinism() {
                 d.add(uint64_t(s.gz));
                 d.add(uint64_t(s.kind) << 32 | uint32_t(s.radius));
             }
+    for (int64_t z = -2; z <= 2; ++z)
+        for (int64_t x = -2; x <= 2; ++x)
+            for (const Link* l : g.links(x * 311, z * 173))
+                for (const LinkPoint& p : l->points) {
+                    d.add(uint64_t(p.gx) ^ uint64_t(l->kind) << 60);
+                    d.add(uint64_t(p.gz) ^ uint64_t(p.flags) << 56);
+                    d.add(uint64_t(uint32_t(p.height)));
+                }
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x1f9df450c05426ccull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x9ef60f892cc06e21ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
@@ -149,6 +244,15 @@ void timing() {
     for (int i = 0; i < n; ++i) g.terrain({i % 8 + 1000, i / 8 - 300});
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     std::printf("Terrain of one chunk: %.3f ms\n", ms / n);
+    // Links need the settlements and routes of a wide area the first time.
+    Generator cold(Seed);
+    const auto first = std::chrono::steady_clock::now();
+    const size_t found = cold.links(ChunkPos{1000, -300}).size();
+    const auto second = std::chrono::steady_clock::now();
+    cold.links(ChunkPos{1001, -300});
+    const auto third = std::chrono::steady_clock::now();
+    std::printf("Links of a chunk (%zu): %.1f ms cold, %.2f ms for its neighbour\n", found,
+                std::chrono::duration<double, std::milli>(second - first).count(), std::chrono::duration<double, std::milli>(third - second).count());
 }
 
 } // namespace
@@ -159,6 +263,7 @@ int main() {
         stitching();
         statistics();
         settlements();
+        links();
         timing();
         determinism();
         std::printf("World stitching, statistics and determinism passed.\n");
