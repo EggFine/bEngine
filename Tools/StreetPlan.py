@@ -24,12 +24,13 @@ FONTS = [
 USES = {"residential": (240, 236, 224), "commercial": (240, 226, 226), "mixed": (240, 232, 220),
         "industrial": (228, 228, 236), "public": (226, 236, 240), "green": (214, 234, 206)}
 STREETS = {"arterial": (150, 150, 150), "local": (180, 180, 180), "alley": (205, 205, 205)}
-PLOTS = {"walk_up": (60, 110, 200), "self_built": (40, 150, 80), "shophouse": (210, 120, 40)}
+PLOTS = {"walk_up": (60, 110, 200), "self_built": (40, 150, 80), "shophouse": (210, 120, 40), "tower": (150, 70, 170)}
 ROOMS = {"stair": (205, 205, 205), "living": (246, 214, 160), "bedroom": (176, 206, 238), "kitchen": (240, 170, 160),
          "bath": (168, 222, 214), "hall": (236, 232, 214), "dining": (250, 236, 190), "shop": (214, 196, 236),
          "storage": (214, 214, 200), "arcade": (215, 215, 228),
-         "courtyard": (196, 226, 184), "yard": (222, 236, 210)}
-NAMES = {"walk_up": ("居民楼", "walk-up"), "self_built": ("自建房", "town house"), "shophouse": ("骑楼", "shophouse"),
+         "courtyard": (196, 226, 184), "yard": (222, 236, 210),
+         "lobby": (226, 226, 240), "lift": (180, 180, 200)}
+NAMES = {"walk_up": ("居民楼", "walk-up"), "self_built": ("自建房", "town house"), "shophouse": ("骑楼", "shophouse"), "tower": ("小区高层", "tower"),
          "other": ("其他类型（未生成）", "other, not built")}
 
 

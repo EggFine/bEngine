@@ -6,7 +6,7 @@ const char* name(Part p) {
     static constexpr const char* names[Parts] = {"bearing_wall", "partition", "slab",   "roof",    "parapet",
                                                   "door",         "opening",   "shutter", "window", "stair",
                                                   "railing",      "balcony_slab", "column",   "beam",      "fence",
-                                                  "gate",         "paving"};
+                                                  "gate",         "paving",   "lift_door"};
     return int(p) < Parts ? names[int(p)] : "?";
 }
 
@@ -84,7 +84,8 @@ std::vector<Component> components(const Building& b) {
         for (int32_t i = 0; i < int32_t(f.rooms.size()); ++i) {
             const Room& room = f.rooms[size_t(i)];
             if (openAir(room.type)) out.push_back({Part::Paving, fi, i, room.box, floor - PavingThickness, floor, Side::Front});
-            else out.push_back({Part::Slab, fi, i, room.box, floor - SlabThickness, floor, Side::Front});
+            // A lift shaft is open from its pit to the roof.
+            else if (room.type != RoomType::Lift || fi == b.ground) out.push_back({Part::Slab, fi, i, room.box, floor - SlabThickness, floor, Side::Front});
         }
         for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
             const Wall& w = f.walls[size_t(i)];
@@ -114,10 +115,12 @@ std::vector<Component> components(const Building& b) {
             if (w.removed) continue;
             if (w.open) continue; // The arcade's open front is no part of its own.
             const bool arcade = f.rooms[size_t(d.to >= 0 ? d.to : d.from)].type == RoomType::Arcade;
-            const Part part = w.fence   ? Part::Gate
+            const bool lift = d.to >= 0 && f.rooms[size_t(d.to)].type == RoomType::Lift;
+            const Part part = lift      ? Part::LiftDoor
+                              : w.fence ? Part::Gate
                               : d.leaf ? Part::Door
                                        : (f.facade(w) && !arcade ? Part::Shutter : Part::Opening);
-            const int32_t top = floor + (d.leaf ? DoorHeight : part == Part::Shutter ? ceiling - floor - 300 : OpeningHeight);
+            const int32_t top = floor + (d.leaf || lift ? DoorHeight : part == Part::Shutter ? ceiling - floor - 300 : OpeningHeight);
             out.push_back({part, fi, i, span(w, d.offset, d.width), floor, top, d.to >= 0 ? towards(w, d.to) : Side::Front});
         }
         for (int32_t i = 0; i < int32_t(f.windows.size()); ++i) {
@@ -146,6 +149,7 @@ std::vector<Component> components(const Building& b) {
     // with a railing down the middle of the well.
     for (int32_t i = 0; i < int32_t(b.flights.size()); ++i) {
         const Flight& s = b.flights[size_t(i)];
+        if (s.lift) continue;
         const Floor& f = b.floors[size_t(s.floor)];
         const Rect r = f.rooms[size_t(s.lower)].box;
         const int32_t top = f.elevation + f.height;

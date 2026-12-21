@@ -6,7 +6,7 @@
 
 namespace be::building {
 
-const char* name(Kind k) { return k == Kind::WalkUp ? "walkup" : k == Kind::SelfBuilt ? "selfbuilt" : "shophouse"; }
+const char* name(Kind k) { return k == Kind::WalkUp ? "walkup" : k == Kind::SelfBuilt ? "selfbuilt" : k == Kind::Shophouse ? "shophouse" : "tower"; }
 
 void write(std::ostream& out, const Building& b) {
     const Rect& r = b.footprint;
@@ -15,7 +15,7 @@ void write(std::ostream& out, const Building& b) {
         out << "household " << h.floor << ' ' << h.entrance << ' ' << h.seed << ' ' << name(h.occupants.archetype) << ' '
             << h.occupants.members << ' ' << h.renovations << '\n';
     for (const Rect& s : b.shafts) out << "shaft " << s.x0 << ' ' << s.y0 << ' ' << s.x1 << ' ' << s.y1 << '\n';
-    for (const Flight& s : b.flights) out << "flight " << s.floor << ' ' << s.lower << ' ' << s.upper << '\n';
+    for (const Flight& s : b.flights) out << "flight " << s.floor << ' ' << s.lower << ' ' << s.upper << ' ' << int(s.lift) << '\n';
     for (const Floor& f : b.floors) {
         out << "floor " << f.level << ' ' << f.elevation << ' ' << f.height << '\n';
         for (const Rect& o : f.outline)
@@ -51,7 +51,7 @@ uint64_t digest(const Building& b) {
         for (int64_t v : {int64_t(x.floor), int64_t(x.entrance), int64_t(x.seed), int64_t(x.renovations)}) add(v);
         for (int64_t v : {int64_t(x.occupants.archetype), int64_t(x.occupants.members), int64_t(x.occupants.seed)}) add(v);
     }
-    for (const Flight& s : b.flights) add(s.floor), add(s.lower), add(s.upper);
+    for (const Flight& s : b.flights) add(s.floor), add(s.lower), add(s.upper), add(s.lift);
     for (int32_t e : b.entrances) add(e);
     for (const Rect& s : b.shafts) rect(s);
     for (const Floor& f : b.floors) {

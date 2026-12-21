@@ -9,7 +9,7 @@
 namespace be::building {
 
 const char* name(Rule r) {
-    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size", "furniture", "passage", "fitted", "removal", "balcony"};
+    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size", "furniture", "passage", "fitted", "removal", "egress", "balcony"};
     return int(r) < Rules ? names[int(r)] : "?";
 }
 
@@ -40,6 +40,8 @@ Least least(RoomType t) {
     case RoomType::Arcade: return {2400, 0};
     case RoomType::Courtyard: return {2100, 5'000'000}; // Enough sky for the rooms round it.
     case RoomType::Yard: return {1000, 0};
+    case RoomType::Lobby: return {1500, 0};
+    case RoomType::Lift: return {2100, 0};
     default: return {};
     }
 }
@@ -265,6 +267,7 @@ Report validate(const Building& b) {
     }
     checkReach(b, rep);
     checkStoreys(b, rep);
+    checkEgress(b, rep);
     checkStructure(b, rep);
     return rep;
 }

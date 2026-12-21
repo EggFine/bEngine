@@ -50,7 +50,7 @@ bb::Side sideOf(uint8_t bit) {
 // Plots of the kinds the building generator knows.
 bool ours(const bw::Plot& p) {
     return p.building == bw::BuildingType::WalkUp || p.building == bw::BuildingType::SelfBuilt ||
-           p.building == bw::BuildingType::Shophouse;
+           p.building == bw::BuildingType::Shophouse || p.building == bw::BuildingType::Tower;
 }
 
 // A world plot as a building request. The world measures in decimetres with
@@ -61,6 +61,7 @@ bb::Request request(const bw::Plot& p) {
     bb::Request r;
     r.kind = p.building == bw::BuildingType::WalkUp      ? bb::Kind::WalkUp
              : p.building == bw::BuildingType::Shophouse ? bb::Kind::Shophouse
+             : p.building == bw::BuildingType::Tower     ? bb::Kind::Tower
                                                          : bb::Kind::SelfBuilt;
     r.plot.width = p.width * 100;
     r.plot.depth = p.depth * 100;
@@ -87,17 +88,21 @@ struct Tally {
 
 void street() {
     bw::Generator g(Seed);
-    Tally tally[3];
+    Tally tally[4];
     const struct {
         bw::Region region;
         bw::SettlementKind kind;
-    } places[] = {{bw::Region::OldCity, bw::SettlementKind::City}, {bw::Region::Town, bw::SettlementKind::Town}};
+        size_t count;
+        int64_t reach; // Superblocks either side of the centre.
+    } places[] = {{bw::Region::OldCity, bw::SettlementKind::City, 2, 2},
+                  {bw::Region::Town, bw::SettlementKind::Town, 2, 2},
+                  {bw::Region::NewCity, bw::SettlementKind::City, 1, 3}};
     int superblocks = 0;
     for (const auto& k : places)
-        for (const bw::Settlement* place : placesOf(g, k.region, k.kind, 2)) {
+        for (const bw::Settlement* place : placesOf(g, k.region, k.kind, k.count)) {
             const int64_t ci = bw::floorDiv(place->gx, bw::SuperblockSize), cj = bw::floorDiv(place->gz, bw::SuperblockSize);
-            for (int64_t j = cj - 2; j <= cj + 2; ++j)
-                for (int64_t i = ci - 2; i <= ci + 2; ++i) {
+            for (int64_t j = cj - k.reach; j <= cj + k.reach; ++j)
+                for (int64_t i = ci - k.reach; i <= ci + k.reach; ++i) {
                     const bw::Superblock& sb = g.superblock(i, j);
                     if (!sb.built) continue;
                     ++superblocks;
@@ -105,6 +110,8 @@ void street() {
                         if (!ours(p)) continue;
                         const bb::Request req = request(p);
                         Tally& t = tally[int(req.kind)];
+                        // A tower holds a hundred flats; a hundred towers say enough.
+                        if (req.kind == bb::Kind::Tower && t.plots >= 100) continue;
                         ++t.plots;
                         const auto start = std::chrono::steady_clock::now();
                         const bb::Building b = bb::generate(req);
@@ -131,6 +138,7 @@ void street() {
                         const bb::PlotSize least = bb::leastPlot(req.kind);
                         const bool stands = w >= least.width && d >= least.depth;
                         const bool could = req.kind == bb::Kind::Shophouse ? stands && req.plot.south == bb::bit(bb::Side::Front)
+                                           : req.kind == bb::Kind::Tower    ? stands
                                            : anyUnit                        ? holds(w, d)
                                                                             : stands && (req.plot.streets & req.plot.south);
                         if (could) {
@@ -150,8 +158,8 @@ void street() {
                 }
         }
     std::printf("Street assembly over %d superblocks\n", superblocks);
-    const char* kinds[] = {"walk-up", "self-built", "shophouse"};
-    for (int k = 0; k < 3; ++k) {
+    const char* kinds[] = {"walk-up", "self-built", "shophouse", "tower"};
+    for (int k = 0; k < 4; ++k) {
         const Tally& t = tally[k];
         std::string why;
         for (int r = 1; r < int(bb::Refusal::Count); ++r)
@@ -177,7 +185,7 @@ void street() {
         }
         if (!t.firstViolation.empty()) std::printf("    first violation: %s\n", t.firstViolation.c_str());
     }
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < 4; ++k) {
         const Tally& t = tally[k];
         check(t.plots > 0, "No plots of a kind in the sample");
         check(t.violations == 0, "A building on a real plot breaks a hard rule");
@@ -198,7 +206,8 @@ void map(const std::filesystem::path& dir) {
         const char* name;
         bw::Region region;
         bw::SettlementKind kind;
-    } places[] = {{"old_city", bw::Region::OldCity, bw::SettlementKind::City}, {"town", bw::Region::Town, bw::SettlementKind::Town}};
+    } places[] = {{"old_city", bw::Region::OldCity, bw::SettlementKind::City}, {"town", bw::Region::Town, bw::SettlementKind::Town},
+                  {"new_city", bw::Region::NewCity, bw::SettlementKind::City}};
     constexpr int64_t size = 2600;
     for (const auto& k : places) {
         // Centred on the walk-up or town house plot nearest the town centre:

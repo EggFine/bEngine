@@ -23,6 +23,7 @@ enum class Rule : uint8_t {
     Passage, // Every door and every piece's use strip in a room connect through 600 mm of space.
     Fitted,  // Rooms hold what their use needs: a bed, a sofa, a stove and sink, a toilet and basin.
     Removal, // Only partitions inside one household are knocked out, and the gap is left open.
+    Egress,  // A stair or the street within 15 m of every front door; tall buildings have two stairs and two lifts.
     Balcony, // Balconies stand outside the footprint, inside the plot, against their room's facade and its door.
     Count
 };

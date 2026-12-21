@@ -1,5 +1,8 @@
 #include "Modules/Building/Routes.hpp"
 
+#include <algorithm>
+#include <climits>
+#include <cstdlib>
 #include <format>
 
 namespace be::building {
@@ -38,6 +41,7 @@ struct Graph {
                     visit({at.floor, next});
             }
             for (const Flight& s : b.flights) {
+                if (s.lift) continue; // Every floor must be reached on foot.
                 if (s.floor == at.floor && s.lower == at.room && valid({at.floor + 1, s.upper}) &&
                     step(at, RoomRef{at.floor + 1, s.upper}, -1))
                     visit({at.floor + 1, s.upper});
@@ -120,6 +124,59 @@ void checkStoreys(const Building& b, Report& rep) {
         if (hh.entrance < 0 || hh.entrance >= int32_t(f.doors.size())) continue;
         if (!g.reached({hh.floor, f.doors[size_t(hh.entrance)].to}))
             rep.add(Rule::Storey, std::format("household {} front door cannot be reached from the street", h));
+    }
+}
+
+void checkEgress(const Building& b, Report& rep) {
+    constexpr int32_t Farthest = 15000;
+    const int32_t storeys = int32_t(b.floors.size()) - b.ground;
+    for (size_t h = 0; h < b.households.size(); ++h) {
+        const Household& hh = b.households[h];
+        if (hh.floor < 0 || hh.floor >= int32_t(b.floors.size())) continue;
+        const Floor& f = b.floors[size_t(hh.floor)];
+        if (hh.entrance < 0 || hh.entrance >= int32_t(f.doors.size()) || f.doors[size_t(hh.entrance)].from < 0) continue;
+        // Shortest ways between doors of shared rooms, square to the walls.
+        const auto middle = [&](const Door& d) {
+            const Wall& w = f.walls[size_t(d.wall)];
+            const int32_t along = d.offset + d.width / 2;
+            return w.vertical() ? std::pair{w.x0, w.y0 + along} : std::pair{w.x0 + along, w.y0};
+        };
+        const auto shared = [&](int32_t r) { return r >= 0 && r < int32_t(f.rooms.size()) && f.rooms[size_t(r)].household < 0; };
+        std::vector<int32_t> far(f.doors.size(), INT32_MAX);
+        std::vector<char> done(f.doors.size(), 0);
+        far[size_t(hh.entrance)] = 0;
+        int32_t nearest = INT32_MAX;
+        std::vector<int32_t> stairs, lifts;
+        const auto note = [](std::vector<int32_t>& list, int32_t r) {
+            if (std::ranges::find(list, r) == list.end()) list.push_back(r);
+        };
+        for (;;) {
+            int32_t at = -1;
+            for (int32_t i = 0; i < int32_t(far.size()); ++i)
+                if (!done[size_t(i)] && far[size_t(i)] < INT32_MAX && (at < 0 || far[size_t(i)] < far[size_t(at)])) at = i;
+            if (at < 0) break;
+            done[size_t(at)] = 1;
+            const Door& d = f.doors[size_t(at)];
+            for (int32_t room : {d.from, d.to}) {
+                // A yard is as good as the street.
+                if (room < int32_t(f.rooms.size()) && f.outdoors(room)) nearest = std::min(nearest, far[size_t(at)]);
+                if (!shared(room)) continue;
+                const RoomType t = f.rooms[size_t(room)].type;
+                if (t == RoomType::Stair) nearest = std::min(nearest, far[size_t(at)]), note(stairs, room);
+                if (t == RoomType::Lift) note(lifts, room);
+                if (t == RoomType::Stair || t == RoomType::Lift) continue; // Not a way through.
+                for (size_t i = 0; i < f.doors.size(); ++i) {
+                    const Door& e = f.doors[i];
+                    if (e.from != room && e.to != room) continue;
+                    const auto [ax, ay] = middle(d);
+                    const auto [bx, by] = middle(e);
+                    far[i] = std::min(far[i], far[size_t(at)] + std::abs(ax - bx) + std::abs(ay - by));
+                }
+            }
+        }
+        if (nearest > Farthest) rep.add(Rule::Egress, std::format("household {} is {} mm from a stair", h, nearest));
+        if (storeys > 18 && stairs.size() < 2) rep.add(Rule::Egress, std::format("household {} has {} stairs to escape by", h, stairs.size()));
+        if (storeys >= 12 && lifts.size() < 2) rep.add(Rule::Egress, std::format("household {} has {} lifts", h, lifts.size()));
     }
 }
 

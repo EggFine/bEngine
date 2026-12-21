@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 25;
+inline constexpr uint32_t GeneratorVersion = 26;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -33,7 +33,7 @@ Rect intersect(Rect a, Rect b);
 enum class Side : uint8_t { Front, Right, Back, Left };
 constexpr uint8_t bit(Side s) { return uint8_t(1u << uint8_t(s)); }
 
-enum class Kind : uint8_t { WalkUp, SelfBuilt, Shophouse };
+enum class Kind : uint8_t { WalkUp, SelfBuilt, Shophouse, Tower };
 
 // A plot in its own coordinates, sized in multiples of the grid.
 struct Plot {
@@ -53,7 +53,7 @@ struct Request {
     uint64_t estate = 0, building = 0;
 };
 
-enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Dining, Shop, Storage, Arcade, Courtyard, Yard, Count };
+enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Dining, Shop, Storage, Arcade, Courtyard, Yard, Lobby, Lift, Count };
 // Spaces under the open sky. Walls towards them take windows like any facade.
 constexpr bool openAir(RoomType t) { return t == RoomType::Courtyard || t == RoomType::Yard; }
 inline constexpr int RoomTypes = int(RoomType::Count);
@@ -167,10 +167,12 @@ struct Household {
     Occupants occupants;
 };
 
-// A stair flight from a room on `floor` to a room on the floor above.
+// A stair flight from a room on `floor` to a room on the floor above, or the
+// stretch of a lift shaft between them.
 struct Flight {
     int32_t floor = 0;
     int32_t lower = -1, upper = -1;
+    bool lift = false;
 };
 
 // Why a plot was left empty.
@@ -187,6 +189,8 @@ struct Building {
     std::vector<Household> households;
     std::vector<Flight> flights;
     std::vector<int32_t> entrances; // Doors on the ground floor that lead in from outside.
+    int32_t ground = 0;              // Index of the ground floor; basements, once there are any, come before it.
+    std::vector<int32_t> roofStairs; // Stair rooms of the top floor that lead on to a flat roof.
     std::vector<Rect> shafts;       // Pipe shafts through every floor, boxed into room corners.
     bool empty() const { return floors.empty(); }
 };
@@ -205,7 +209,7 @@ Building generate(const Request&);
 // part. Derived from the semantic model on demand.
 enum class Part : uint8_t {
     BearingWall, Partition, Slab, Roof, Parapet, Door, Opening, Shutter, Window, Stair, Railing, BalconySlab, Column, Beam,
-    Fence, Gate, Paving, Count
+    Fence, Gate, Paving, LiftDoor, Count
 };
 inline constexpr int Parts = int(Part::Count);
 const char* name(Part);

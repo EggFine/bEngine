@@ -12,5 +12,9 @@ void checkReach(const Building&, Report&);
 // Every floor and every front door can be reached from the street, entering a
 // household's rooms only through its front door.
 void checkStoreys(const Building&, Report&);
+// From every front door, a stair or the way outside is at most 15 m off
+// through shared space. Above 18 storeys there are two stairs to choose from,
+// and from 12 storeys two lifts.
+void checkEgress(const Building&, Report&);
 
 } // namespace be::building

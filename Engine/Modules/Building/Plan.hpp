@@ -65,6 +65,8 @@ Building generateTenement(const Request&);
 // narrower arcade and two rows.
 inline constexpr int32_t ShophouseDepth = 3000 + 3600 + 2400 + 2400, ShallowShophouse = 2400 + 3300 + 2400;
 Building generateShophouse(const Request&);
+PlotSize leastTower();
+Building generateTower(const Request&);
 // A house with courtyards on a narrow deep plot, with a shop and arcade or as
 // a narrow walk-up. False when the plot is too wide or too shallow for one.
 bool generateDeep(const Request&, bool shop, Building&);

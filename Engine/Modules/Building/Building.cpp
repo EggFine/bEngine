@@ -15,7 +15,7 @@ const char* name(Refusal r) {
 }
 
 const char* name(RoomType t) {
-    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining", "shop", "storage", "arcade", "courtyard", "yard"};
+    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining", "shop", "storage", "arcade", "courtyard", "yard", "lobby", "lift"};
     return int(t) < RoomTypes ? names[int(t)] : "?";
 }
 
@@ -48,6 +48,14 @@ Side facing(const Request& req) {
     // A shophouse keeps its arcade on the main street, the plot's front.
     if (req.kind == Kind::Shophouse && (p.streets & bit(Side::Front)) && p.width >= TenementWidth && p.depth >= ShallowShophouse)
         return Side::Front;
+    if (req.kind == Kind::Tower) {
+        // Towers stand free on estate land: living rooms to the sun, wherever that is.
+        for (Side side : bySun(p.south)) {
+            const Plot c = canonical(p, side);
+            if (c.width >= leastTower().width && c.depth >= leastTower().depth) return side;
+        }
+        return Side::Front;
+    }
     const int32_t least = req.kind == Kind::SelfBuilt ? 5400 : TenementWidth;
     const int32_t shallowest = req.kind == Kind::WalkUp ? TenementDepth : req.kind == Kind::Shophouse ? ShallowShophouse : 9000;
     for (Side side : bySun(p.south)) {
@@ -62,6 +70,7 @@ PlotSize leastPlot(Kind kind) {
     switch (kind) {
     case Kind::WalkUp: return {TenementWidth, TenementDepth};
     case Kind::Shophouse: return {TenementWidth, ShallowShophouse};
+    case Kind::Tower: return leastTower();
     default: return {5400, 9000};
     }
 }
@@ -77,6 +86,7 @@ Building generate(const Request& req) {
     case Kind::WalkUp: b = generateWalkUp(turned); break;
     case Kind::SelfBuilt: b = generateSelfBuilt(turned); break;
     case Kind::Shophouse: b = generateShophouse(turned); break;
+    case Kind::Tower: b = generateTower(turned); break;
     default: return refuse(Refusal::UnknownKind);
     }
     orient(b, front, p);

@@ -28,6 +28,8 @@ ROOMS = {  # Fill colour, Chinese label, English label.
     "arcade": ((228, 228, 236), "骑楼廊道", "arcade"),
     "courtyard": ((206, 232, 196), "天井", "courtyard"),
     "yard": ((222, 236, 210), "院子", "yard"),
+    "lobby": ((226, 226, 240), "前室/走道", "lobby"),
+    "lift": ((180, 180, 200), "电梯", "lift"),
 }
 ITEMS = {  # Chinese label, English label.
     "bed": ("双人床", "bed"), "single_bed": ("单人床", "bed"), "wardrobe": ("衣柜", "wardrobe"),
@@ -202,6 +204,7 @@ LABELS = {  # Sample names the test writes, in Chinese.
     "house_shop": "自建房 带门面", "house_split": "自建房 上下分户", "house_whole": "自建房 整栋一户",
     "house_street_left": "自建房 左侧临街（转向）", "house_street_back": "自建房 后侧临街（掉头）",
     "house_narrow": "自建房 窄地块", "walkup_narrow": "窄楼（一梯一户）", "walkup_shallow": "浅窄楼（两排）",
+    "tower_four_flats": "小区高层 两梯四户", "tower_three_flats": "小区高层 两梯三户",
     "shophouse": "骑楼 整栋一户", "shophouse_split": "骑楼 上下分户", "shophouse_shallow": "骑楼 浅地块",
 }
 
