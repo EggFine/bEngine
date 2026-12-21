@@ -5,6 +5,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <unordered_map>
 #include <vector>
 
 // Turns the world layout into geometry, one square tile at a time: ground
@@ -56,6 +58,8 @@ const char* name(Surface);
 inline constexpr int Levels = 3;
 inline constexpr int32_t Span[Levels] = {1, 4, 16};    // Chunks along a side: 64, 256 and 1024 m.
 inline constexpr int32_t Spacing[Levels] = {2, 8, 32}; // Metres between grid points.
+
+struct Patch;
 
 struct Tile {
     int32_t level = 0;
@@ -129,6 +133,7 @@ public:
 
 private:
     Generator* world_;
+    std::unordered_map<uint64_t, std::shared_ptr<Patch>> patches_; // Ground of the chunks `height` was asked about.
 };
 
 } // namespace be::world::mesh
