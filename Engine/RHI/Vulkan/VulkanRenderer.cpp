@@ -6,6 +6,7 @@
 #include "RHI/Vulkan/Compositor.hpp"
 #include "RHI/Vulkan/RayScene.hpp"
 #include "RHI/Vulkan/Occlusion.hpp"
+#include "Renderer/Daylight.hpp"
 
 #include <array>
 #include <algorithm>
@@ -133,6 +134,7 @@ struct Renderer::Impl {
     std::unique_ptr<vulkan::Buffer> clusterBuffer;
     size_t clusterBudget{}; // Sum over parts of their largest span.
     void buildClusters(const Mesh& mesh){
+        const auto start=std::chrono::steady_clock::now();
         spans.assign(mesh.parts.size(),{});
         clusterTable.clear();
         clusterBudget=0;
@@ -174,6 +176,8 @@ struct Renderer::Impl {
         }
         clusterBuffer=vulkan::uploadBuffer(ctx,clusterTable.data(),clusterTable.size()*sizeof(Cluster),
                                            vk::BufferUsageFlagBits::eStorageBuffer);
+        ctx.log.info("Clusters: {} of up to {} triangles, {} shared ranges, {:.0f} ms",clusterTable.size(),ClusterTriangles,
+                     shared.size(),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
     }
     std::array<Frame, vulkan::FramesInFlight> frames;
     uint32_t current{};
@@ -515,6 +519,34 @@ struct Renderer::Impl {
         const float limit=1.f+(part.radius+.42f)/materials->nearCover;
         return std::abs(pos.x)<=limit&&std::abs(pos.y)<=limit;
     }
+    // The reflected camera of capture layer i, with a guard band for ripples.
+    static glm::mat4 reflection(const SceneView& view,uint32_t i){
+        const float y=view.reflectionPlanes[i];
+        glm::mat4 flip(1.f);flip[1][1]=-1;flip[3][1]=2*y;
+        glm::mat4 guard(1.f);guard[0][0]=guard[1][1]=.88f;
+        return guard*view.viewProjection*flip;
+    }
+    // Moving casters whose shadow can reach a receiver some view of the frame
+    // sees. Each frustum is swept back towards the sun: a plane the light
+    // crosses on its way out bounds the casters, a plane it crosses on its way
+    // in does not. Ray-traced reflections can see anywhere, so they keep all.
+    std::vector<Visibility> receivers;
+    void gatherReceivers(const SceneView& view){
+        receivers.clear();
+        receivers.emplace_back(view.viewProjection);
+        if(!pipeline->mirror)return;
+        const uint32_t layers=view.reflectionPlanes.x==view.reflectionPlanes.y?1u:2u;
+        for(uint32_t i=0;i<layers;++i)receivers.emplace_back(reflection(view,i));
+    }
+    bool shadowReaches(const DrawRange& part,glm::vec3 travel) const {
+        for(const auto& f:receivers){
+            const bool blocked=std::ranges::any_of(f.planes,[&](const glm::vec4& p){
+                return glm::dot(glm::vec3(p),travel)<0&&glm::dot(p,glm::vec4(part.center,1))<-(part.radius+.42f);
+            });
+            if(!blocked)return true;
+        }
+        return false;
+    }
     // The near cascade: this frame's share of a static rebuild, a copy of the
     // ready slot into the moving map, then the casters that move.
     void recordNear(vk::CommandBuffer cmd,const SceneView& view) {
@@ -566,9 +598,15 @@ struct Renderer::Impl {
         transition(cmd,moving.image(),Aspect::eDepth,Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite,
                    Layout::eDepthStencilAttachmentOptimal,Tests,DepthAccess);
         beginShadow(cmd,moving.view(),dim,false,m.closeMatrix,view);
+        // Only this layer depends on the camera: the cached static casters do not.
+        const bool reach=view.occlusionCulling&&!(rays&&reflectionRays);
+        if(reach)gatherReceivers(view);
+        const glm::vec3 travel=-daylight(m.nearSlots[size_t(m.nearSource)].hour).direction;
         for(size_t i=0;i<ranges.size();++i){
             const auto& part=ranges[i];
-            if(m.animated[part.material]&&caster(part,view)&&insideNear(part,m.closeMatrix))add(part.indexCount,part.firstIndex,i);
+            if(!m.animated[part.material]||!caster(part,view)||!insideNear(part,m.closeMatrix))continue;
+            if(reach&&part.drawDistance>0&&!shadowReaches(part,travel))continue;
+            add(part.indexCount,part.firstIndex,i);
         }
         flush(cmd);
         cmd.endRendering();
@@ -594,9 +632,7 @@ struct Renderer::Impl {
         for(uint32_t i=0;i<layers;++i){
             const float y=view.reflectionPlanes[i];
             auto eye=view.eye;eye.y=2*y-eye.y;
-            glm::mat4 flip(1.f);flip[1][1]=-1;flip[3][1]=2*y;
-            glm::mat4 guard(1.f);guard[0][0]=guard[1][1]=.88f;
-            const auto vp=guard*view.viewProjection*flip;
+            const auto vp=reflection(view,i);
             const Visibility visible(vp);
             plan[i].push={vp,view.surfaceParams,{eye,view.seconds},{y,float(i),0,0}};
             // Reflections are rippled and filtered, so they take twice the pixel
