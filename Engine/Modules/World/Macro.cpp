@@ -58,7 +58,7 @@ const Site& Generator::site(int64_t cx, int64_t cz) {
     return sites_.emplace(key, s).first->second;
 }
 
-Sample Generator::sample(int64_t gx, int64_t gz) {
+Sample Generator::relief(int64_t gx, int64_t gz) {
     // Regions are looked up at a displaced point, so their borders wander like
     // real ones instead of running straight between sites.
     constexpr int64_t warp = 700 * Metre;
@@ -114,8 +114,10 @@ Sample Generator::sample(int64_t gx, int64_t gz) {
     out.rugged = rugged;
     out.edge = edge;
     out.height = int32_t(base + ((hills + mountains) * rugged >> 16));
+    out.drain = int32_t(base + (mountains * rugged >> 16));
     // Ground above the sea in a sea cell is a beach or an island, not a town.
     if (out.region == Region::Sea && out.height >= 0) out.region = Region::Wasteland;
+    out.water = out.height < 0;
     return out;
 }
 

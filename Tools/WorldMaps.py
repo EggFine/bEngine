@@ -24,6 +24,7 @@ REGIONS = [  # Index order matches be::world::Region.
 WATER = (90, 150, 205)
 LINKS = [("公路干线", (200, 30, 30), 3), ("乡村公路", (250, 250, 250), 2), ("铁路", (20, 20, 20), 2)]
 BRIDGE, TUNNEL = (255, 0, 255), (120, 120, 120)
+RIVER = (40, 110, 200)
 SETTLEMENTS = [("城市", 9, (120, 20, 20)), ("镇", 6, (90, 50, 10)), ("村", 3, (40, 40, 40))]
 
 
@@ -45,6 +46,10 @@ def draw_features(image, layer, features):
     def at(x, z):
         return (x - ox) / pixel, height - (z - oz) / pixel
 
+    for width, flow, mouth, *line in features.get("river", []):
+        # Drawn at least as wide as the flow suggests, so the network reads at any scale.
+        w = max(round(width / pixel), 1 + int(np.log2(flow)) // 2)
+        draw.line([at(line[2 * i], line[2 * i + 1]) for i in range(5)], fill=RIVER, width=w, joint="curve")
     for kind, n, *values in sorted(features.get("link", []), key=lambda l: -l[0]):
         _, color, width = LINKS[kind]
         points = [at(values[3 * i], values[3 * i + 1]) for i in range(n)]
@@ -88,7 +93,8 @@ def read_layer(path):
     offset += width * height * 4
     regions = np.frombuffer(data, "u1", width * height, offset).reshape(height, width)
     # Rows run south to north; images run top to bottom.
-    return dict(version=version, origin=(ox, oz), pixel=pixel, heights=heights[::-1], regions=regions[::-1])
+    return dict(version=version, origin=(ox, oz), pixel=pixel, heights=heights[::-1], regions=(regions & 0x7F)[::-1],
+                water=(regions & 0x80).astype(bool)[::-1])
 
 
 def hillshade(heights, pixel_metres):
@@ -106,7 +112,7 @@ def region_panel(layer):
     regions, heights = layer["regions"], layer["heights"]
     palette = np.array([c for _, c in REGIONS], np.float64)
     rgb = palette[regions]
-    water = heights < 0
+    water = layer["water"]
     rgb[water] = WATER
     shade = hillshade(heights, layer["pixel"] / 10.0)
     rgb *= (0.55 + 0.6 * shade)[..., None]
@@ -166,7 +172,7 @@ def compose(layer, features, title, path):
         draw.text((x, 70 + h + 8), name, fill=(40, 40, 40), font=small)
     pixel_metres = layer["pixel"] / 10.0
     y = 70 + h + 40
-    for k, (name, color) in enumerate(REGIONS + [("水面（高程低于 0）", WATER)]):
+    for k, (name, color) in enumerate(REGIONS + [("水面", WATER)]):
         x = margin + (k % 4) * 210
         yy = y + (k // 4) * 30
         draw.rectangle([x, yy, x + 22, yy + 18], fill=color, outline=(40, 40, 40))
@@ -179,7 +185,7 @@ def compose(layer, features, title, path):
         xx, yy = x + k * 120, y + 56
         draw.ellipse([xx + 11 - mark, yy + 9 - mark, xx + 11 + mark, yy + 9 + mark], fill=color, outline=(255, 255, 255))
         draw.text((xx + 26, yy - 2), name + "（圈为范围）" * (k == 0), fill=(20, 20, 20), font=small)
-    for k, (name, color, width) in enumerate(LINKS + [("桥", BRIDGE, 4), ("隧道", TUNNEL, 3)]):
+    for k, (name, color, width) in enumerate(LINKS + [("桥", BRIDGE, 4), ("隧道", TUNNEL, 3), ("河流（中心线）", RIVER, 2)]):
         xx, yy = margin + 860 + (k % 3) * 130, y + (k // 3) * 30
         draw.line([(xx, yy + 9), (xx + 30, yy + 9)], fill=(90, 90, 90), width=width + 2)
         draw.line([(xx, yy + 9), (xx + 30, yy + 9)], fill=color, width=width)

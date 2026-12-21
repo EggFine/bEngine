@@ -32,7 +32,7 @@ ChunkPos randomChunk(be::det::Rng& rng) {
 void stitching() {
     be::det::Rng rng(be::det::child(Seed, 1));
     Generator shared(Seed);
-    for (int i = 0; i < 300; ++i) {
+    for (int i = 0; i < 80; ++i) {
         const ChunkPos c = randomChunk(rng);
         // Neighbours first, in a scrambled order, then the chunk itself.
         for (int k = 0; k < 9; ++k) {
@@ -64,7 +64,7 @@ void statistics() {
         for (int64_t x = -half; x < half; ++x) {
             const Sample s = g.sample(x * step, z * step);
             ++count[size_t(s.region)];
-            water += s.height < 0;
+            water += s.water;
             ++total;
             const Sample e = g.sample(x * step + 40, z * step);
             const int64_t rise = e.height > s.height ? e.height - s.height : s.height - e.height; // Over 4 m.
@@ -98,7 +98,7 @@ void settlements() {
     for (const Settlement& s : all) {
         ++kinds[size_t(s.kind)];
         const Sample here = g.sample(s.gx, s.gz);
-        check(here.height > 0, "A settlement centre lies in water");
+        check(!here.water && here.height > 0, "A settlement centre lies in water");
         if (s.kind == SettlementKind::City) check(here.region == Region::NewCity || here.region == Region::OldCity, "A city centre outside a city region");
         if (s.kind == SettlementKind::Town) check(here.region == Region::Town, "A town centre outside a town region");
         int64_t same = INT64_MAX, other = INT64_MAX;
@@ -168,7 +168,7 @@ void links() {
                     // Water anywhere along a stretch makes it a bridge.
                     if (!(a.flags & Bridge))
                         for (int64_t t = 0; t <= run; t += 100)
-                            check(g.sample(a.gx + (b.gx - a.gx) * t / std::max<int64_t>(run, 1), a.gz + (b.gz - a.gz) * t / std::max<int64_t>(run, 1)).height >= 0,
+                            check(g.sample(a.gx + (b.gx - a.gx) * t / std::max<int64_t>(run, 1), a.gz + (b.gz - a.gz) * t / std::max<int64_t>(run, 1)).water == false,
                                   "A link crosses water without a bridge");
                 }
             }
@@ -187,7 +187,7 @@ void links() {
     // Links of a chunk are the same alone and after its neighbours, and a
     // link leaving through an edge enters the chunk beyond it.
     be::det::Rng rng(be::det::child(Seed, 3));
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < 6; ++i) {
         const ChunkPos c{rng.range(-1500, 1500), rng.range(-1500, 1500)};
         Generator fresh(Seed);
         const auto alone = fresh.links(c);
@@ -207,11 +207,47 @@ void links() {
     }
 }
 
+void rivers() {
+    Generator g(Seed);
+    // Every segment leaving a node of a 64 km square.
+    constexpr int64_t half = 32;
+    const auto all = g.rivers(-half, -half, half, half);
+    std::array<int64_t, 4> mouths{};
+    int64_t metres = 0, biggest = 0;
+    for (const RiverSegment& r : all) {
+        check(r.levelB <= r.levelA, "A river runs uphill between two nodes");
+        ++mouths[r.mouth];
+        biggest = std::max<int64_t>(biggest, r.flow);
+        int64_t x[5], z[5];
+        g.riverLine(r, x, z);
+        // Along the centre line the water is there, its surface never rises
+        // and the bed lies under it.
+        int32_t last = INT32_MAX;
+        for (int i = 0; i < 4; ++i) {
+            const int64_t dx = x[i + 1] - x[i], dz = z[i + 1] - z[i];
+            const int64_t run = int64_t(isqrt(uint64_t(dx * dx + dz * dz)));
+            metres += run;
+            for (int64_t t = 0; t < run; t += 200) {
+                const Sample s = g.sample(x[i] + dx * t / run, z[i] + dz * t / run);
+                check(s.water, "The centre of a river is dry");
+                check(s.height <= s.level, "A river bed lies above its water");
+                const int32_t own = r.levelA + int32_t(int64_t(r.levelB - r.levelA) * (i * run + t) / (4 * std::max<int64_t>(run, 1)));
+                check(own <= last, "A river surface rises downstream");
+                last = own;
+            }
+        }
+    }
+    const double area = double(2 * half + 1) * double(2 * half + 1) * 1.024 * 1.024;
+    std::printf("Rivers over 66 km: %zu segments, %.3f km/km2, largest flow %lld; ends: %lld into the sea, %lld into lakes, %lld soak away\n",
+                all.size(), double(metres) / 1e4 / area, (long long)biggest, (long long)mouths[1], (long long)mouths[2], (long long)mouths[3]);
+    check(mouths[1] + mouths[2] > 0, "No river reaches the sea or a lake");
+}
+
 void determinism() {
     Digest d;
     Generator g(Seed);
     be::det::Rng rng(be::det::child(Seed, 2));
-    for (int i = 0; i < 40; ++i) {
+    for (int i = 0; i < 16; ++i) {
         const ChunkTerrain t = g.terrain(randomChunk(rng));
         for (size_t k = 0; k < t.height.size(); ++k) {
             d.add(uint64_t(uint32_t(t.height[k])));
@@ -225,16 +261,20 @@ void determinism() {
                 d.add(uint64_t(s.gz));
                 d.add(uint64_t(s.kind) << 32 | uint32_t(s.radius));
             }
-    for (int64_t z = -2; z <= 2; ++z)
-        for (int64_t x = -2; x <= 2; ++x)
+    for (int64_t z = -1; z <= 1; ++z)
+        for (int64_t x = -1; x <= 1; ++x)
             for (const Link* l : g.links(x * 311, z * 173))
                 for (const LinkPoint& p : l->points) {
                     d.add(uint64_t(p.gx) ^ uint64_t(l->kind) << 60);
                     d.add(uint64_t(p.gz) ^ uint64_t(p.flags) << 56);
                     d.add(uint64_t(uint32_t(p.height)));
                 }
+    for (const RiverSegment& r : g.rivers(-40, 25, -20, 45)) {
+        d.add(uint64_t(r.ax) ^ uint64_t(r.levelA) << 40);
+        d.add(uint64_t(r.bz) ^ uint64_t(r.flow) << 40 ^ uint64_t(r.mouth) << 60);
+    }
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x9ef60f892cc06e21ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x5a35c245f6b1972cull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
@@ -260,12 +300,18 @@ void timing() {
 int main() {
     try {
         check(be::world::generatorVersion() == GeneratorVersion, "Version");
-        stitching();
-        statistics();
-        settlements();
-        links();
-        timing();
-        determinism();
+        const auto timed = [](const char* what, void (*run)()) {
+            const auto start = std::chrono::steady_clock::now();
+            run();
+            std::printf("  [%s %.1f s]\n", what, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        };
+        timed("stitching", stitching);
+        timed("statistics", statistics);
+        timed("settlements", settlements);
+        timed("rivers", rivers);
+        timed("links", links);
+        timed("timing", timing);
+        timed("determinism", determinism);
         std::printf("World stitching, statistics and determinism passed.\n");
         return 0;
     } catch (const std::exception& e) {

@@ -13,7 +13,8 @@ namespace {
 using namespace be::world;
 
 // "BEWM", version, width, height, origin x and z, pixel size (decimetres),
-// then heights (int32 centimetres) and regions (uint8), rows south to north.
+// then heights (int32 centimetres) and regions (uint8, top bit set over
+// water), rows south to north.
 bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t cz, int width, int height, int64_t pixel) {
     std::vector<int32_t> heights(size_t(width) * size_t(height));
     std::vector<uint8_t> regions(heights.size());
@@ -22,7 +23,7 @@ bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t
         for (int x = 0; x < width; ++x) {
             const Sample s = g.sample(ox + x * pixel, oz + z * pixel);
             heights[size_t(z) * width + x] = s.height;
-            regions[size_t(z) * width + x] = uint8_t(s.region);
+            regions[size_t(z) * width + x] = uint8_t(uint8_t(s.region) | (s.water ? 0x80 : 0));
         }
     std::ofstream f(file, std::ios::binary);
     const int32_t head[4] = {0x4d574542, int32_t(GeneratorVersion), width, height};
@@ -36,7 +37,8 @@ bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t
 
 // One feature per line, positions in decimetres:
 // "settlement <kind> <x> <z> <radius>",
-// "link <kind> <points> (<x> <z> <flags>)...".
+// "link <kind> <points> (<x> <z> <flags>)...",
+// "river <width> <flow> <mouth> (<x> <z>)x5".
 bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t cz, int width, int height, int64_t pixel) {
     std::ofstream f(file);
     const int64_t x0 = cx - pixel * width / 2, z0 = cz - pixel * height / 2;
@@ -45,6 +47,14 @@ bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64
         for (int64_t x = floorDiv(x0, RegionCell) - 1; x <= floorDiv(x1, RegionCell) + 1; ++x)
             for (const Settlement& s : g.settlements(x, z))
                 f << "settlement " << int(s.kind) << ' ' << s.gx << ' ' << s.gz << ' ' << s.radius << '\n';
+    for (const RiverSegment& r : g.rivers(floorDiv(x0, RiverCell), floorDiv(z0, RiverCell), floorDiv(x1, RiverCell), floorDiv(z1, RiverCell)))
+    {
+        int64_t px[5], pz[5];
+        g.riverLine(r, px, pz);
+        f << "river " << r.width << ' ' << r.flow << ' ' << int(r.mouth);
+        for (int i = 0; i < 5; ++i) f << ' ' << px[i] << ' ' << pz[i];
+        f << '\n';
+    }
     for (int64_t z = floorDiv(z0, RegionCell) - 1; z <= floorDiv(z1, RegionCell) + 1; ++z)
         for (int64_t x = floorDiv(x0, RegionCell) - 1; x <= floorDiv(x1, RegionCell) + 1; ++x)
             for (const Link* l : g.links(x, z)) {

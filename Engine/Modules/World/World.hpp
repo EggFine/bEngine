@@ -3,6 +3,7 @@
 #include "Modules/World/Coord.hpp"
 
 #include <array>
+#include <climits>
 #include <cstdint>
 #include <string_view>
 #include <unordered_map>
@@ -16,7 +17,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 3;
+inline constexpr uint32_t GeneratorVersion = 4;
 uint32_t generatorVersion();
 
 enum class Region : uint8_t { Sea, NewCity, OldCity, Town, Suburb, Wasteland, Jungle };
@@ -51,6 +52,22 @@ struct Sample {
     int32_t height = 0;  // Centimetres.
     int32_t rugged = 0;  // Fixed point weight of hills and mountains, low in towns.
     int64_t edge = 0;    // Decimetres to the nearest region boundary.
+    bool water = false;  // Sea, lake or river.
+    int32_t level = 0;   // Centimetres: the water surface where `water` is set.
+    int32_t drain = 0;   // Centimetres: the broad shape of the land, without hills, that water follows.
+};
+
+// Rivers run between nodes of a lattice, each node draining to its lowest
+// neighbour, so streams merge and never split. Flow counts the sources
+// upstream of a node.
+inline constexpr int64_t RiverCell = 1024 * Decimetres;
+
+struct RiverSegment {
+    int64_t ax = 0, az = 0, bx = 0, bz = 0; // Downstream from a to b, decimetres.
+    int32_t levelA = 0, levelB = 0;         // Water surface in centimetres, never higher at b.
+    int32_t width = 0;                      // Decimetres.
+    int32_t flow = 0;
+    uint8_t mouth = 0;                      // At b: 0 river goes on, 1 sea, 2 lake, 3 soaks away.
 };
 
 enum class SettlementKind : uint8_t { City, Town, Village };
@@ -112,8 +129,28 @@ public:
     std::vector<const Link*> links(int64_t cellX, int64_t cellZ);
     // Links that pass through a chunk.
     std::vector<const Link*> links(ChunkPos);
+    // River segments leaving lattice nodes in [x0, x1] by [z0, z1], river cell units.
+    std::vector<RiverSegment> rivers(int64_t x0, int64_t z0, int64_t x1, int64_t z1);
+    // The centre line of a river segment: five points, ends on the nodes.
+    void riverLine(const RiverSegment&, int64_t (&x)[5], int64_t (&z)[5]) const;
 
 private:
+    // The ground before rivers carve it.
+    Sample relief(int64_t gx, int64_t gz);
+    struct RiverNode { int32_t level; int32_t flow; int8_t down; }; // down: direction, -1 pit, -2 sea.
+    int32_t nodeRelief(int64_t ix, int64_t iz);
+    int8_t downhill(int64_t ix, int64_t iz);
+    RiverNode riverNode(int64_t ix, int64_t iz);
+    const std::vector<int32_t>& flowBlock(int64_t bx, int64_t bz);
+    bool riverSegment(int64_t ix, int64_t iz, RiverSegment&);
+    struct RiverInfo {
+        bool flows = false;
+        RiverSegment segment;
+        int64_t x[5]{}, z[5]{};
+        int32_t lake = INT32_MIN; // Water level of a lake around the node.
+    };
+    const RiverInfo& riverInfo(int64_t ix, int64_t iz);
+
     struct Node { int64_t gx, gz; uint64_t key; SettlementKind kind; };
     struct Pair { LinkKind kind; Node a, b; };
     // Settlements of one link network within `reach` region cells.
@@ -126,6 +163,9 @@ private:
     std::unordered_map<uint64_t, std::vector<Settlement>> settlements_;
     std::unordered_map<uint64_t, std::vector<Pair>> pairs_;
     std::unordered_map<uint64_t, Link> routes_; // Element references stay valid as it grows.
+    std::unordered_map<uint64_t, int32_t> reliefs_;
+    std::unordered_map<uint64_t, std::vector<int32_t>> flows_;
+    std::unordered_map<uint64_t, RiverInfo> riverInfo_;
 };
 
 } // namespace be::world

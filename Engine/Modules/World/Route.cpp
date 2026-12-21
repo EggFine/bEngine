@@ -38,10 +38,14 @@ std::vector<LinkPoint> route(Generator& g, LinkKind kind, int64_t ax, int64_t az
         return (floorDiv(z + rule.step / 2, rule.step) - z0) * w + (floorDiv(x + rule.step / 2, rule.step) - x0);
     };
     const int64_t start = nearest(ax, az), goal = nearest(bx, bz);
+    // Heights with the lowest bit marking water.
     std::vector<int32_t> heights(size_t(w * h), INT32_MIN);
     const auto height = [&](int64_t i) {
         int32_t& v = heights[size_t(i)];
-        if (v == INT32_MIN) v = g.sample((x0 + i % w) * rule.step, (z0 + i / w) * rule.step).height;
+        if (v == INT32_MIN) {
+            const Sample s = g.sample((x0 + i % w) * rule.step, (z0 + i / w) * rule.step);
+            v = (s.height & ~1) | int32_t(s.water);
+        }
         return v;
     };
     const auto estimate = [&](int64_t i) { // Octile distance, never more than the true cost.
@@ -72,7 +76,7 @@ std::vector<LinkPoint> route(Generator& g, LinkKind kind, int64_t ax, int64_t az
             const int64_t permille = climb * 1000 / (run * 10); // Centimetres over centimetres.
             int64_t step = run + climb / 2;
             if (permille > grade) step += run * rule.steep * (permille - grade) / grade;
-            if (hn < 0 || hi < 0) step += run * rule.water;
+            if ((hn & 1) || (hi & 1)) step += run * rule.water;
             if (cost[size_t(i)] + step < cost[size_t(n)]) {
                 cost[size_t(n)] = cost[size_t(i)] + step;
                 parent[size_t(n)] = i;
@@ -102,7 +106,7 @@ std::vector<LinkPoint> profile(Generator& g, LinkKind kind, std::vector<LinkPoin
         const int64_t dx = points[i + 1].gx - points[i].gx, dz = points[i + 1].gz - points[i].gz;
         const int64_t span = int64_t(isqrt(uint64_t(dx * dx + dz * dz)));
         for (int64_t t = 0; t <= span; t += 10 * Metre)
-            if (g.sample(points[i].gx + dx * t / std::max<int64_t>(span, 1), points[i].gz + dz * t / std::max<int64_t>(span, 1)).height < 0)
+            if (g.sample(points[i].gx + dx * t / std::max<int64_t>(span, 1), points[i].gz + dz * t / std::max<int64_t>(span, 1)).water)
                 points[i].flags |= Bridge;
     }
     // The surface follows the ground as closely as the grade allows: a pass

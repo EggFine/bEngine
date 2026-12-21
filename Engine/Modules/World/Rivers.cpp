@@ -1,0 +1,183 @@
+#include "Modules/World/Noise.hpp"
+#include "Modules/World/World.hpp"
+
+#include <algorithm>
+
+namespace be::world {
+namespace {
+
+enum Key : uint64_t { Sources = 201, Meander };
+
+// A source counts at a node only if it lies at most this many steps upstream.
+// Any node's flow then depends on sources within that many nodes, so a block
+// of nodes can be computed alone.
+constexpr int MaxSteps = 48;
+constexpr int64_t Block = 16;
+constexpr int dxs[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dzs[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+
+// The water surface sits this far below the ground at a node.
+constexpr int32_t Sink = 200;
+// Hollows that fewer sources drain into soak the water up instead of filling.
+constexpr int32_t LakeFlow = 3;
+// How far from the water a river shapes its valley.
+constexpr int64_t Reach = 500 * Metre;
+
+constexpr int32_t widthFor(int32_t flow) { return int32_t(std::min<int64_t>(30 + 25 * int64_t(isqrt(uint64_t(flow) * 4)), 900)); }
+constexpr int32_t depthFor(int32_t flow) { return 100 + 25 * int32_t(isqrt(uint64_t(flow))); }
+
+int64_t nodeX(int64_t ix) { return ix * RiverCell; }
+
+} // namespace
+
+int32_t Generator::nodeRelief(int64_t ix, int64_t iz) {
+    const uint64_t key = cellKey(ix, iz);
+    if (const auto it = reliefs_.find(key); it != reliefs_.end()) return it->second;
+    const int32_t h = relief(nodeX(ix), nodeX(iz)).drain;
+    reliefs_.emplace(key, h);
+    return h;
+}
+
+int8_t Generator::downhill(int64_t ix, int64_t iz) {
+    const int64_t here = nodeRelief(ix, iz);
+    if (here < 0) return -2;
+    int8_t best = -1;
+    int64_t steepest = 0;
+    for (int k = 0; k < 8; ++k) {
+        // Drop over distance, compared without division: diagonals are longer.
+        const int64_t drop = (here - nodeRelief(ix + dxs[k], iz + dzs[k])) * (k < 4 ? 14142 : 10000);
+        if (drop > steepest) steepest = drop, best = int8_t(k);
+    }
+    return best;
+}
+
+const std::vector<int32_t>& Generator::flowBlock(int64_t bx, int64_t bz) {
+    const uint64_t key = cellKey(bx, bz);
+    if (const auto it = flows_.find(key); it != flows_.end()) return it->second;
+    std::vector<int32_t> flow(size_t(Block * Block), 0);
+    const int64_t x0 = bx * Block, z0 = bz * Block;
+    for (int64_t sz = z0 - MaxSteps; sz < z0 + Block + MaxSteps; ++sz)
+        for (int64_t sx = x0 - MaxSteps; sx < x0 + Block + MaxSteps; ++sx) {
+            // Springs rise in the hills, more of them where the ground is high.
+            const int32_t h = nodeRelief(sx, sz);
+            if (h < 4000 || !det::Rng(det::child(det::child(seed_, Sources), sx, sz)).chance(h > 20000 ? 2 : 1, 5)) continue;
+            int64_t x = sx, z = sz;
+            for (int step = 0; step <= MaxSteps; ++step) {
+                if (x >= x0 && x < x0 + Block && z >= z0 && z < z0 + Block) ++flow[size_t((z - z0) * Block + (x - x0))];
+                const int8_t d = downhill(x, z);
+                if (d < 0) break;
+                x += dxs[d], z += dzs[d];
+            }
+        }
+    return flows_.emplace(key, std::move(flow)).first->second;
+}
+
+Generator::RiverNode Generator::riverNode(int64_t ix, int64_t iz) {
+    const int64_t bx = floorDiv(ix, Block), bz = floorDiv(iz, Block);
+    const int32_t flow = flowBlock(bx, bz)[size_t((iz - bz * Block) * Block + (ix - bx * Block))];
+    const int32_t h = nodeRelief(ix, iz);
+    // Ground falls along every path, so the level does too.
+    return {h < 0 ? 0 : std::max(h - Sink, 0), flow, downhill(ix, iz)};
+}
+
+bool Generator::riverSegment(int64_t ix, int64_t iz, RiverSegment& out) {
+    const RiverNode a = riverNode(ix, iz);
+    if (a.flow == 0 || a.down < 0) return false;
+    const int64_t jx = ix + dxs[a.down], jz = iz + dzs[a.down];
+    const RiverNode b = riverNode(jx, jz);
+    out = {nodeX(ix), nodeX(iz), nodeX(jx), nodeX(jz), a.level, std::min(a.level, b.level), widthFor(a.flow), a.flow, 0};
+    if (b.down == -2) out.mouth = 1;
+    else if (b.down == -1) out.mouth = b.flow >= LakeFlow ? 2 : 3;
+    return true;
+}
+
+std::vector<RiverSegment> Generator::rivers(int64_t x0, int64_t z0, int64_t x1, int64_t z1) {
+    std::vector<RiverSegment> out;
+    RiverSegment s;
+    for (int64_t z = z0; z <= z1; ++z)
+        for (int64_t x = x0; x <= x1; ++x)
+            if (riverSegment(x, z, s)) out.push_back(s);
+    return out;
+}
+
+// The polyline of a segment: its ends stay on the nodes so rivers join, and
+// three inner points swing sideways so the river meanders.
+static void meanders(uint64_t seed, const RiverSegment& s, int64_t (&px)[5], int64_t (&pz)[5]) {
+    const int64_t dx = s.bx - s.ax, dz = s.bz - s.az;
+    for (int i = 0; i <= 4; ++i) {
+        px[i] = s.ax + dx * i / 4;
+        pz[i] = s.az + dz * i / 4;
+        if (i == 0 || i == 4) continue;
+        // Sideways by up to a sixth of the length, smooth along the river.
+        const int64_t swing = valueNoise(det::child(seed, Meander), px[i], pz[i], 700 * Metre) / 6;
+        px[i] += -dz * swing / One;
+        pz[i] += dx * swing / One;
+    }
+}
+
+void Generator::riverLine(const RiverSegment& s, int64_t (&x)[5], int64_t (&z)[5]) const { meanders(seed_, s, x, z); }
+
+const Generator::RiverInfo& Generator::riverInfo(int64_t ix, int64_t iz) {
+    const uint64_t key = cellKey(ix, iz);
+    if (const auto it = riverInfo_.find(key); it != riverInfo_.end()) return it->second;
+    RiverInfo info;
+    info.flows = riverSegment(ix, iz, info.segment);
+    if (info.flows) meanders(seed_, info.segment, info.x, info.z);
+    // A river that ends in a hollow fills it up to halfway to the lowest rim.
+    const RiverNode n = riverNode(ix, iz);
+    if (n.down == -1 && n.flow >= LakeFlow) {
+        int32_t rim = INT32_MAX;
+        for (int k = 0; k < 8; ++k) rim = std::min(rim, nodeRelief(ix + dxs[k], iz + dzs[k]));
+        info.lake = nodeRelief(ix, iz) + (rim - nodeRelief(ix, iz)) / 2;
+    }
+    return riverInfo_.emplace(key, info).first->second;
+}
+
+Sample Generator::sample(int64_t gx, int64_t gz) {
+    Sample out = relief(gx, gz);
+    const int64_t ix = floorDiv(gx, RiverCell), iz = floorDiv(gz, RiverCell);
+    for (int64_t nz = iz - 1; nz <= iz + 2; ++nz)
+        for (int64_t nx = ix - 1; nx <= ix + 2; ++nx) {
+            const RiverInfo& info = riverInfo(nx, nz);
+            if (info.lake != INT32_MIN) {
+                const int64_t ex = gx - nodeX(nx), ez = gz - nodeX(nz);
+                if (ex * ex + ez * ez <= RiverCell * RiverCell * 2 && out.height < info.lake) {
+                    if (!out.water || info.lake < out.level) out.level = info.lake;
+                    out.water = true;
+                }
+            }
+            if (!info.flows) continue;
+            const RiverSegment& s = info.segment;
+            // Nearest point on the polyline, and how far along it lies.
+            int64_t best = INT64_MAX, along = 0;
+            for (int i = 0; i < 4; ++i) {
+                const int64_t ex = info.x[i + 1] - info.x[i], ez = info.z[i + 1] - info.z[i];
+                const int64_t len2 = ex * ex + ez * ez;
+                const int64_t t = len2 ? std::clamp<int64_t>(((gx - info.x[i]) * ex + (gz - info.z[i]) * ez) * One / len2, 0, One) : 0;
+                const int64_t cx = info.x[i] + ex * t / One, cz = info.z[i] + ez * t / One;
+                const int64_t d2 = (gx - cx) * (gx - cx) + (gz - cz) * (gz - cz);
+                if (d2 < best) best = d2, along = i * One + t;
+            }
+            const int64_t half = s.width / 2;
+            const int64_t d = int64_t(isqrt(uint64_t(best)));
+            if (d >= half + Reach) continue;
+            const int32_t level = s.levelA + int32_t(int64_t(s.levelB - s.levelA) * along / (4 * One));
+            if (d <= half) {
+                // A rounded bed under the water.
+                const int64_t t = half ? d * One / half : 0;
+                const int64_t bed = level - int64_t(depthFor(s.flow)) * (One - (t * t >> 16)) / One;
+                if (bed < out.height) out.height = int32_t(bed);
+                if (!out.water || level < out.level) out.level = level;
+                out.water = true;
+            } else {
+                // Banks rise at 15 % from the water. Higher ground is pulled
+                // down towards them, fully at the water and not at all at
+                // `Reach`, so the valley meets the land without a step.
+                const int64_t b = d - half;
+                const int64_t bank = level + b * 3 / 2;
+                if (bank < out.height) out.height -= int32_t((out.height - bank) * (Reach - b) / Reach);
+            }
+        }
+    return out;
+}
+
+} // namespace be::world

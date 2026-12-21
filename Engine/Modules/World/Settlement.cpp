@@ -17,6 +17,21 @@ bool outranks(const Site& a, int64_t ax, int64_t az, const Site& b, int64_t bx, 
 
 } // namespace
 
+// The dry point nearest to a site, searched on rings 150 m apart: a river
+// through the middle of a town moves its centre to one bank.
+static void dry(Generator& g, int64_t& x, int64_t& z) {
+    constexpr int dxs[8] = {1, 1, 0, -1, -1, -1, 0, 1}, dzs[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+    if (!g.sample(x, z).water) return;
+    for (int64_t ring = 1; ring <= 8; ++ring)
+        for (int k = 0; k < 8; ++k) {
+            const int64_t cx = x + dxs[k] * ring * 150 * Metre, cz = z + dzs[k] * ring * 150 * Metre;
+            if (!g.sample(cx, cz).water) {
+                x = cx, z = cz;
+                return;
+            }
+        }
+}
+
 const std::vector<Settlement>& Generator::settlements(int64_t cx, int64_t cz) {
     const uint64_t key = cellKey(cx, cz);
     if (const auto it = settlements_.find(key); it != settlements_.end()) return it->second;
@@ -35,10 +50,14 @@ const std::vector<Settlement>& Generator::settlements(int64_t cx, int64_t cz) {
                 ++around;
                 if (outranks(other, cx + dx, cz + dz, own, cx, cz)) centre = false;
             }
-        if (centre) out.push_back({own.gx, own.gz, SettlementKind::City, int32_t((1500 + 350 * around) * Metre), 0, cx, cz});
+        int64_t x = own.gx, z = own.gz;
+        dry(*this, x, z);
+        if (centre) out.push_back({x, z, SettlementKind::City, int32_t((1500 + 350 * around) * Metre), 0, cx, cz});
     } else if (own.region == Region::Town) {
         det::Rng rng(det::child(det::child(seed_, Villages), cx, cz));
-        out.push_back({own.gx, own.gz, SettlementKind::Town, int32_t(rng.range(450, 800) * Metre), 0, cx, cz});
+        int64_t x = own.gx, z = own.gz;
+        dry(*this, x, z);
+        out.push_back({x, z, SettlementKind::Town, int32_t(rng.range(450, 800) * Metre), 0, cx, cz});
     }
     if (rural(own.region)) {
         // Villages keep a seventh of a cell from its border, so two villages of
@@ -51,7 +70,7 @@ const std::vector<Settlement>& Generator::settlements(int64_t cx, int64_t cz) {
             const int64_t z = cz * RegionCell + margin + rng.below(uint32_t(spread));
             const int32_t radius = int32_t(rng.range(120, 260) * Metre);
             const Sample s = sample(x, z);
-            if (!rural(s.region) || s.height < 200 || s.height > 35000 || s.edge < radius) continue;
+            if (!rural(s.region) || s.water || s.height < 200 || s.height > 35000 || s.edge < radius) continue;
             // People settle on gentle ground: at most an 8 % rise over 50 m.
             const Sample e = sample(x + 50 * Metre, z), n = sample(x, z + 50 * Metre);
             const int32_t de = e.height - s.height, dn = n.height - s.height;
