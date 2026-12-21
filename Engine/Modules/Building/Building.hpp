@@ -114,11 +114,16 @@ struct Floor {
     std::vector<Furniture> furniture;
 };
 
+struct RoomRef {
+    int32_t floor = 0, room = -1;
+};
+
+// A household may span floors, as a self-built house does, with its own stair.
 struct Household {
     int32_t floor = 0;
-    int32_t entrance = -1; // Door index on that floor.
+    int32_t entrance = -1; // Door index on that floor, from a shared space or the street.
     uint64_t seed = 0;
-    std::vector<int32_t> rooms;
+    std::vector<RoomRef> rooms;
 };
 
 // A stair flight from a room on `floor` to a room on the floor above.

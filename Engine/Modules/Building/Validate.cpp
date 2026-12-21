@@ -1,6 +1,7 @@
 #include "Modules/Building/Validate.hpp"
 
 #include "Modules/Building/Space.hpp"
+#include "Modules/Building/Routes.hpp"
 
 #include <algorithm>
 #include <format>
@@ -89,96 +90,6 @@ void checkRooms(const Building& b, const Floor& f, Report& rep) {
             lit = lit || (wall.exterior() && touches(wall, int32_t(i)));
         }
         if (!lit) rep.add(Rule::Window, std::format("floor {} {} {} has no outside window", f.level, name(t), i));
-    }
-}
-
-// Walks from the entrance through doors between rooms of the same flat only,
-// so a room reachable just through a neighbour's flat still fails.
-void checkReach(const Building& b, Report& rep) {
-    for (size_t h = 0; h < b.households.size(); ++h) {
-        const Household& hh = b.households[h];
-        if (hh.floor < 0 || hh.floor >= int32_t(b.floors.size())) {
-            rep.add(Rule::Reach, std::format("household {} on a missing floor", h));
-            continue;
-        }
-        const Floor& f = b.floors[size_t(hh.floor)];
-        if (hh.entrance < 0 || hh.entrance >= int32_t(f.doors.size())) {
-            rep.add(Rule::Reach, std::format("household {} has no entrance", h));
-            continue;
-        }
-        const Door& in = f.doors[size_t(hh.entrance)];
-        const int32_t start = in.to, rooms = int32_t(f.rooms.size());
-        const bool fromShared = in.from >= 0 && in.from < rooms && f.rooms[size_t(in.from)].household < 0;
-        if (start < 0 || start >= rooms || f.rooms[size_t(start)].household != int32_t(h) || !fromShared) {
-            rep.add(Rule::Reach, std::format("household {} entrance does not lead in from a shared space", h));
-            continue;
-        }
-        std::vector<char> seen(f.rooms.size(), 0);
-        std::vector<int32_t> open{start};
-        seen[size_t(start)] = 1;
-        while (!open.empty()) {
-            const int32_t at = open.back();
-            open.pop_back();
-            for (const Door& d : f.doors) {
-                const int32_t next = d.from == at ? d.to : d.to == at ? d.from : Outside;
-                if (next < 0 || next >= rooms || seen[size_t(next)] || f.rooms[size_t(next)].household != int32_t(h)) continue;
-                seen[size_t(next)] = 1;
-                open.push_back(next);
-            }
-        }
-        for (int32_t r : hh.rooms)
-            if (r < 0 || r >= int32_t(f.rooms.size()))
-                rep.add(Rule::Reach, std::format("household {} lists a missing room {}", h, r));
-            else if (!seen[size_t(r)])
-                rep.add(Rule::Reach, std::format("household {} {} {} unreachable", h, name(f.rooms[size_t(r)].type), r));
-    }
-}
-
-// Walks the shared spaces from the street doors, across floors by stair
-// flights. Flats are not crossed: a stair reached only through a flat fails.
-void checkStoreys(const Building& b, Report& rep) {
-    std::vector<std::vector<char>> seen(b.floors.size());
-    for (size_t i = 0; i < b.floors.size(); ++i) seen[i].assign(b.floors[i].rooms.size(), 0);
-    std::vector<std::pair<int32_t, int32_t>> open;
-    auto visit = [&](int32_t floor, int32_t room) {
-        if (room < 0 || floor < 0 || floor >= int32_t(b.floors.size())) return;
-        const Floor& f = b.floors[size_t(floor)];
-        if (room >= int32_t(f.rooms.size()) || f.rooms[size_t(room)].household >= 0) return;
-        if (!seen[size_t(floor)][size_t(room)]) open.push_back({floor, room});
-        seen[size_t(floor)][size_t(room)] = 1;
-    };
-    if (b.floors.empty()) return;
-    for (int32_t door : b.entrances) {
-        const Floor& ground = b.floors[0];
-        if (door < 0 || door >= int32_t(ground.doors.size())) continue;
-        const Door& d = ground.doors[size_t(door)];
-        if (d.from == Outside || d.to == Outside) visit(0, d.from == Outside ? d.to : d.from);
-    }
-    while (!open.empty()) {
-        const auto [floor, room] = open.back();
-        open.pop_back();
-        for (const Door& d : b.floors[size_t(floor)].doors) {
-            if (d.from == room) visit(floor, d.to);
-            if (d.to == room) visit(floor, d.from);
-        }
-        for (const Flight& s : b.flights) {
-            if (s.floor == floor && s.lower == room) visit(floor + 1, s.upper);
-            if (s.floor + 1 == floor && s.upper == room) visit(floor - 1, s.lower);
-        }
-    }
-    for (size_t i = 0; i < b.floors.size(); ++i) {
-        bool any = false;
-        for (char c : seen[i]) any = any || c;
-        if (!any) rep.add(Rule::Storey, std::format("floor {} cannot be reached by stairs", i));
-    }
-    for (size_t h = 0; h < b.households.size(); ++h) {
-        const Household& hh = b.households[h];
-        if (hh.floor < 0 || hh.floor >= int32_t(b.floors.size())) continue;
-        const Floor& f = b.floors[size_t(hh.floor)];
-        if (hh.entrance < 0 || hh.entrance >= int32_t(f.doors.size())) continue;
-        const int32_t from = f.doors[size_t(hh.entrance)].from;
-        if (from < 0 || from >= int32_t(f.rooms.size()) || !seen[size_t(hh.floor)][size_t(from)])
-            rep.add(Rule::Storey, std::format("household {} front door cannot be reached from the street", h));
     }
 }
 

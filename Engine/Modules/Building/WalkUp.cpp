@@ -198,7 +198,7 @@ void storey(Building& b, const Design& d, const Request& req, int32_t level, int
     }
     for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r) {
         const Room& room = f.rooms[size_t(r)];
-        if (room.household >= 0) b.households[size_t(room.household)].rooms.push_back(r);
+        if (room.household >= 0) b.households[size_t(room.household)].rooms.push_back({level, r});
         if (room.type == RoomType::Stair && level == 0) continue;
         if (const int32_t w = windowWidth(room.type)) addWindow(f, r, w);
     }
