@@ -92,7 +92,84 @@ std::vector<LinkPoint> route(Generator& g, LinkKind kind, int64_t ax, int64_t az
     }
     points.push_back({ax, az, 0, 0});
     std::ranges::reverse(points);
-    return profile(g, kind, std::move(points));
+    return profile(g, kind, smooth(g, kind, std::move(points)));
+}
+
+namespace {
+
+struct Ground { int32_t height; bool water; };
+Ground ground(Generator& g, int64_t x, int64_t z) {
+    const Sample s = g.sample(x, z);
+    return {s.height, s.water};
+}
+
+// How far the ground may stray from a straight run before the run needs a
+// bend: a road takes a cutting or bank of this depth rather than a kink.
+constexpr int32_t Straying[LinkKindCount] = {500, 300, 300};
+
+// A straight run from a to b can replace the lattice path between them when
+// it climbs within the grade limit, the ground under it stays near a straight
+// slope, and it meets water only where the path did.
+bool straight(Generator& g, LinkKind kind, const LinkPoint& a, const LinkPoint& b, bool wetPath) {
+    const int64_t dx = b.gx - a.gx, dz = b.gz - a.gz;
+    const int64_t run = std::max<int64_t>(1, int64_t(isqrt(uint64_t(dx * dx + dz * dz))));
+    const Ground ga = ground(g, a.gx, a.gz), gb = ground(g, b.gx, b.gz);
+    if (int64_t(std::abs(gb.height - ga.height)) * 1000 > int64_t(MaxGrade[int(kind)]) * run * 10) return false;
+    for (int64_t t = 250; t < run; t += 250) {
+        const Ground s = ground(g, a.gx + dx * t / run, a.gz + dz * t / run);
+        if (s.water && !wetPath) return false;
+        const int64_t line = ga.height + (int64_t(gb.height) - ga.height) * t / run;
+        if (std::abs(s.height - line) > Straying[int(kind)]) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+std::vector<LinkPoint> smooth(Generator& g, LinkKind kind, std::vector<LinkPoint> path) {
+    if (path.size() < 3) return path;
+    // Pull the string: from each kept point, the furthest lattice point that a
+    // straight run can reach.
+    std::vector<bool> wet(path.size());
+    for (size_t i = 0; i < path.size(); ++i) wet[i] = ground(g, path[i].gx, path[i].gz).water;
+    std::vector<LinkPoint> kept{path.front()};
+    for (size_t i = 0; i + 1 < path.size();) {
+        size_t best = i + 1;
+        bool wetPath = wet[i] || wet[i + 1];
+        // Look a little past the first failure: a run blocked by one bump can
+        // succeed further on.
+        for (size_t j = i + 2, misses = 0; j < path.size() && misses < 4; ++j) {
+            wetPath = wetPath || wet[j];
+            if (straight(g, kind, path[i], path[j], wetPath)) best = j, misses = 0;
+            else ++misses;
+        }
+        kept.push_back(path[best]);
+        i = best;
+    }
+    // Cut each corner three times (Chaikin), which rounds the bends into
+    // curves. A cut that would put the road in water keeps the corner.
+    for (int round = 0; round < 3; ++round) {
+        std::vector<LinkPoint> next{kept.front()};
+        for (size_t i = 1; i + 1 < kept.size(); ++i) {
+            const LinkPoint &p = kept[i - 1], &c = kept[i], &n = kept[i + 1];
+            const LinkPoint in{c.gx + (p.gx - c.gx) / 4, c.gz + (p.gz - c.gz) / 4, 0, 0};
+            const LinkPoint out{c.gx + (n.gx - c.gx) / 4, c.gz + (n.gz - c.gz) / 4, 0, 0};
+            if (!ground(g, c.gx, c.gz).water && (ground(g, in.gx, in.gz).water || ground(g, out.gx, out.gz).water)) next.push_back(c);
+            else next.push_back(in), next.push_back(out);
+        }
+        next.push_back(kept.back());
+        kept = std::move(next);
+    }
+    // Points every 50 m at most, so the surface follows the ground closely.
+    std::vector<LinkPoint> dense{kept.front()};
+    for (size_t i = 1; i < kept.size(); ++i) {
+        const LinkPoint &a = kept[i - 1], &b = kept[i];
+        const int64_t dx = b.gx - a.gx, dz = b.gz - a.gz;
+        const int64_t run = int64_t(isqrt(uint64_t(dx * dx + dz * dz)));
+        const int64_t pieces = std::max<int64_t>(1, (run + 499) / 500);
+        for (int64_t k = 1; k <= pieces; ++k) dense.push_back({a.gx + dx * k / pieces, a.gz + dz * k / pieces, 0, 0});
+    }
+    return dense;
 }
 
 std::vector<LinkPoint> profile(Generator& g, LinkKind kind, std::vector<LinkPoint> points) {

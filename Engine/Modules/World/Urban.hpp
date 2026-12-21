@@ -45,11 +45,27 @@ std::string_view name(BuildingType);
 // Fixed point unit vectors: Unit is length one.
 inline constexpr int32_t Unit = 1 << 14;
 
-// Sides of a plot, as bits of `Plot::frontage`.
+// Sides of a plot, as bits of `Plot::frontage`. Seen from the street, Right
+// is the end towards +dir and Left the end towards -dir.
 enum PlotSide : uint8_t { Front = 1, Right = 2, Back = 4, Left = 8 };
+
+// The side whose outward normal points furthest south (towards -Z). Ties go
+// to the first of front, right, back, left.
+constexpr PlotSide southSide(int32_t dirX, int32_t dirZ) {
+    // Z of the outward normals: front (dirZ, -dirX), right (dirX, dirZ),
+    // back (-dirZ, dirX), left (-dirX, -dirZ).
+    const int32_t z[4] = {-dirX, dirZ, dirX, -dirZ};
+    int best = 0;
+    for (int k = 1; k < 4; ++k)
+        if (z[k] < z[best]) best = k;
+    return PlotSide(1 << best);
+}
+static_assert(southSide(Unit, 0) == Front && southSide(-Unit, 0) == Back && southSide(0, -Unit) == Right);
 
 // A rectangle in world decimetres. The front faces along `-normal`, where
 // normal = (-dirZ, dirX); width runs along (dirX, dirZ) and depth inwards.
+// The building with everything on it, balconies and the arcade of a
+// shophouse included, stays inside the rectangle.
 struct Plot {
     int64_t gx = 0, gz = 0;         // Centre.
     int32_t dirX = Unit, dirZ = 0;  // Along the front, length `Unit`.
@@ -59,6 +75,9 @@ struct Plot {
     BuildingType building = BuildingType::None;
     int32_t height = 0;             // Centimetres: ground at the centre.
     uint64_t seed = 0;              // For the building generator.
+    // The side facing most nearly south, for living rooms and balconies in a
+    // southern climate. One PlotSide bit.
+    uint8_t south = Front;
     friend bool operator==(const Plot&, const Plot&) = default;
 };
 

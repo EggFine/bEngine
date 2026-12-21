@@ -18,7 +18,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 6;
+inline constexpr uint32_t GeneratorVersion = 7;
 uint32_t generatorVersion();
 
 enum class Region : uint8_t { Sea, NewCity, OldCity, Town, Suburb, Wasteland, Jungle };

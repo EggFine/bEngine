@@ -12,6 +12,9 @@ namespace be::world {
 // every machine finds the same line.
 std::vector<LinkPoint> route(Generator&, LinkKind, int64_t ax, int64_t az, int64_t bx, int64_t bz);
 
+// Straightens a lattice path where the ground allows and rounds its bends.
+std::vector<LinkPoint> smooth(Generator&, LinkKind, std::vector<LinkPoint> path);
+
 // Surface heights within the grade limit, bridges over water and tunnels
 // under high ground for a line of points.
 std::vector<LinkPoint> profile(Generator&, LinkKind, std::vector<LinkPoint> points);

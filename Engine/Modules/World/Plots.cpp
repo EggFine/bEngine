@@ -12,7 +12,7 @@ struct Size { int32_t minWidth, maxWidth, minDepth, maxDepth, gap; bool whole; }
 Size sizeOf(BuildingType b) {
     switch (b) {
     case BuildingType::WalkUp: return {180, 300, 140, 200, 60, false};
-    case BuildingType::Shophouse: return {45, 80, 140, 220, 0, false};
+    case BuildingType::Shophouse: return {45, 80, 160, 240, 0, false}; // Includes the arcade over the pavement.
     case BuildingType::SelfBuilt: return {80, 140, 100, 160, 20, false};
     case BuildingType::Tower: return {260, 340, 220, 280, 220, false};
     case BuildingType::Office: return {300, 500, 250, 400, 120, false};
@@ -56,6 +56,7 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, uint64_t seed
     for (int i = 0; i < 4; ++i) room[i] = std::min(sides[(i + 1) % 4].len, sides[(i + 3) % 4].len);
     const auto finish = [&](Plot p, BuildingType b) {
         p.use = use, p.building = b, p.seed = rng.next();
+        p.south = southSide(p.dirX, p.dirZ);
         if (b == BuildingType::WalkUp && use == LandUse::Mixed) p.use = LandUse::Residential;
         out.push_back(p);
     };

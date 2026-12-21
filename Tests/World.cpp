@@ -144,7 +144,7 @@ void links() {
     // Every link owned by a 21 by 21 cell window, about 65 km on a side.
     constexpr int64_t cells = 10;
     std::array<int64_t, LinkKindCount> count{}, metres{};
-    int64_t bridges = 0, tunnels = 0, steepest = 0, inDistricts = 0, totalPoints = 0;
+    int64_t bridges = 0, tunnels = 0, steepest = 0, inDistricts = 0, totalPoints = 0, latticeMetres = 0;
     Unions roads;
     std::vector<uint64_t> inner;
     for (int64_t z = -cells; z <= cells; ++z)
@@ -163,6 +163,9 @@ void links() {
                     const LinkPoint &a = l->points[i], &b = l->points[i + 1];
                     const int64_t run = length(a, b);
                     metres[size_t(l->kind)] += run;
+                    // Runs along the search lattice: east, north or diagonal.
+                    const int64_t ex = b.gx - a.gx, ez = b.gz - a.gz;
+                    if (ex == 0 || ez == 0 || ex == ez || ex == -ez) latticeMetres += run;
                     bridges += (a.flags & Bridge) && !(i && (l->points[i - 1].flags & Bridge));
                     tunnels += (a.flags & Tunnel) && !(i && (l->points[i - 1].flags & Tunnel));
                     // Grade in parts per thousand, centimetres over centimetres.
@@ -188,6 +191,9 @@ void links() {
                 (long long)apart, inner.size());
     check(apart == 0, "Settlements are not all connected by road");
     std::printf("Link vertices inside built districts after trimming the ends: %lld of %lld\n", (long long)inDistricts, (long long)totalPoints);
+    const int64_t allMetres = metres[0] + metres[1] + metres[2];
+    std::printf("Link length running exactly along lattice directions: %.1f%%\n", 100.0 * double(latticeMetres) / double(allMetres));
+    check(latticeMetres * 4 < allMetres, "Most links still follow the search lattice");
 
     // Links of a chunk are the same alone and after its neighbours, and a
     // link leaving through an edge enters the chunk beyond it.
@@ -454,7 +460,7 @@ void determinism() {
     }
     check(hashedPlots > 1000, "The digest covers too few plots");
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x780a7dd24ae014b8ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0xa72bb6ad52a7c24cull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
