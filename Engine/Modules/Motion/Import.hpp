@@ -1,0 +1,60 @@
+#pragma once
+
+#include "Modules/Motion/Motion.hpp"
+
+// Turns recorded motion into library frames, offline: reads BVH, moves it onto
+// another skeleton, and works out where the character stands and which feet
+// carry it.
+namespace be::motion {
+
+// A recording as captured. The pelvis is in world space here.
+struct Recording {
+    Skeleton skeleton;
+    std::vector<Pose> poses;
+    float rate = 60;
+};
+// `metres` is the length of one unit in the file. Throws on malformed text.
+Recording readBvh(std::string_view text, float metres);
+
+// Which source joint drives a target joint. With `aim`, the limb is first
+// turned from the target's rest direction, towards its joint `aim`, onto the
+// source's rest direction towards `sourceAim`: that is what reconciles an
+// A-pose body with a T-pose recording. Without it the two rest poses are taken
+// to mean the same posture. Target joints left out keep their rest rotation.
+struct BonePair {
+    std::string target, source;
+    std::string aim, sourceAim;
+    Quat extra; // Applied to the target limb first, in the character's axes, to correct its roll.
+};
+
+class Retarget {
+public:
+    Retarget(const Skeleton& source, const Skeleton& target, std::span<const BonePair> pairs);
+    Pose apply(const Pose& source) const;
+    float scale() const { return ratio; } // Target leg length over source leg length.
+
+private:
+    struct Link {
+        int source = -1;
+        Quat align;
+    };
+    const Skeleton from, to;
+    std::vector<Link> links;
+    float ratio = 1;
+};
+
+struct ConvertSettings {
+    float rate = 30;                        // Frames per second to store.
+    float turn = 0;                         // Radians from the source's forward to +Z.
+    std::string leftFoot, rightFoot;        // Target joints at the ankles.
+    std::string leftToe, rightToe;          // Target joints at the balls of the feet.
+    float contactSpeed = .25f;              // Metres per second below which a low foot stands.
+    float contactHeight = .06f;             // Metres above its lowest ordinary height.
+    float smoothing = .2f;                  // Seconds over which the path under the pelvis is smoothed.
+    float begin = 0, end = 1e9f;            // Seconds of the recording to keep.
+    bool mirror = false;                    // Swap left and right: joints ending in _l and _r.
+};
+// The recording on the target skeleton, stood on the ground at height zero.
+std::vector<Frame> convert(const Recording&, const Skeleton& target, const Retarget&, const ConvertSettings&);
+
+} // namespace be::motion
