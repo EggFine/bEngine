@@ -115,7 +115,7 @@ House house(det::Rng& village, det::Rng& rng, const Plot& plot, Mode mode) {
 }
 
 struct Layout {
-    int32_t stair = -1, middle = -1, arcade = -1, nook = -1;
+    int32_t stair = -1, middle = -1, arcade = -1, nook = -1, ante = -1;
     std::vector<int32_t> front, back;
     Rect shaft;
 };
@@ -138,19 +138,29 @@ Layout storey(Floor& f, const House& h, int32_t level, int32_t ox, int32_t oy, i
     const int32_t stairFrom = passage ? oy + h.arcade : yf;
     l.stair = addRoom(f, RoomType::Stair, h.tenement ? -1 : ground ? upper : owner, {ox, stairFrom, cx, yb});
     if (!ground && passage && h.arcade) l.nook = addRoom(f, RoomType::Storage, owner, {ox, oy, cx, stairFrom});
-    // Front row.
+    // Front row. Upstairs in a shophouse it reaches over the arcade; too deep
+    // for its street windows, it parts into rooms on the street and an
+    // anteroom behind them that leads to them, with a store room off it.
     int32_t x = passage ? cx : ox;
+    const int32_t from = x;
+    const int32_t part = !ground && h.arcade && yf - start > 5700 ? std::max(start + 3600, yf - 3000) : yf;
     const std::vector<int32_t>& bays = ground ? h.frontBays : h.upperBays;
     for (size_t i = 0; i < bays.size(); ++i) {
         RoomType type = RoomType::Bedroom;
         if (ground && h.shop) type = RoomType::Shop;
         else if (i == (bays.size() == 3 ? 1 : 0) && (ground || level == 1 || h.tenement)) type = RoomType::Living;
-        l.front.push_back(addRoom(f, type, owner, {x, start, x + bays[i], yf}));
+        l.front.push_back(addRoom(f, type, owner, {x, start, x + bays[i], part}));
         x += bays[i];
+    }
+    if (part < yf) {
+        // Every front room meets the anteroom beside the store room along 1.3 m.
+        const int32_t store = h.middle > 0 && bays.back() - 1300 >= 1200 && x1 - from >= 5400 ? std::min(2000, bays.back() - 1300) : 0;
+        l.ante = addRoom(f, RoomType::Hall, owner, {from, part, x1 - store, yf});
+        if (store) l.front.push_back(addRoom(f, RoomType::Storage, owner, {x1 - store, part, x1, yf}));
     }
     // Middle row: the main room downstairs, a hall upstairs. Without one the
     // front room is the way in and the back rooms open off it.
-    l.middle = h.middle ? addRoom(f, ground ? RoomType::Dining : RoomType::Hall, owner, {cx, yf, x1, ym}) : l.front[0];
+    l.middle = h.middle ? addRoom(f, ground ? RoomType::Dining : RoomType::Hall, owner, {cx, yf, x1, ym}) : l.ante >= 0 ? l.ante : l.front[0];
     // Back row: kitchen and bath below and on the upper household's first
     // floor; above that the kitchen's place becomes a bedroom or a store room.
     const bool kitchens = ground || h.tenement || (h.split && level == 1);
@@ -258,9 +268,16 @@ Building lay(const Request& req, Mode mode) {
         int32_t living = -1;
         for (int32_t r : l.front)
             if (f.rooms[size_t(r)].type == RoomType::Living) living = r;
+        const int32_t access = l.ante >= 0 ? l.ante : l.middle;
+        if (access != l.middle) arch(l.middle, access);
         for (size_t i = 0; i < l.front.size(); ++i) {
             const RoomType t = f.rooms[size_t(l.front[i])].type;
             if (l.front[i] == l.middle) continue;
+            if (l.ante >= 0) {
+                if (t == RoomType::Living) arch(access, l.front[i]);
+                else door(access, l.front[i], t);
+                continue;
+            }
             if (t == RoomType::Living) arch(l.middle, l.front[i]);
             else if (t == RoomType::Shop) door(l.middle, l.front[i], t);
             else if (living < 0 || door(living, l.front[i], t) < 0) door(l.middle, l.front[i], t);

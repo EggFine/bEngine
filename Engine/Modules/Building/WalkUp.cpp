@@ -58,13 +58,14 @@ Design design(det::Rng& rng, int32_t maxDepth, int32_t maxWidth) {
         d.ownerLeft = rng.chance(1, 2);
         const int32_t room = maxWidth - d.stairWidth;
         d.owner.width = gridRange(rng, 5400, std::clamp(room - 6000, 5400, 7200));
-        d.other.width = gridRange(rng, 6000, std::clamp(room - d.owner.width, 6000, 7800));
+        // A block's larger flats take three bays to the south, where the plots allow.
+        const int32_t left = room - d.owner.width;
+        const bool large = rng.chance(1, 2) && left >= 8400;
+        d.other.width = large ? gridRange(rng, 8400, std::min(left, 9600)) : gridRange(rng, 6000, std::clamp(left, 6000, 7800));
         rows(rng, d.owner, d.depth, d.landing(), true);
         rows(rng, d.other, d.depth, d.landing(), false);
         d.owner.southBays = bays(rng, d.owner.width, 2, 2700);
-        d.other.southBays = bays(rng, d.other.width, 2, 2700);
-        auto& living = d.other.southBays;
-        if (living[0] < 3300) std::swap(living[0], living[1]); // The living room takes the wide bay.
+        d.other.southBays = bays(rng, d.other.width, large ? 3 : 2, large ? 2500 : 2700);
         d.owner.north = northRooms(rng, d.owner.width, d.depth - d.owner.hallEnd);
         d.other.north = northRooms(rng, d.other.width, d.depth - d.other.hallEnd);
         vary(rng, d.owner, false);

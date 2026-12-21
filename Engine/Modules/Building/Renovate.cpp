@@ -30,7 +30,8 @@ void renovate(Floor& f, std::span<Household> households) {
         std::vector<int32_t> candidates;
         for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
             const Wall& w = f.walls[size_t(i)];
-            if (w.bearing || w.removed || w.exterior()) continue;
+            // Not a stub of wall: the point is to open one room to the other.
+            if (w.bearing || w.removed || w.exterior() || w.length() < 1500) continue;
             const Room& a = f.rooms[size_t(w.low)];
             const Room& c = f.rooms[size_t(w.high)];
             const bool bedroom = a.type == RoomType::Bedroom || c.type == RoomType::Bedroom;

@@ -16,9 +16,6 @@
 // outline anything but a rectangle. Downstairs one middle flat gives way to
 // the entrance hall.
 namespace be::building {
-
-PlotSize leastTower();
-
 namespace {
 
 inline constexpr int32_t ShearWall = 200, StairWidth = 2600, LiftSize = 2300, LiftDoor = 1000;

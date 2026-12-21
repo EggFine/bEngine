@@ -205,7 +205,7 @@ LABELS = {  # Sample names the test writes, in Chinese.
     "house_street_left": "自建房 左侧临街（转向）", "house_street_back": "自建房 后侧临街（掉头）",
     "house_narrow": "自建房 窄地块", "walkup_narrow": "窄楼（一梯一户）", "walkup_shallow": "浅窄楼（两排）",
     "tower_four_flats": "小区高层 两梯四户", "tower_three_flats": "小区高层 两梯三户",
-    "shophouse": "骑楼 整栋一户", "shophouse_split": "骑楼 上下分户", "shophouse_shallow": "骑楼 浅地块",
+    "shophouse": "骑楼 整栋一户", "shophouse_split": "骑楼 上下分户", "shophouse_shallow": "骑楼 浅地块", "shophouse_three_rows": "骑楼 12.5 米深",
 }
 
 
