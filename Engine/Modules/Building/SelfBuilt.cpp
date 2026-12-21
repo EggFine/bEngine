@@ -84,14 +84,20 @@ House house(det::Rng& village, det::Rng& rng, const Plot& plot, Mode mode) {
     const int32_t groundFront = h.width - (h.split || h.middle == 0 ? h.stair : 0);
     const int32_t upperFront = h.width - (h.middle == 0 ? h.stair : 0);
     // A shallow house keeps its front room whole, since every back room opens off it.
+    // A wide house has three bays, the main room (tangwu) in the middle; a
+    // narrower one the main room and a bedroom.
+    const auto frontage = [&](int32_t width) {
+        std::vector<int32_t> out = bays(rng, width, width >= 8400 ? 3 : 2, 2700);
+        const size_t main = out.size() == 3 ? 1 : 0;
+        std::swap(out[main], *std::max_element(out.begin(), out.end()));
+        return out;
+    };
     if (!h.shop && groundFront >= 6000 && h.middle > 0) {
-        h.frontBays = bays(rng, groundFront, 2, 2700);
-        if (h.frontBays[0] < 3300) std::swap(h.frontBays[0], h.frontBays[1]);
+        h.frontBays = frontage(groundFront);
     } else {
         h.frontBays = {groundFront};
     }
-    h.upperBays = upperFront >= 6000 && h.middle > 0 ? bays(rng, upperFront, 2, 2700) : std::vector{upperFront};
-    if (h.upperBays[0] < 3300) std::swap(h.upperBays.front(), h.upperBays.back());
+    h.upperBays = upperFront >= 6000 && h.middle > 0 ? frontage(upperFront) : std::vector{upperFront};
     h.backRooms = northRooms(rng, h.width - h.stair, h.back);
     // A shophouse stands on the street line, with no room for balconies.
     h.balcony = rng.chance(1, 2) && !h.arcade ? gridRange(rng, 1000, 1200) : 0;
@@ -128,7 +134,7 @@ Layout storey(Floor& f, const House& h, int32_t level, int32_t ox, int32_t oy, i
     for (size_t i = 0; i < bays.size(); ++i) {
         RoomType type = RoomType::Bedroom;
         if (ground && h.shop) type = RoomType::Shop;
-        else if (i == 0 && (ground || level == 1 || h.tenement)) type = RoomType::Living;
+        else if (i == (bays.size() == 3 ? 1 : 0) && (ground || level == 1 || h.tenement)) type = RoomType::Living;
         l.front.push_back(addRoom(f, type, owner, {x, start, x + bays[i], yf}));
         x += bays[i];
     }
@@ -234,7 +240,10 @@ Building lay(const Request& req, Mode mode) {
             b.households[0].entrance = addDoorOn(f, shopWall, l.arcade, l.front[0], std::min(3600, length - 6 * Grid), false, DoorAt::Middle);
             if (h.split) b.households[1].entrance = addDoor(f, l.arcade, l.stair, std::min(900, h.stair - 4 * Grid), true, DoorAt::Middle);
         } else if (level == 0) {
-            const int32_t main = l.front[0];
+            // The main door opens into the living room, or the shop.
+            int32_t main = l.front[0];
+            for (int32_t r : l.front)
+                if (f.rooms[size_t(r)].type == RoomType::Living) main = r;
             const int32_t mainWall = facadeWall(f, main, Side::Front, b.footprint);
             const int32_t length = mainWall < 0 ? 0 : f.walls[size_t(mainWall)].length();
             // A shop opens to the street behind a roller shutter; a house through double doors.
@@ -252,14 +261,16 @@ Building lay(const Request& req, Mode mode) {
                 b.entrances.push_back(street);
             }
         }
-        // Rooms off the main room or hall; the front bedroom opens off the living room.
+        // Rooms off the main room or hall; front bedrooms open off the living room beside them.
+        int32_t living = -1;
+        for (int32_t r : l.front)
+            if (f.rooms[size_t(r)].type == RoomType::Living) living = r;
         for (size_t i = 0; i < l.front.size(); ++i) {
             const RoomType t = f.rooms[size_t(l.front[i])].type;
             if (l.front[i] == l.middle) continue;
             if (t == RoomType::Living) arch(l.middle, l.front[i]);
             else if (t == RoomType::Shop) door(l.middle, l.front[i], t);
-            else if (f.rooms[size_t(l.front[0])].type == RoomType::Living) door(l.front[0], l.front[i], t);
-            else door(l.middle, l.front[i], t);
+            else if (living < 0 || door(living, l.front[i], t) < 0) door(l.middle, l.front[i], t);
         }
         if (l.nook >= 0) door(l.front[0], l.nook, RoomType::Storage);
         if (h.tenement && level > 0)
