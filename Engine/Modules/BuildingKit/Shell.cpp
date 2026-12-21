@@ -7,10 +7,11 @@ namespace {
 
 const glm::vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
 
-enum Kind : int32_t { WallPiece = 1, SlabPiece, BlockPiece };
+enum Kind : int32_t { WallPiece = 1, SlabPiece, BlockPiece, MassPiece };
 
 Library::Key key(const WallSpec& w) {
-    Library::Key k{WallPiece, w.length, w.thickness, w.height, w.capStart, w.capEnd, w.coping, w.copingStart, w.copingEnd};
+    Library::Key k{WallPiece, w.length, w.thickness, w.height, w.capStart, w.capEnd, w.coping, w.copingStart, w.copingEnd,
+                   w.facadeOnly};
     for (const WallSpec::Face& f : w.faces)
         k.insert(k.end(), {f.base, f.start, f.end, f.band, int32_t(f.surface), int32_t(f.low)});
     for (const Hole& h : w.holes) k.insert(k.end(), {h.offset, h.width, h.bottom, h.top});
@@ -33,6 +34,7 @@ void build(Builder& b, const WallSpec& w) {
     const float half = metres(w.length) * .5f, t = metres(w.thickness) * .5f, top = metres(w.height);
     for (int side = 0; side < 2; ++side) {
         const WallSpec::Face& f = w.faces[size_t(side)];
+        if (w.facadeOnly && f.surface != Surface::Facade) continue;
         const float s = side ? -1.f : 1.f, base = metres(f.base);
         // From the left end of the face as its viewer sees it.
         const float left = side ? half - metres(f.end) : -half + metres(f.start);
@@ -51,6 +53,7 @@ void build(Builder& b, const WallSpec& w) {
         const float x0 = -half + metres(h.offset), x1 = x0 + metres(h.width), y0 = metres(h.bottom), y1 = metres(h.top);
         for (int side = 0; side < 2; ++side) {
             const WallSpec::Face& f = w.faces[size_t(side)];
+            if (w.facadeOnly && f.surface != Surface::Facade) continue;
             const float z0 = side ? -t : 0.f, z1 = side ? 0.f : t;
             b.quad(f.surface, {x0, y0, z1}, -Z, Y, t, y1 - y0);
             b.quad(f.surface, {x1, y0, z0}, Z, Y, t, y1 - y0);
@@ -73,6 +76,32 @@ void build(Builder& b, const WallSpec& w) {
 }
 
 } // namespace
+
+Instance mass(Library& library, const Mass& s) {
+    const Library::Key key{MassPiece, s.width, s.depth, s.storeys, s.storey, s.bay, s.window, s.sill, s.head, s.footing};
+    const uint32_t shape = library.shape(key, [&](Builder& b) {
+        const float w = metres(s.width) * .5f, d = metres(s.depth) * .5f, top = metres(s.storeys * s.storey), base = -metres(s.footing);
+        struct Side {
+            glm::vec3 out, right;
+            float half, reach;
+        };
+        for (const Side& side : {Side{Z, X, w, d}, Side{-Z, -X, w, d}, Side{X, -Z, d, w}, Side{-X, Z, d, w}}) {
+            const glm::vec3 corner = side.out * side.reach - side.right * side.half;
+            b.panel(Surface::Facade, Surface::Plinth, -base + .45f, corner + Y * base, side.right, Y, side.half * 2, top - base, {});
+            // The windows lie on the wall: there is nothing behind them.
+            b.solid = false;
+            const int32_t bays = std::max(1, int32_t(side.half * 2000) / s.bay);
+            const float pitch = side.half * 2 / float(bays), width = std::min(metres(s.window), pitch), lift = .02f;
+            for (int32_t k = 0; k < s.storeys; ++k)
+                for (int32_t n = 0; n < bays; ++n)
+                    b.quad(Surface::Pane, corner + side.out * lift + side.right * ((float(n) + .5f) * pitch - width * .5f) + Y * metres(k * s.storey + s.sill),
+                           side.right, Y, width, metres(s.head - s.sill));
+            b.solid = true;
+        }
+        b.quad(Surface::Roof, {-w, top, d}, X, -Z, w * 2, d * 2);
+    });
+    return {shape, 0, -1, {}, {1, 0}, 600};
+}
 
 Placed wall(Library& library, const WallSpec& spec) {
     const WallSpec other = reversed(spec);

@@ -30,6 +30,7 @@ enum class Surface : uint8_t {
     Facade, Plinth, Concrete, Plaster, Tile, StairWall, Ceiling, Roof,
     FloorMain, FloorWet, FloorStair,
     WindowFrame, Glass, DoorWood, DoorSteel, Shutter, Railing, Handrail,
+    Pane, // An opaque window, for buildings seen from outside only.
     Count
 };
 inline constexpr int Surfaces = int(Surface::Count);
@@ -85,8 +86,21 @@ struct Instance {
 // game may keep only those near the player.
 struct Options {
     int32_t firstFloor = 0, lastFloor = INT_MAX;
+    // Only what is seen from the street, in plainer pieces: nothing behind the
+    // windows, which are opaque.
+    bool shell = false;
+    int32_t footing = 100; // How far foundations reach below the street, millimetres.
 };
 std::vector<Instance> assemble(Library&, const Building&, const Options& = {});
+
+// A plain block with rows of windows, for plots no generator fills yet. It
+// stands about the origin with its front towards +Z. Millimetres.
+struct Mass {
+    int32_t width = 0, depth = 0, storeys = 1, storey = 3000;
+    int32_t bay = 3000, window = 1500, sill = 900, head = 2400; // Heights of the window from each floor.
+    int32_t footing = 100;
+};
+Instance mass(Library&, const Mass&);
 
 // How far the ground floor stands above the street, in millimetres. A stair
 // that doubles back over its street door needs the height to walk under its

@@ -5,7 +5,7 @@
 
 namespace be::building::kit {
 namespace {
-enum Kind : int32_t { DoorwayPiece = 20, LeafPiece, WindowPiece, RailingPiece, ShutterPiece };
+enum Kind : int32_t { DoorwayPiece = 20, LeafPiece, WindowPiece, RailingPiece, ShutterPiece, PanePiece, RailsPiece, PanelPiece };
 } // namespace
 
 uint32_t doorway(Library& library, int32_t width, int32_t height, int32_t wall, Surface surface) {
@@ -115,6 +115,34 @@ uint32_t railing(Library& library, int32_t length, int32_t height) {
         b.drawn = false;
         b.box(Surface::Railing, {-l, 0, -d}, {l, h, d});
         b.drawn = true;
+    });
+}
+
+uint32_t pane(Library& library, int32_t width, int32_t height) {
+    return library.shape({PanePiece, width, height}, [&](Builder& b) {
+        const float w = metres(width) * .5f, h = metres(height), frame = .05f;
+        const glm::vec3 x{1, 0, 0}, y{0, 1, 0};
+        b.quad(Surface::WindowFrame, {-w, 0, 0}, x, y, w * 2, h);
+        b.solid = false;
+        const int panes = std::max(1, int(std::lround(float(width) / 600.f)));
+        const float pitch = (2 * w - frame) / float(panes);
+        for (int k = 0; k < panes; ++k)
+            b.quad(Surface::Pane, {-w + frame + float(k) * pitch, frame, .012f}, x, y, pitch - frame, h - 2 * frame);
+    });
+}
+
+uint32_t rails(Library& library, int32_t length, int32_t height) {
+    return library.shape({RailsPiece, length, height}, [&](Builder& b) {
+        const float l = metres(length) * .5f, h = metres(height), d = .02f;
+        const uint32_t sides = Builder::Front | Builder::Back | Builder::Top;
+        for (const float y : {.1f, .36f, .62f, .88f}) b.box(Surface::Railing, {-l, y * h, -d * .5f}, {l, y * h + .03f, d * .5f}, sides);
+        b.box(Surface::Railing, {-l, h - .05f, -d}, {l, h, d}, sides);
+    });
+}
+
+uint32_t panel(Library& library, int32_t width, int32_t height, Surface surface) {
+    return library.shape({PanelPiece, width, height, int32_t(surface)}, [&](Builder& b) {
+        b.quad(surface, {-metres(width) * .5f, 0, 0}, {1, 0, 0}, {0, 1, 0}, metres(width), metres(height));
     });
 }
 

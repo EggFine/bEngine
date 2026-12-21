@@ -29,6 +29,7 @@ struct WallSpec {
     bool coping = false;
     int32_t copingStart = 0, copingEnd = 0;
     std::vector<Hole> holes;
+    bool facadeOnly = false; // Leaves out the faces inside the building.
 };
 struct Placed {
     uint32_t shape = 0;
@@ -60,6 +61,11 @@ inline constexpr int32_t Lining = 15; // Of the opening's width, each side.
 uint32_t window(Library&, int32_t width, int32_t height, int32_t wall);
 // A railing along X. Its bars are drawn; a sheet stands in for them when solid.
 uint32_t railing(Library&, int32_t length, int32_t height);
+// The outside of a window, a railing and a door for buildings nobody can enter:
+// opaque, and flat where nothing shows from the street.
+uint32_t pane(Library&, int32_t width, int32_t height);
+uint32_t rails(Library&, int32_t length, int32_t height);
+uint32_t panel(Library&, int32_t width, int32_t height, Surface);
 // A roller shutter wound up in its housing at the head of a shop front.
 uint32_t shutter(Library&, int32_t width, int32_t height, int32_t wall);
 

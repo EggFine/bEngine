@@ -9,8 +9,6 @@ namespace {
 
 // How far away each kind of piece is worth drawing, in metres.
 inline constexpr float ShellReach = 600, FacadeReach = 260, InsideReach = 110, SmallReach = 60;
-// Foundations reach below the street.
-inline constexpr int32_t Footing = 100;
 
 glm::vec3 local(int32_t x, int32_t y, int32_t height) { return {metres(x), metres(height), -metres(y)}; }
 
@@ -144,12 +142,16 @@ struct Assembler {
             WallSpec::Face& face = s.faces[size_t(k)];
             if (space == Outside) {
                 // The facade covers the slab's edge, and the plinth down to the street.
-                face.base = -(floor == 0 ? raised + Footing : SlabThickness);
+                face.base = -(floor == 0 ? raised + options.footing : SlabThickness);
                 if (floor == 0) face.band = 0, face.low = Surface::Plinth;
             } else if (f.rooms[size_t(space)].type == RoomType::Stair) {
                 // No slab hides the wall between storeys in a stairwell.
                 face.base = floor == 0 ? -sunken(floor, space) : -SlabThickness;
             }
+        }
+        if (options.shell) {
+            if (s.faces[0].surface != Surface::Facade && s.faces[1].surface != Surface::Facade) return;
+            s.facadeOnly = true;
         }
         stand(w, s, f.elevation, w.exterior() ? ShellReach : InsideReach);
     }
@@ -197,8 +199,15 @@ struct Assembler {
         put(slab(library, spec), local((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, top), {1, 0}, reach);
     }
 
+    bool overArcade(const Rect& r) const {
+        if (floor != 1) return false;
+        return std::ranges::any_of(building.floors[0].rooms,
+                                   [&](const Room& o) { return o.type == RoomType::Arcade && !intersect(o.box, r).empty(); });
+    }
     void floorPiece(const Floor& f, const Component& c) {
         const Room& room = f.rooms[size_t(c.source)];
+        // From the street only an arcade shows its floor, and the floor above it.
+        if (options.shell && room.type != RoomType::Arcade && !overArcade(c.box)) return;
         if (room.type == RoomType::Stair) {
             const StairPlan* below = into(floor, c.source);
             const StairPlan* p = below ? below : from(floor, c.source);
@@ -209,7 +218,7 @@ struct Assembler {
         }
         const bool open = room.type == RoomType::Arcade;
         slabPiece(c.box, c.top, {c.box.width(), c.box.depth(), flooring(room.type), Surface::Ceiling, floor == 0,
-                                 open && floor == 0 ? raised + Footing : 0}, ShellReach);
+                                 open && floor == 0 ? raised + options.footing : 0}, ShellReach);
     }
 
     void doorPiece(const Floor& f, const Component& c) {
@@ -225,6 +234,13 @@ struct Assembler {
         const Surface surface = kind == Leaf::Wood ? Surface::DoorWood : kind == Leaf::Steel ? Surface::DoorSteel : Surface::WindowFrame;
         const int32_t x = (c.box.x0 + c.box.x1) / 2, y = (c.box.y0 + c.box.y1) / 2;
         const float reach = outside ? FacadeReach : SmallReach;
+        if (options.shell) {
+            // Shut, and only where it leads outside.
+            if (!outside) return;
+            const Side outer = w.low == Outside ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
+            put(panel(library, d.width, height, balcony ? Surface::Pane : surface), local(x, y, bottom), quarter(facingZ(outer)), reach);
+            return;
+        }
         put(doorway(library, d.width, height, w.thickness, surface), local(x, y, bottom), quarter(w.vertical() ? 1 : 0), reach);
         // It swings to its facing side. A street door under a half landing has
         // no room inside, so it opens outwards.
@@ -255,7 +271,7 @@ struct Assembler {
     void windowPiece(const Floor& f, const Component& c, int32_t top) {
         const Window& v = f.windows[size_t(c.source)];
         const Wall& w = f.walls[size_t(v.wall)];
-        put(window(library, v.width, top - c.bottom, w.thickness),
+        put(options.shell ? pane(library, v.width, top - c.bottom) : window(library, v.width, top - c.bottom, w.thickness),
             local((c.box.x0 + c.box.x1) / 2, (c.box.y0 + c.box.y1) / 2, c.bottom), quarter(facingZ(c.facing)), FacadeReach);
     }
 
@@ -279,7 +295,8 @@ struct Assembler {
         if (r.x0 == fp.x1) r.x0 += half;
         if (r.x1 == fp.x0) r.x1 -= half;
         const bool alongY = r.depth() > r.width();
-        put(railing(library, alongY ? r.depth() : r.width(), c.top - c.bottom), local((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, c.bottom),
+        const int32_t length = alongY ? r.depth() : r.width(), height = c.top - c.bottom;
+        put(options.shell ? rails(library, length, height) : railing(library, length, height), local((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, c.bottom),
             quarter(alongY ? 1 : 0), FacadeReach);
     }
 
@@ -324,11 +341,18 @@ struct Assembler {
             case Part::Door: doorPiece(f, c); break;
             case Part::Opening: break; // Only a hole in its wall.
             case Part::Shutter:
+                // Past an open shop front the shop is dark.
+                if (options.shell) {
+                    put(panel(library, std::max(c.box.width(), c.box.depth()), c.top - c.bottom, Surface::Pane), local(x, y, c.bottom),
+                        quarter(facingZ(c.facing) + 2), FacadeReach);
+                    break;
+                }
                 put(shutter(library, std::max(c.box.width(), c.box.depth()), c.top - c.bottom, std::min(c.box.width(), c.box.depth())),
                     local(x, y, c.bottom), quarter(facingZ(c.facing) + 2), FacadeReach);
                 break;
             case Part::Window: windowPiece(f, c, tops[i]); break;
             case Part::Stair: {
+                if (options.shell) break;
                 const StairPlan& p = flights[size_t(c.source)];
                 put(flight(library, p), p.origin, p.turn, InsideReach);
                 break;
@@ -347,6 +371,7 @@ struct Assembler {
         }
         // Pipe shafts run through every storey. The table does not list them.
         component = -1;
+        if (options.shell) return;
         for (floor = std::max(0, options.firstFloor); floor < int32_t(building.floors.size()) && floor <= options.lastFloor; ++floor) {
             const Floor& f = building.floors[size_t(floor)];
             for (const Rect& s : building.shafts)
