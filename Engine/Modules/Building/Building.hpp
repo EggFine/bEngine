@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 3;
+inline constexpr uint32_t GeneratorVersion = 4;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -70,6 +70,7 @@ struct Wall {
     // Spaces on the low side (smaller x for a vertical wall, smaller y for a
     // horizontal one) and the high side; Outside past the facade.
     int32_t low = Outside, high = Outside;
+    bool bearing = false; // Carries the floors above; never removed by a renovation.
     bool exterior() const { return low == Outside || high == Outside; }
     bool vertical() const { return x0 == x1; }
     int32_t length() const { return (x1 - x0) + (y1 - y0); }
@@ -116,6 +117,7 @@ struct Building {
     std::vector<Household> households;
     std::vector<Flight> flights;
     std::vector<int32_t> entrances; // Doors on the ground floor that lead in from outside.
+    std::vector<Rect> shafts;       // Pipe shafts through every floor, boxed into room corners.
     bool empty() const { return floors.empty(); }
 };
 

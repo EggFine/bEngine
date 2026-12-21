@@ -16,6 +16,8 @@ enum class Rule : uint8_t {
     Tiling,  // A floor's rooms cover the footprint exactly.
     Door,    // A door sits on a wall between the two spaces it connects.
     Storey,  // Every floor and every flat's front door can be reached from the street by stairs.
+    Bearing, // Outside walls bear, and every bearing wall stands on bearing walls below.
+    Wet,     // Kitchens and baths touch a pipe shaft.
     Count
 };
 inline constexpr int Rules = int(Rule::Count);

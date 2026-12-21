@@ -1,11 +1,12 @@
 #include "Modules/Building/Validate.hpp"
 
+#include <algorithm>
 #include <format>
 
 namespace be::building {
 
 const char* name(Rule r) {
-    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey"};
+    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet"};
     return int(r) < Rules ? names[int(r)] : "?";
 }
 
@@ -156,6 +157,38 @@ void checkStoreys(const Building& b, Report& rep) {
     }
 }
 
+// Bearing walls on one grid line below, as merged spans along that line.
+bool supported(const Floor& below, const Wall& w) {
+    std::vector<std::pair<int32_t, int32_t>> spans;
+    for (const Wall& u : below.walls)
+        if (u.bearing && u.vertical() == w.vertical() && (w.vertical() ? u.x0 == w.x0 : u.y0 == w.y0))
+            spans.push_back(w.vertical() ? std::pair{u.y0, u.y1} : std::pair{u.x0, u.x1});
+    std::ranges::sort(spans);
+    int32_t reach = w.vertical() ? w.y0 : w.x0;
+    const int32_t end = w.vertical() ? w.y1 : w.x1;
+    for (const auto& [a, b] : spans)
+        if (a <= reach) reach = std::max(reach, b);
+    return reach >= end;
+}
+
+void checkStructure(const Building& b, Report& rep) {
+    for (size_t i = 0; i < b.floors.size(); ++i)
+        for (const Wall& w : b.floors[i].walls) {
+            if (w.exterior() && !w.bearing)
+                rep.add(Rule::Bearing, std::format("floor {} outside wall at ({},{}) does not bear", i, w.x0, w.y0));
+            if (i > 0 && w.bearing && !supported(b.floors[i - 1], w))
+                rep.add(Rule::Bearing, std::format("floor {} bearing wall at ({},{}) stands on nothing", i, w.x0, w.y0));
+        }
+    for (const Floor& f : b.floors)
+        for (size_t r = 0; r < f.rooms.size(); ++r) {
+            const RoomType t = f.rooms[r].type;
+            if (t != RoomType::Kitchen && t != RoomType::Bath) continue;
+            bool piped = false;
+            for (const Rect& s : b.shafts) piped = piped || !intersect(s, f.rooms[r].box).empty();
+            if (!piped) rep.add(Rule::Wet, std::format("floor {} {} {} has no pipe shaft", f.level, name(t), r));
+        }
+}
+
 } // namespace
 
 Report validate(const Building& b) {
@@ -166,6 +199,7 @@ Report validate(const Building& b) {
     }
     checkReach(b, rep);
     checkStoreys(b, rep);
+    checkStructure(b, rep);
     return rep;
 }
 

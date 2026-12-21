@@ -10,6 +10,7 @@ void write(std::ostream& out, const Building& b) {
     const Rect& r = b.footprint;
     out << "building " << name(b.kind) << ' ' << r.x0 << ' ' << r.y0 << ' ' << r.x1 << ' ' << r.y1 << '\n';
     for (const Household& h : b.households) out << "household " << h.floor << ' ' << h.entrance << ' ' << h.seed << '\n';
+    for (const Rect& s : b.shafts) out << "shaft " << s.x0 << ' ' << s.y0 << ' ' << s.x1 << ' ' << s.y1 << '\n';
     for (const Flight& s : b.flights) out << "flight " << s.floor << ' ' << s.lower << ' ' << s.upper << '\n';
     for (const Floor& f : b.floors) {
         out << "floor " << f.level << '\n';
@@ -18,7 +19,7 @@ void write(std::ostream& out, const Building& b) {
                 << m.box.x1 << ' ' << m.box.y1 << '\n';
         for (const Wall& w : f.walls)
             out << "wall " << w.x0 << ' ' << w.y0 << ' ' << w.x1 << ' ' << w.y1 << ' ' << w.thickness << ' ' << w.low
-                << ' ' << w.high << '\n';
+                << ' ' << w.high << ' ' << int(w.bearing) << '\n';
         for (const Door& d : f.doors)
             out << "door " << d.wall << ' ' << d.offset << ' ' << d.width << ' ' << d.from << ' ' << d.to << ' '
                 << int(d.leaf) << '\n';

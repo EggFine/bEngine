@@ -40,7 +40,7 @@ def load_font(path, size):
 
 
 def parse(path):
-    b = {"floors": [], "households": [], "flights": []}
+    b = {"floors": [], "households": [], "flights": [], "shafts": []}
     floor = None
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -52,6 +52,8 @@ def parse(path):
                 b["kind"], b["footprint"] = v[0], list(map(int, v[1:5]))
             elif k == "household":
                 b["households"].append(list(map(int, v)))
+            elif k == "shaft":
+                b["shafts"].append(list(map(int, v)))
             elif k == "flight":
                 b["flights"].append(list(map(int, v)))
             elif k == "floor":
@@ -94,11 +96,13 @@ def draw_floor(b, floor, font, small, cjk, title):
         colour = ROOMS.get(r["type"], ((255, 255, 255), r["type"], r["type"]))[0]
         a, c = p(x0, y1), p(x1, y0)
         g.rectangle([a, c], fill=colour)
+    for x0, y0, x1, y1 in b["shafts"]:
+        g.rectangle([p(x0, y1), p(x1, y0)], fill=(70, 70, 110))
+    # Bearing walls black and to scale, partitions thin and grey.
     for wall in floor["walls"]:
-        x0, y0, x1, y1, thick, low, high = wall
-        exterior = low < 0 or high < 0
-        width = max(2, int(thick * SCALE)) if exterior else max(1, int(thick * SCALE * 0.8))
-        g.line([p(x0, y0), p(x1, y1)], fill=(20, 20, 20) if exterior else (90, 90, 90), width=width)
+        x0, y0, x1, y1, thick, low, high, bearing = wall
+        width = max(3, round(thick * SCALE)) if bearing else 2
+        g.line([p(x0, y0), p(x1, y1)], fill=(20, 20, 20) if bearing else (130, 130, 130), width=width)
     for win in floor["windows"]:
         wall = floor["walls"][win[0]]
         a, c = along(wall, win[1]), along(wall, win[1] + win[2])

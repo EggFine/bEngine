@@ -65,6 +65,11 @@ void breakages() {
     broken(Rule::Door, [](Building& b) { b.floors[0].doors[0].offset += 100 * Grid; });
     broken(Rule::Storey, [](Building& b) { b.flights.pop_back(); });
     broken(Rule::Storey, [](Building& b) { b.entrances.clear(); });
+    broken(Rule::Bearing, [](Building& b) {
+        for (Wall& w : b.floors[0].walls) w.bearing = w.bearing && w.exterior();
+    });
+    broken(Rule::Bearing, [](Building& b) { b.floors[0].walls[0].bearing = false; });
+    broken(Rule::Wet, [](Building& b) { b.shafts.pop_back(); });
 }
 
 // Writes sample buildings as text for Tools/BuildingPlans.py to draw.

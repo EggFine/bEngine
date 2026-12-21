@@ -24,6 +24,8 @@ struct FlatDesign {
     std::vector<NorthRoom> north;
 };
 
+inline constexpr int32_t ShaftSize = 400;
+
 // One stair unit, shared by every unit of a building and every building of an estate.
 struct Design {
     int32_t depth = 0, stairWidth = 0, stairLength = 0;
@@ -48,7 +50,9 @@ std::vector<NorthRoom> northRooms(det::Rng& rng, int32_t width) {
         const int32_t half = rest / 2 / Grid * Grid;
         rooms = {{RoomType::Kitchen, kitchen + half}, {RoomType::Bath, bath + rest - half}};
     }
-    for (size_t i = rooms.size(); i > 1; --i) std::swap(rooms[i - 1], rooms[rng.below(uint32_t(i))]);
+    // Kitchen and bath share the wet wall, with the pipe shaft at its outer end.
+    if (rng.chance(1, 2)) std::swap(rooms[0], rooms[1]);
+    if (rooms.size() == 3 && rng.chance(1, 2)) std::rotate(rooms.begin(), rooms.begin() + 2, rooms.end());
     return rooms;
 }
 
@@ -106,6 +110,7 @@ int32_t addRoom(Floor& f, RoomType type, int32_t household, Rect box) {
 struct Flat {
     int32_t household = 0, hall = -1;
     std::vector<int32_t> south, north;
+    Rect shaft;
 };
 
 // Lays a flat across [x0, x0 + width) with bays listed from the gable inwards.
@@ -125,10 +130,17 @@ Flat flat(Floor& f, const Design& d, const FlatDesign& fd, int32_t household, in
     }
     out.hall = addRoom(f, RoomType::Hall, household, {x0, oy + fd.south, x0 + width, oy + fd.hallEnd});
     at = 0;
-    for (const NorthRoom& r : fd.north) {
+    for (size_t i = 0; i < fd.north.size(); ++i) {
+        const NorthRoom& r = fd.north[i];
         const auto [a, b] = span(at, r.width);
         out.north.push_back(addRoom(f, r.type, household, {a, oy + fd.hallEnd, b, oy + d.depth}));
         at += r.width;
+        const bool wet = r.type == RoomType::Kitchen || r.type == RoomType::Bath;
+        if (wet && i + 1 < fd.north.size() && fd.north[i + 1].type != RoomType::Bedroom &&
+            fd.north[i + 1].type != RoomType::Dining) {
+            const int32_t x = span(at, 0).first;
+            out.shaft = {x - ShaftSize / 2, oy + d.depth - ShaftSize, x + ShaftSize / 2, oy + d.depth};
+        }
     }
     return out;
 }
@@ -196,6 +208,21 @@ void storey(Building& b, const Design& d, const Request& req, int32_t level, int
             b.households.push_back({level, -1, det::child(req.building, uint64_t(first + h)), {}});
     }
     buildWalls(f, BrickWall, Partition);
+    // Brick walk-ups carry their slabs on cross walls: the envelope, walls
+    // between flats and the stair, the bay walls of the south rooms and the
+    // spine behind them. The rest are partitions a tenant can take out.
+    const int32_t front = oy;
+    auto south = [&](int32_t room) { return room >= 0 && f.rooms[size_t(room)].box.y0 == front; };
+    auto holder = [&](int32_t room) { return room < 0 ? -2 : f.rooms[size_t(room)].household; };
+    for (Wall& w : f.walls) {
+        w.bearing = w.exterior() || holder(w.low) != holder(w.high) || holder(w.low) < 0 ||
+                    (w.vertical() && south(w.low) && south(w.high)) || (!w.vertical() && (south(w.low) || south(w.high)));
+        w.thickness = w.bearing ? BrickWall : Partition;
+    }
+    if (level == 0)
+        for (const Pending& p : pending)
+            for (const Flat* flat : {&p.owner, &p.other})
+                if (!flat->shaft.empty()) b.shafts.push_back(flat->shaft);
 
     for (const Pending& p : pending) {
         Household& owner = b.households[size_t(p.owner.household)];
