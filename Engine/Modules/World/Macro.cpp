@@ -7,8 +7,6 @@ namespace {
 // Branches of the seed tree. Never renumber: every world depends on them.
 enum Key : uint64_t { Continent = 1, Urban, Moisture, Age, Jitter, Hills, Ridges, Mountains, Towns, WarpX, WarpZ };
 
-constexpr int64_t Metre = Decimetres;
-constexpr int32_t fixed(int numerator, int denominator) { return int32_t(int64_t(One) * numerator / denominator); }
 
 // How much of the hills and mountains each region keeps. Built-up land is
 // close to flat because people level it before they build.
@@ -25,18 +23,7 @@ constexpr int32_t ruggedness(Region r) {
     return One;
 }
 
-constexpr uint64_t cellKey(int64_t x, int64_t z) { return (uint64_t(uint32_t(x)) << 32) | uint32_t(z); }
-
-uint64_t isqrt(uint64_t v) {
-    uint64_t r = 0, bit = uint64_t(1) << 62;
-    while (bit > v) bit >>= 2;
-    while (bit) {
-        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
-        else r >>= 1;
-        bit >>= 2;
-    }
-    return r;
-}
+} // namespace
 
 int32_t continent(uint64_t seed, int64_t gx, int64_t gz) {
     // Biased towards land: the coast is an edge of the world, not most of it.
@@ -45,8 +32,6 @@ int32_t continent(uint64_t seed, int64_t gx, int64_t gz) {
 int32_t mountainMask(uint64_t seed, int64_t gx, int64_t gz) {
     return clampFixed(2 * int64_t(fractal(det::child(seed, Mountains), gx, gz, 20000 * Metre, 2)), 0, One);
 }
-
-} // namespace
 
 std::string_view name(Region r) {
     constexpr std::string_view names[RegionCount] = {"sea", "new_city", "old_city", "town", "suburb", "wasteland", "jungle"};

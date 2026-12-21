@@ -1,10 +1,13 @@
 #include "Core/Deterministic.hpp"
+#include "Modules/World/Noise.hpp"
 #include "Modules/World/World.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 using namespace be::world;
@@ -75,6 +78,48 @@ void statistics() {
     for (int r = 1; r < RegionCount; ++r) check(count[size_t(r)] > 0, "A region type never appears");
 }
 
+int64_t median(std::vector<int64_t> v) {
+    if (v.empty()) return 0;
+    std::ranges::sort(v);
+    return v[v.size() / 2];
+}
+
+void settlements() {
+    Generator g(Seed);
+    std::vector<Settlement> all;
+    constexpr int64_t cells = 15; // 31 cells, about 95 km on a side.
+    for (int64_t z = -cells; z <= cells; ++z)
+        for (int64_t x = -cells; x <= cells; ++x)
+            for (const Settlement& s : g.settlements(x, z)) all.push_back(s);
+    std::array<int, 3> kinds{};
+    std::array<std::vector<int64_t>, 3> spacing; // To the nearest settlement of the same kind.
+    std::vector<int64_t> anyNearest;
+    for (const Settlement& s : all) {
+        ++kinds[size_t(s.kind)];
+        const Sample here = g.sample(s.gx, s.gz);
+        check(here.height > 0, "A settlement centre lies in water");
+        if (s.kind == SettlementKind::City) check(here.region == Region::NewCity || here.region == Region::OldCity, "A city centre outside a city region");
+        if (s.kind == SettlementKind::Town) check(here.region == Region::Town, "A town centre outside a town region");
+        int64_t same = INT64_MAX, other = INT64_MAX;
+        for (const Settlement& t : all) {
+            if (&t == &s) continue;
+            const int64_t dx = t.gx - s.gx, dz = t.gz - s.gz;
+            const int64_t d = int64_t(isqrt(uint64_t(dx * dx + dz * dz)));
+            if (t.kind == s.kind && d < same) same = d;
+            if (d < other) other = d;
+        }
+        check(other >= 800 * 10, "Two settlements closer than 800 m");
+        if (same != INT64_MAX) spacing[size_t(s.kind)].push_back(same);
+        anyNearest.push_back(other);
+    }
+    check(kinds[0] > 0 && kinds[1] > 0 && kinds[2] > 0, "Every kind of settlement appears");
+    const double area = double(2 * cells + 1) * double(2 * cells + 1) * 3.072 * 3.072 / 1000.0; // Thousands of km².
+    std::printf("Settlements per 1000 km2: cities %.1f, towns %.1f, villages %.1f\n", kinds[0] / area, kinds[1] / area, kinds[2] / area);
+    std::printf("Median spacing to the same kind: cities %.1f km, towns %.1f km, villages %.1f km; to any %.2f km (closest %.2f km)\n",
+                double(median(spacing[0])) / 1e4, double(median(spacing[1])) / 1e4, double(median(spacing[2])) / 1e4,
+                double(median(anyNearest)) / 1e4, double(*std::ranges::min_element(anyNearest)) / 1e4);
+}
+
 void determinism() {
     Digest d;
     Generator g(Seed);
@@ -86,8 +131,15 @@ void determinism() {
             d.add(uint64_t(t.region[k]));
         }
     }
+    for (int64_t z = -6; z <= 6; ++z)
+        for (int64_t x = -6; x <= 6; ++x)
+            for (const Settlement& s : g.settlements(x * 977, z * 613)) {
+                d.add(uint64_t(s.gx));
+                d.add(uint64_t(s.gz));
+                d.add(uint64_t(s.kind) << 32 | uint32_t(s.radius));
+            }
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0xd43ff1495a7cfa87ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x1f9df450c05426ccull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
@@ -106,6 +158,7 @@ int main() {
         check(be::world::generatorVersion() == GeneratorVersion, "Version");
         stitching();
         statistics();
+        settlements();
         timing();
         determinism();
         std::printf("World stitching, statistics and determinism passed.\n");

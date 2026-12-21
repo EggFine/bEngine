@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 // World layout: regions, terrain, settlements, roads, rail and rivers of an
 // unbounded world, generated from a seed at several scales. Any tile can be
@@ -15,7 +16,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 1;
+inline constexpr uint32_t GeneratorVersion = 2;
 uint32_t generatorVersion();
 
 enum class Region : uint8_t { Sea, NewCity, OldCity, Town, Suburb, Wasteland, Jungle };
@@ -52,6 +53,18 @@ struct Sample {
     int64_t edge = 0;    // Decimetres to the nearest region boundary.
 };
 
+enum class SettlementKind : uint8_t { City, Town, Village };
+
+// A place where people lived. Cities and towns grow around their region's
+// site; villages sit in the countryside between them.
+struct Settlement {
+    int64_t gx = 0, gz = 0;
+    SettlementKind kind = SettlementKind::Village;
+    int32_t radius = 0;     // Decimetres from the centre to the built-up edge.
+    uint32_t id = 0;        // Unique within the region cell, for seeds and names.
+    int64_t cellX = 0, cellZ = 0; // The region cell that owns it.
+};
+
 // Generates the world of one seed. Caches what it has computed, so asking for
 // a place twice is cheap, but the result never depends on what was asked
 // before. Not thread safe: give each thread its own generator.
@@ -64,10 +77,13 @@ public:
     Sample sample(int64_t gx, int64_t gz);
     Sample sample(const WorldPos& p) { return sample(p.gx(), p.gz()); }
     ChunkTerrain terrain(ChunkPos);
+    // Settlements owned by one region cell.
+    const std::vector<Settlement>& settlements(int64_t cellX, int64_t cellZ);
 
 private:
     uint64_t seed_;
     std::unordered_map<uint64_t, Site> sites_;
+    std::unordered_map<uint64_t, std::vector<Settlement>> settlements_;
 };
 
 } // namespace be::world

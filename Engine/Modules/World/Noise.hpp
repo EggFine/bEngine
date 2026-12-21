@@ -44,6 +44,27 @@ constexpr int32_t fractal(uint64_t seed, int64_t gx, int64_t gz, int64_t cell, i
     return total ? int32_t(sum / total) : 0;
 }
 
+constexpr int64_t Metre = Decimetres;
+constexpr int32_t fixed(int numerator, int denominator) { return int32_t(int64_t(One) * numerator / denominator); }
+
+constexpr uint64_t cellKey(int64_t x, int64_t z) { return (uint64_t(uint32_t(x)) << 32) | uint32_t(z); }
+
+constexpr uint64_t isqrt(uint64_t v) {
+    uint64_t r = 0, bit = uint64_t(1) << 62;
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return r;
+}
+static_assert(isqrt(99) == 9 && isqrt(100) == 10);
+
+// Coarse terrain fields that several layers read.
+int32_t continent(uint64_t seed, int64_t gx, int64_t gz);
+int32_t mountainMask(uint64_t seed, int64_t gx, int64_t gz);
+
 constexpr int32_t clampFixed(int64_t v, int64_t low, int64_t high) {
     return int32_t(v < low ? low : v > high ? high : v);
 }

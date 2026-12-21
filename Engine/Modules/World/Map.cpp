@@ -34,6 +34,24 @@ bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t
     return bool(f);
 }
 
+// One feature per line, positions in decimetres:
+// "settlement <kind> <x> <z> <radius>".
+bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t cz, int width, int height, int64_t pixel) {
+    std::ofstream f(file);
+    const int64_t x0 = cx - pixel * width / 2, z0 = cz - pixel * height / 2;
+    const int64_t x1 = x0 + pixel * width, z1 = z0 + pixel * height;
+    for (int64_t z = floorDiv(z0, RegionCell) - 1; z <= floorDiv(z1, RegionCell) + 1; ++z)
+        for (int64_t x = floorDiv(x0, RegionCell) - 1; x <= floorDiv(x1, RegionCell) + 1; ++x)
+            for (const Settlement& s : g.settlements(x, z))
+                f << "settlement " << int(s.kind) << ' ' << s.gx << ' ' << s.gz << ' ' << s.radius << '\n';
+    return bool(f);
+}
+
+bool map(Generator& g, const std::filesystem::path& dir, const char* name, int64_t cx, int64_t cz, int size, int64_t pixel) {
+    return raster(g, dir / (std::string(name) + ".bin"), cx, cz, size, size, pixel) &&
+           features(g, dir / (std::string(name) + ".txt"), cx, cz, size, size, pixel);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -46,7 +64,7 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(dir);
     Generator g(seed);
     // 48 km at 40 m a pixel.
-    if (!raster(g, dir / "overview.bin", 0, 0, 1200, 1200, 400)) return 1;
+    if (!map(g, dir, "overview", 0, 0, 1200, 400)) return 1;
     std::printf("Wrote layers for seed %llu to %s\n", (unsigned long long)seed, dir.string().c_str());
     return 0;
 }

@@ -22,6 +22,33 @@ REGIONS = [  # Index order matches be::world::Region.
     ("丛林", (60, 130, 70)),
 ]
 WATER = (90, 150, 205)
+SETTLEMENTS = [("城市", 9, (120, 20, 20)), ("镇", 6, (90, 50, 10)), ("村", 3, (40, 40, 40))]
+
+
+def read_features(path):
+    out = {"settlement": []}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            kind, *values = line.split()
+            out.setdefault(kind, []).append([int(v) for v in values])
+    return out
+
+
+def draw_features(image, layer, features):
+    draw = ImageDraw.Draw(image)
+    ox, oz = layer["origin"]
+    pixel = layer["pixel"]
+    height = image.size[1]
+
+    def at(x, z):
+        return (x - ox) / pixel, height - (z - oz) / pixel
+
+    for kind, x, z, radius in features["settlement"]:
+        cx, cy = at(x, z)
+        r = max(radius / pixel, 1)
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(30, 30, 30))
+        _, mark, color = SETTLEMENTS[kind]
+        draw.ellipse([cx - mark, cy - mark, cx + mark, cy + mark], fill=color, outline=(255, 255, 255))
 
 
 def font(size):
@@ -105,8 +132,10 @@ def scale_bar(draw, x, y, pixel_metres, text_font):
     draw.text((x, y + 12), label, fill=(20, 20, 20), font=text_font)
 
 
-def compose(layer, title, path):
+def compose(layer, features, title, path):
     panels = [("区域和地形", region_panel(layer)), ("高程（等高线 50 米）", elevation_panel(layer))]
+    for _, image in panels:
+        draw_features(image, layer, features)
     w, h = panels[0][1].size
     margin, legend_h = 24, 150
     canvas = Image.new("RGB", (margin + len(panels) * (w + margin), 70 + h + legend_h), (250, 250, 247))
@@ -129,6 +158,10 @@ def compose(layer, title, path):
     for k, (stop, color) in enumerate(ELEVATION[1:]):
         draw.rectangle([x + k * 70, y, x + k * 70 + 70, y + 18], fill=color)
         draw.text((x + k * 70, y + 22), f"{stop} 米", fill=(20, 20, 20), font=small)
+    for k, (name, mark, color) in enumerate(SETTLEMENTS):
+        xx, yy = x + k * 120, y + 56
+        draw.ellipse([xx + 11 - mark, yy + 9 - mark, xx + 11 + mark, yy + 9 + mark], fill=color, outline=(255, 255, 255))
+        draw.text((xx + 26, yy - 2), name + "（圈为范围）" * (k == 0), fill=(20, 20, 20), font=small)
     scale_bar(draw, margin, y + 70, pixel_metres, small)
     ox, oz = layer["origin"]
     note = f"生成器版本 {layer['version']}  每像素 {pixel_metres:g} 米  西南角 ({ox / 10000:.1f} 公里, {oz / 10000:.1f} 公里)  上为北"
@@ -143,7 +176,8 @@ def main():
     directory = Path(sys.argv[1] if len(sys.argv) > 1 else "out/world")
     for path in sorted(directory.glob("*.bin")):
         layer = read_layer(path)
-        compose(layer, TITLES.get(path.stem, path.stem), path.with_suffix(".png"))
+        features = read_features(path.with_suffix(".txt"))
+        compose(layer, features, TITLES.get(path.stem, path.stem), path.with_suffix(".png"))
         print(f"Wrote {path.with_suffix('.png')}")
 
 
