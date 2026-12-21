@@ -45,6 +45,12 @@ void renovate(Floor&, std::span<Household> households);
 // Gives every household its occupants, once all its rooms are laid out.
 void settle(Building&);
 
+// The plot as a generator sees it when `front` is its front edge, with only
+// that edge on a street; and the quarter turns that put the finished
+// building back on the plot as it lies.
+Plot canonical(const Plot&, Side front);
+void orient(Building&, Side front, const Plot&);
+
 // A random length in [low, high] on the grid.
 inline int32_t gridRange(det::Rng& rng, int32_t low, int32_t high) {
     return rng.range(low / Grid, high / Grid) * Grid;

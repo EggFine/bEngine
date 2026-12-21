@@ -12,14 +12,38 @@ const char* name(RoomType t) {
     return int(t) < RoomTypes ? names[int(t)] : "?";
 }
 
+namespace {
+// Which plot edge the generator's front edge lands on. A town house fronts a
+// street, trying the plot's edges in a fixed order. A walk-up keeps its
+// living rooms on the front edge and its stair doors on the back, so when
+// only the front edge is a street it turns round to face its doors to it.
+Side facing(const Request& req) {
+    const uint8_t s = req.plot.streets;
+    if (req.kind == Kind::WalkUp)
+        return (s & bit(Side::Front)) && !(s & bit(Side::Back)) ? Side::Back : Side::Front;
+    for (Side side : {Side::Front, Side::Back, Side::Left, Side::Right}) {
+        const Plot c = canonical(req.plot, side);
+        if ((s & bit(side)) && c.width >= 5400 && c.depth >= 9000) return side;
+    }
+    return Side::Front;
+}
+} // namespace
+
 Building generate(const Request& req) {
     const Plot& p = req.plot;
     if (p.width <= 0 || p.depth <= 0 || p.width % Grid || p.depth % Grid) return {};
+    const Side front = facing(req);
+    Request turned = req;
+    turned.plot = canonical(p, front);
+    if (!(p.streets & bit(front))) turned.plot.streets = 0;
+    Building b;
     switch (req.kind) {
-    case Kind::WalkUp: return generateWalkUp(req);
-    case Kind::SelfBuilt: return generateSelfBuilt(req);
+    case Kind::WalkUp: b = generateWalkUp(turned); break;
+    case Kind::SelfBuilt: b = generateSelfBuilt(turned); break;
     default: return {};
     }
+    orient(b, front, p);
+    return b;
 }
 
 std::vector<int32_t> split(det::Rng& rng, int32_t total, int32_t count, int32_t least) {

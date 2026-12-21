@@ -108,8 +108,9 @@ void sweep(Kind kind, int32_t target) {
         req.kind = kind;
         req.plot = kind == Kind::WalkUp
                        ? Plot{sizes.range(160, 800) * Grid, sizes.range(110, 200) * Grid, 0}
-                       : Plot{sizes.range(50, 140) * Grid, sizes.range(85, 200) * Grid,
-                              uint8_t(sizes.chance(7, 10) ? bit(Side::Front) : 0)};
+                       : Plot{sizes.range(50, 200) * Grid, sizes.range(50, 200) * Grid,
+                              uint8_t(sizes.chance(9, 10) ? bit(Side(sizes.below(4))) : 0)};
+        if (kind == Kind::WalkUp && sizes.chance(1, 2)) req.plot.streets = bit(Side(sizes.below(4)));
         req.estate = be::det::child(seed, 1);
         req.building = be::det::child(seed, 2);
         const Building b = generate(req);
@@ -159,7 +160,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0xce1947b49ceeb611;
+    constexpr uint64_t expected = 0x116e007173584f09;
     std::printf("Digest of 16 walk-ups and 8 self-built houses: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -185,6 +186,29 @@ void timing() {
     const double partMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - parts).count() / runs;
     std::printf("Six-storey walk-up with %zu households: %.2f ms to generate, %.2f ms for its %zu parts (%llu)\n",
                 sample.households.size(), ms, partMs, components(sample).size(), static_cast<unsigned long long>(sink));
+}
+
+// Front doors face the street whichever plot edge it runs along.
+void orientation() {
+    auto onEdge = [](const Building& b, int32_t door, Side side) {
+        const Floor& f = b.floors[0];
+        const Wall& w = f.walls[size_t(f.doors[size_t(door)].wall)];
+        const Rect& r = b.footprint;
+        return side == Side::Front ? !w.vertical() && w.y0 == r.y0 : side == Side::Back ? !w.vertical() && w.y0 == r.y1
+               : side == Side::Left ? w.vertical() && w.x0 == r.x0 : w.vertical() && w.x0 == r.x1;
+    };
+    for (int s = 0; s < 4; ++s) {
+        const Side side = Side(s);
+        for (uint64_t seed = 1; seed <= 20; ++seed) {
+            const Building house = generate({{140 * Grid, 140 * Grid, bit(side)}, Kind::SelfBuilt, seed, seed * 7});
+            check(validate(house).total() == 0, "Turned house is valid, " + validate(house).first);
+            for (const Household& h : house.households)
+                if (h.floor == 0) check(onEdge(house, h.entrance, side), std::format("House door faces the street {}", s));
+        }
+    }
+    const Building block = generate({{420 * Grid, 160 * Grid, bit(Side::Front)}, Kind::WalkUp, 3, 4});
+    check(validate(block).total() == 0, "Turned walk-up is valid");
+    for (int32_t door : block.entrances) check(onEdge(block, door, Side::Front), "Stair doors face the street");
 }
 
 // Parts cover the model one to one: a part per standing wall piece, door,
@@ -303,6 +327,7 @@ int main(int argc, char** argv) {
         sweep(Kind::SelfBuilt, 4000);
         breakages();
         determinism();
+        orientation();
         parts();
         timing();
     } catch (const std::exception& e) {
