@@ -20,7 +20,9 @@ REGIONS = [  # Index order matches be::world::Region.
     ("郊区", (240, 215, 150)),
     ("荒地", (175, 165, 120)),
     ("丛林", (60, 130, 70)),
+    ("农田（撂荒）", (190, 205, 120)),
 ]
+CROPS = [None, ("水田", (165, 205, 135)), ("旱地", (210, 195, 125)), ("鱼塘", (110, 165, 160)), ("果园", (115, 165, 85))]
 WATER = (90, 150, 205)
 LINKS = [("公路干线", (200, 30, 30), 3), ("乡村公路", (250, 250, 250), 2), ("铁路", (20, 20, 20), 2)]
 BRIDGE, TUNNEL = (255, 0, 255), (120, 120, 120)
@@ -96,9 +98,11 @@ def read_layer(path):
     heights = np.frombuffer(data, "<i4", width * height, offset).reshape(height, width)
     offset += width * height * 4
     regions = np.frombuffer(data, "u1", width * height, offset).reshape(height, width)
+    offset += width * height
+    crops = np.frombuffer(data, "u1", width * height, offset).reshape(height, width)
     # Rows run south to north; images run top to bottom.
     return dict(version=version, origin=(ox, oz), pixel=pixel, heights=heights[::-1], regions=(regions & 0x7F)[::-1],
-                water=(regions & 0x80).astype(bool)[::-1])
+                water=(regions & 0x80).astype(bool)[::-1], crops=crops[::-1])
 
 
 def hillshade(heights, pixel_metres):
@@ -116,6 +120,9 @@ def region_panel(layer):
     regions, heights = layer["regions"], layer["heights"]
     palette = np.array([c for _, c in REGIONS], np.float64)
     rgb = palette[regions]
+    if layer["pixel"] <= 100:  # Close enough to see the parcels.
+        for k in range(1, len(CROPS)):
+            rgb[layer["crops"] == k] = CROPS[k][1]
     water = layer["water"]
     rgb[water] = WATER
     shade = hillshade(heights, layer["pixel"] / 10.0)
@@ -197,7 +204,7 @@ def compose_urban(layer, features, title, path, plots):
     draw_urban(base, layer, features, plots)
     w, h = base.size
     margin = 24
-    canvas = Image.new("RGB", (w + 2 * margin + 330, h + 110), (250, 250, 247))
+    canvas = Image.new("RGB", (w + 2 * margin + 330, max(h + 110, 1400)), (250, 250, 247))
     draw = ImageDraw.Draw(canvas)
     big, small = font(26), font(17)
     draw.text((margin, 18), title, fill=(20, 20, 20), font=big)
@@ -205,11 +212,11 @@ def compose_urban(layer, features, title, path, plots):
     draw.rectangle([margin - 1, 69, margin + w, 70 + h], outline=(60, 60, 60))
     x, y = margin + w + 24, 74
     draw.text((x, y), "用地", fill=(20, 20, 20), font=small)
-    for k, (name, color) in enumerate(USES):
+    for k, (name, color) in enumerate(USES + [(n + "（撂荒）", c) for n, c in CROPS[1:]]):
         yy = y + 28 + k * 26
         draw.rectangle([x, yy, x + 22, yy + 18], fill=color, outline=(40, 40, 40))
         draw.text((x + 30, yy - 2), name, fill=(20, 20, 20), font=small)
-    y += 28 + len(USES) * 26 + 16
+    y += 28 + (len(USES) + len(CROPS) - 1) * 26 + 16
     draw.text((x, y), "道路", fill=(20, 20, 20), font=small)
     for k, (name, color) in enumerate(STREETS + [("城市道路过水处（桥）", BRIDGE), ("公路干线", LINKS[0][1]), ("乡村公路", (150, 150, 150)), ("河流", RIVER)]):
         yy = y + 28 + k * 26

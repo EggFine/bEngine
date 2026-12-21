@@ -19,6 +19,7 @@ constexpr int32_t ruggedness(Region r) {
     case Region::Suburb: return fixed(3, 20);
     case Region::Wasteland: return fixed(7, 10);
     case Region::Jungle: return One;
+    case Region::Farmland: return fixed(3, 10); // Never a site; listed for completeness.
     }
     return One;
 }
@@ -34,7 +35,7 @@ int32_t mountainMask(uint64_t seed, int64_t gx, int64_t gz) {
 }
 
 std::string_view name(Region r) {
-    constexpr std::string_view names[RegionCount] = {"sea", "new_city", "old_city", "town", "suburb", "wasteland", "jungle"};
+    constexpr std::string_view names[RegionCount] = {"sea", "new_city", "old_city", "town", "suburb", "wasteland", "jungle", "farmland"};
     return names[size_t(r)];
 }
 
@@ -144,7 +145,7 @@ ChunkTerrain Generator::terrain(ChunkPos c) {
     const int64_t ox = int64_t(c.x) * ChunkSize, oz = int64_t(c.z) * ChunkSize;
     for (int z = 0; z < ChunkSamples; ++z)
         for (int x = 0; x < ChunkSamples; ++x) {
-            const Sample s = sample(ox + x * SampleSpacing, oz + z * SampleSpacing);
+            const Sample s = surface(ox + x * SampleSpacing, oz + z * SampleSpacing);
             t.height[size_t(z * ChunkSamples + x)] = s.height;
             t.region[size_t(z * ChunkSamples + x)] = s.region;
         }

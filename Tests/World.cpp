@@ -58,15 +58,18 @@ void statistics() {
     Generator g(Seed);
     // A 96 km square sampled every 200 m.
     std::array<int64_t, RegionCount> count{};
+    std::array<int64_t, CropCount> crops{};
     int64_t water = 0, total = 0, steepest = 0, urbanSteepest = 0;
     constexpr int64_t step = 2000, half = 240;
     for (int64_t z = -half; z < half; ++z)
         for (int64_t x = -half; x < half; ++x) {
-            const Sample s = g.sample(x * step, z * step);
+            const Sample s = g.surface(x * step, z * step);
             ++count[size_t(s.region)];
+            ++crops[size_t(s.crop)];
+            check(s.region != Region::Farmland || (!s.water && s.crop != Crop::None), "Farmland under water or without a crop");
             water += s.water;
             ++total;
-            const Sample e = g.sample(x * step + 40, z * step);
+            const Sample e = g.surface(x * step + 40, z * step);
             const int64_t rise = e.height > s.height ? e.height - s.height : s.height - e.height; // Over 4 m.
             if (rise > steepest) steepest = rise;
             if ((s.region == Region::NewCity || s.region == Region::OldCity) && rise > urbanSteepest) urbanSteepest = rise;
@@ -77,6 +80,10 @@ void statistics() {
     std::printf("\nWater %.1f%%, steepest 4 m rise %.2f m, in cities %.2f m\n", 100.0 * double(water) / double(total),
                 double(steepest) / 100.0, double(urbanSteepest) / 100.0);
     for (int r = 1; r < RegionCount; ++r) check(count[size_t(r)] > 0, "A region type never appears");
+    std::printf("Farmland by crop:");
+    for (int c = 1; c < CropCount; ++c)
+        std::printf(" %.*s %.0f%%", int(name(Crop(c)).size()), name(Crop(c)).data(), 100.0 * double(crops[size_t(c)]) / double(std::max<int64_t>(count[size_t(Region::Farmland)], 1)));
+    std::printf("\n");
 }
 
 int64_t median(std::vector<int64_t> v) {
@@ -481,7 +488,7 @@ void determinism() {
     }
     check(hashedPlots > 1000, "The digest covers too few plots");
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x1549f91e147ee11dull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x5907cf5a68a63a07ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {

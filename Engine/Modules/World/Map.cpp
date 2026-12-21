@@ -14,17 +14,18 @@ namespace {
 using namespace be::world;
 
 // "BEWM", version, width, height, origin x and z, pixel size (decimetres),
-// then heights (int32 centimetres) and regions (uint8, top bit set over
-// water), rows south to north.
+// then heights (int32 centimetres), regions (uint8, top bit set over water)
+// and crops (uint8), rows south to north.
 bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t cz, int width, int height, int64_t pixel) {
     std::vector<int32_t> heights(size_t(width) * size_t(height));
-    std::vector<uint8_t> regions(heights.size());
+    std::vector<uint8_t> regions(heights.size()), crops(heights.size());
     const int64_t ox = cx - pixel * width / 2, oz = cz - pixel * height / 2;
     for (int z = 0; z < height; ++z)
         for (int x = 0; x < width; ++x) {
-            const Sample s = g.sample(ox + x * pixel, oz + z * pixel);
+            const Sample s = g.surface(ox + x * pixel, oz + z * pixel);
             heights[size_t(z) * width + x] = s.height;
             regions[size_t(z) * width + x] = uint8_t(uint8_t(s.region) | (s.water ? 0x80 : 0));
+            crops[size_t(z) * width + x] = uint8_t(s.crop);
         }
     std::ofstream f(file, std::ios::binary);
     const int32_t head[4] = {0x4d574542, int32_t(GeneratorVersion), width, height};
@@ -33,6 +34,7 @@ bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t
     f.write(reinterpret_cast<const char*>(place), sizeof place);
     f.write(reinterpret_cast<const char*>(heights.data()), std::streamsize(heights.size() * sizeof(int32_t)));
     f.write(reinterpret_cast<const char*>(regions.data()), std::streamsize(regions.size()));
+    f.write(reinterpret_cast<const char*>(crops.data()), std::streamsize(crops.size()));
     return bool(f);
 }
 

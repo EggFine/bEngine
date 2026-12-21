@@ -18,11 +18,19 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 8;
+inline constexpr uint32_t GeneratorVersion = 9;
 uint32_t generatorVersion();
 
-enum class Region : uint8_t { Sea, NewCity, OldCity, Town, Suburb, Wasteland, Jungle };
-inline constexpr int RegionCount = 7;
+// Values are only ever added at the end: saves and maps store them.
+// Farmland appears only in `Generator::surface`, never as a region cell.
+enum class Region : uint8_t { Sea, NewCity, OldCity, Town, Suburb, Wasteland, Jungle, Farmland };
+inline constexpr int RegionCount = 8;
+
+// What grew on farmland. Every field is fallow a year and a half after the
+// outbreak: paddies are reed beds, fields are weeds, ponds are green water.
+enum class Crop : uint8_t { None, Paddy, Field, FishPond, Orchard };
+inline constexpr int CropCount = 5;
+std::string_view name(Crop);
 std::string_view name(Region);
 
 // The coarsest layer: one site per region cell, a few kilometres apart. Each
@@ -60,6 +68,7 @@ struct Sample {
     bool still = false;  // Sea or lake rather than a river.
     // Water a road can cross on a culvert rather than a bridge.
     bool culvertable() const;
+    Crop crop = Crop::None; // Set by `Generator::surface` on farmland.
 };
 
 // Rivers run between nodes of a lattice, each node draining to its lowest
@@ -132,6 +141,10 @@ public:
     const Site& site(int64_t cellX, int64_t cellZ);
     Sample sample(int64_t gx, int64_t gz);
     Sample sample(const WorldPos& p) { return sample(p.gx(), p.gz()); }
+    // The sample with land use on top: farmland around the settlements. The
+    // layers that place settlements, roads and towns read `sample`; maps,
+    // chunk terrain and vegetation read this.
+    Sample surface(int64_t gx, int64_t gz);
     ChunkTerrain terrain(ChunkPos);
     // Settlements owned by one region cell.
     const std::vector<Settlement>& settlements(int64_t cellX, int64_t cellZ);

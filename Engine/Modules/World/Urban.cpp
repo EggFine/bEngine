@@ -269,7 +269,7 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
     claim(1, 8, 10000 * 100, {LandUse::Public, BuildingType::Police}, LandmarkKind::Plaza, false);
     claim(1, urbanRegion ? 4 : 8, 0, {LandUse::Green, BuildingType::None}, LandmarkKind::Plaza, false);
     if (region == Region::OldCity || region == Region::Town) claim(1, 5, 0, {LandUse::Public, BuildingType::Temple}, LandmarkKind::Temple, true);
-    if (region == Region::Town) claim(1, 2, 0, {LandUse::Public, BuildingType::None}, LandmarkKind::WaterTower, true);
+    if (region == Region::Town && sb.centrality > fixed(1, 2)) claim(1, 2, 0, {LandUse::Public, BuildingType::None}, LandmarkKind::WaterTower, true);
 
     // Alleys through dense blocks and lanes between the towers of an estate.
     std::vector<Quad> leaves;
