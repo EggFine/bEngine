@@ -52,7 +52,14 @@ Each part builds as its own module, so a 2D game never pulls in Vulkan and a hea
 - Dynamic sun and moon, weather cycles, volumetric clouds and probe-based global illumination. Local lights can be point lights or spot lights.
 - A simple calendar with seasons, air temperature through the day and weather, and a felt temperature for wind, wet clothes and warmth.
 - Ray-traced shadows and reflections through Vulkan ray queries, with shadow-map and planar fallbacks.
+- GPU-driven drawing for large scenes: culling, LOD choice and draw commands per part and per cluster, with two-phase occlusion. A test scene keeps 1.1 million parts resident with about 0.7 ms of CPU recording per frame.
+- Streaming while the scene runs: chunks can bring their own geometry, textures and materials, uploaded within a per-frame budget. Streamed content is not part of ray-traced effects yet.
 - On Windows x64: DLSS, DLAA, FSR, DLSS and FSR frame generation, and NVIDIA Reflex.
+
+**Procedural worlds** (in progress)
+- An endless world layout from a seed: terrain, rivers, settlements, roads, city blocks and building plots. Any piece can be generated on its own and still fits its neighbours, and all decisions use integers so every machine agrees.
+- Building interiors with rooms, furniture and households, checked by rules such as reachability, daylight and no overlaps: walk-up flats, self-built houses and arcade shophouses.
+- Modules that turn both into meshes for the renderer.
 
 **2D and visual novels**
 - SDL3 canvas with images, text and audio.
@@ -332,6 +339,8 @@ The detailed guides are in Simplified Chinese.
 | [Environment](Docs/Environment.md) | Weather cycles, volumetric clouds, rain and global illumination |
 | [RTX](Docs/RTX.md) | DLSS, FSR, frame generation, Reflex and ray-traced reflections |
 | [Automatic LOD](Docs/AutoLOD.md) | How LOD levels are generated and chosen |
+| [World layout](Docs/World.md) | Regions, terrain, rivers, roads, towns and plots, and their meshes |
+| [Buildings](Docs/Buildings.md) | How buildings are generated and checked |
 | [Visual novel](Docs/VisualNovel.md) | Building, integrating the reader and writing scripts |
 
 ## Contributing and license
