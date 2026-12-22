@@ -320,7 +320,7 @@ float streetReach(const StreetMake& m) {
     case StreetThing::Lamp:
     case StreetThing::Pole: return 260;
     case StreetThing::BusStop: return 200;
-    default: return 90;
+    default: return 200; // Down a straight street one misses them from nearer.
     }
 }
 

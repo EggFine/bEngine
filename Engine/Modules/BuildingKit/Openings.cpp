@@ -296,7 +296,7 @@ uint32_t planks(Library& library, uint8_t make, int32_t width, int32_t height) {
         const float w = metres(width) * .5f, h = metres(height);
         const uint64_t seed = 311 + make;
         const int count = std::max(3, int(h / .30f) - int(make));
-        const glm::vec3 wood{.60f, .78f, .92f}; // Takes the red out of the grain: it stood in the weather.
+        const glm::vec3 wood{.23f, .18f, .13f}; // Grey from the weather, and too rough for a grain.
         b.solid = false;
         for (int level = 0; level < 2; ++level) {
             if (level) b.plainer(NearError);
@@ -306,14 +306,14 @@ uint32_t planks(Library& library, uint8_t make, int32_t width, int32_t height) {
                 b.tint = wood * (.7f + .6f * any(3));
                 b.turn = glm::mat3(glm::rotate(glm::mat4(1), (any(4) - .5f) * .16f, Z));
                 b.at = {0, (float(k) + .5f) * h / float(count), k & 1 ? .024f : .002f};
-                b.box(Surface::Timber, {-left, -high * .5f, 0}, {right, high * .5f, .022f}, level ? uint32_t(Builder::Front) : uint32_t(Builder::All));
+                b.box(Surface::Board, {-left, -high * .5f, 0}, {right, high * .5f, .022f}, level ? uint32_t(Builder::Front) : uint32_t(Builder::All));
             }
             b.turn = glm::mat3(1), b.at = {};
         }
         b.plainer(BarError);
         b.tint = wood;
         const float cover = std::min(.9f, .18f * float(count) / h);
-        b.quad(Surface::Timber, {-w - .1f, h * (1 - cover) * .5f, Lifted * 2}, X, Y, w * 2 + .2f, h * cover);
+        b.quad(Surface::Board, {-w - .1f, h * (1 - cover) * .5f, Lifted * 2}, X, Y, w * 2 + .2f, h * cover);
         b.tint = glm::vec3(1);
     });
 }

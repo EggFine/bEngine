@@ -117,7 +117,7 @@ void draw(Bench& k, const SignMake& m) {
 
 int signLooks(SignType t) { return t == SignType::Street || t == SignType::Stone ? 2 : 1; }
 
-float signReach(const SignMake& m) { return m.type == SignType::House ? 40.f : m.type == SignType::Road ? 260.f : 120.f; }
+float signReach(const SignMake& m) { return m.type == SignType::House ? 40.f : m.type == SignType::Road ? 260.f : 200.f; }
 
 uint32_t signShape(Library& library, const SignMake& asked) {
     const SignMake m = settled(asked);

@@ -506,6 +506,7 @@ struct Smith {
             k.solid({-1, .86f, -2.95f}, {1, 1.24f, -2.915f});
         }
         if (level < 2 && !burnt) for (const float x : {-.86f, .66f}) k.board(tail, {x, .6f, -2.96f}, {x + .2f, .7f, -2.94f});
+        if (level < 2) k.board(burnt ? charred : trim, {-.92f, .56f, -2.94f}, {.92f, .74f, -2.84f}); // What they sit on.
         wheels(.945f, 2.1f, .37f, .22f, sill);
         wheels(.93f, -1.65f, .37f, .42f, sill, false);
         mirror(.93f, 1.5f, 2.55f);
@@ -603,7 +604,7 @@ glm::vec3 vehicleSize(const VehicleMake& m) {
     default: return {2.54f, 3.2f, 10.6f};
     }
 }
-float vehicleReach(const VehicleMake& m) { return m.type == VehicleType::Scooter ? 90.f : m.type == VehicleType::Bus ? 350.f : 220.f; }
+float vehicleReach(const VehicleMake& m) { return m.type == VehicleType::Scooter ? 180.f : m.type == VehicleType::Bus ? 350.f : 220.f; }
 
 uint32_t vehicleShape(Library& library, const VehicleMake& asked) {
     const VehicleMake m = settled(asked);
