@@ -6,6 +6,7 @@ struct OrbitCamera {
     struct Framing {
         float distance=3.04f,shoulder=.54f,height=1.52f; // The height above the feet, standing.
         float crouched=.75f; // Nearer by this much when crouched.
+        float lift=0;        // Higher by this much where a wall holds the view near, to keep the head in the picture.
     } framing;
     glm::vec3 eye{};
     float yaw{}, pitch=-.10f, shoulder=1, boom=2.5f;
@@ -15,7 +16,7 @@ struct OrbitCamera {
     void update(const Motor&,glm::vec2 radians,float dt,bool cut=false);
     glm::vec3 forward() const;
 private:
-    float side=1,height{},closeness{};
+    float side=1,height{},closeness{},lifted{};
     bool ready=false;
 };
 }

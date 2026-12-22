@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <vector>
 using namespace be::character;
 namespace {
 int failed=0;
@@ -32,8 +33,33 @@ void testDistance(){
     const auto d=settle(near);
     check(std::abs(d.z-1.4f)<.02f,"half the distance when aiming",d.z);
 }
+// Near a wall the view stands higher, and stays there.
+void testLift(){
+    const Box wall{{0,1.5f,1.2f},{4,1.5f,.1f}},low{{0,.7f,1.2f},{4,.7f,.1f}};
+    const auto look=[](std::vector<Box> level,float& sway){
+        Motor m;
+        m.load(1,level);m.reset({});
+        OrbitCamera cam;
+        cam.pitch=0;cam.framing.distance=2.8f;cam.framing.height=1.36f;cam.framing.lift=.16f;
+        glm::vec3 least(1e9f),most(-1e9f);
+        for(int i=0;i<420;++i){
+            m.update(1./60,{});cam.update(m,{},1.f/60,i==0);
+            if(i>=180){least=glm::min(least,cam.eye);most=glm::max(most,cam.eye);}
+        }
+        sway=glm::length(most-least);
+        return cam.eye;
+    };
+    float sway=0;
+    auto at=look({ground},sway);
+    check(std::abs(at.y-1.36f)<.01f&&sway<.001f,"no higher in the open",at.y);
+    at=look({ground,wall},sway);
+    check(std::abs(at.y-1.52f)<.01f&&at.z<1.f&&sway<.001f,"higher with a wall behind",at.y);
+    at=look({ground,low},sway);
+    check(at.y>1.5f&&sway<.001f,"steady at a wall that ends right below the view",sway);
+}
 }
 int main(){
     testDistance();
+    testLift();
     return failed!=0;
 }
