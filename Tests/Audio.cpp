@@ -1,4 +1,7 @@
+#include "Audio/Impact.hpp"
 #include "Audio/Mixer.hpp"
+#include "Audio/Shot.hpp"
+#include "Audio/Weather.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -349,38 +352,119 @@ void made() {
     check(m.play(tone(200, .01f), {}) != 0, "And they are all given back, heard or refused");
 }
 
-void rooms_() {
-    const auto click = noise(.004f, .9f);
-    for (const auto& [name, room] : {std::pair{"street", rooms::Street}, {"small room", rooms::SmallRoom},
-                                     {"stairwell", rooms::Stairwell}, {"hall", rooms::Hall}, {"tunnel", rooms::Tunnel}}) {
-        Mixer m;
-        m.room(room, .02f);
-        listen(m, .1f);
-        auto p = placed(click, {0, 0, -2});
-        p.loop = false, p.reverb = 1;
-        m.play(p);
-        const auto h = listen(m, room.decay + .5f);
-        // The slope between a fifth and three fifths of the decay time.
-        const float a = room.decay * .2f, b = room.decay * .6f, w = .1f * room.decay;
-        const float slope = (db(rms(h.left, a, a + w)) - db(rms(h.left, b, b + w))) / (b - a);
-        const float decay = 60 / slope;
-        std::printf("  %-10s wants %.2f s, measured %.2f s\n", name, double(room.decay), double(decay));
-        check(decay > room.decay * .55f && decay < room.decay * 1.25f, "The tail lasts about as long as asked");
+// Places made of a function that says what is solid: negative is air, anything
+// else the share of sound its surface keeps.
+using Solid = std::function<float(Vec3)>;
+Surroundings feel(const Solid& solid, Vec3 ear = {0, 1.65f, 0}) {
+    Surroundings s;
+    s.count = Feelers;
+    for (int i = 0; i < Feelers; ++i) {
+        auto& f = s.around[size_t(i)];
+        f.way = feeler(i);
+        for (float t = .05f; t < 170; t += .05f)
+            if (const float a = solid({ear.x + f.way.x * t, ear.y + f.way.y * t, ear.z + f.way.z * t}); a >= 0) {
+                f.distance = t, f.absorb = a;
+                break;
+            }
+    }
+    return s;
+}
+bool within(float v, float a, float b) { return v > a && v < b; }
+const std::vector<std::pair<const char*, Solid>>& places() {
+    static const std::vector<std::pair<const char*, Solid>> all{
+        {"field", [](Vec3 p) { return p.y < 0 ? .35f : -1.f; }},
+        {"alley", [](Vec3 p) {
+             if (p.y < 0) return .06f;
+             return p.y < 14 && (!within(p.x, -1.4f, 1.6f) || p.z < -38) ? .1f : -1.f;
+         }},
+        {"crossroads", [](Vec3 p) {
+             if (p.y < 0) return .06f;
+             return p.y < 20 && !within(p.x, -7, 8) && !within(p.z, -8, 7) ? .08f : -1.f;
+         }},
+        {"small room", [](Vec3 p) { return within(p.x, -1.6f, 2.1f) && within(p.z, -2.2f, 1.7f) && within(p.y, 0, 2.7f) ? -1.f : .12f; }},
+        {"hall", [](Vec3 p) { return within(p.x, -14, 17) && within(p.z, -31, 22) && within(p.y, 0, 9.5f) ? -1.f : .13f; }},
+        {"doorway", [](Vec3 p) {
+             if (p.y < 0) return .2f;
+             if (p.z < -.1f) return -1.f; // Out of doors.
+             if (p.z < .1f) return within(p.x, -.45f, .45f) && p.y < 2.1f ? -1.f : .12f;
+             return within(p.x, -1.6f, 2.1f) && p.z < 3.9f && p.y < 2.7f ? -1.f : .12f;
+         }},
+    };
+    return all;
+}
+Solid place(std::string_view name) {
+    for (const auto& [n, solid] : places())
+        if (n == name) return solid;
+    throw std::logic_error("No such place");
+}
+
+// A click in front of the listener, and everything that comes back.
+Heard echo(const Surroundings& s, float seconds) {
+    const auto click = noise(.002f, .9f);
+    Mixer m;
+    m.surroundings(s);
+    listen(m, .6f);
+    auto p = placed(click, {0, 0, -1});
+    p.loop = false, p.reverb = 1;
+    m.play(p);
+    return listen(m, seconds);
+}
+void surroundings() {
+    const auto after = [](const Heard& h, float from, float to) { return db(rms(h.left, from, to) / rms(h.left, 0, .006f)); };
+    for (const auto& [name, solid] : places()) {
+        const auto s = feel(solid);
+        const auto t = tail(s);
+        const auto h = echo(s, 1.5f);
+        std::printf("  %-10s tail %.2f s, %4.1f m, level %.2f; heard after 20 ms %.0f dB, 60 ms %.0f, 200 ms %.0f, 600 ms %.0f\n", name,
+                    double(t.decay), double(t.size), double(t.level), double(after(h, .02f, .04f)), double(after(h, .06f, .1f)),
+                    double(after(h, .2f, .3f)), double(after(h, .6f, .8f)));
+    }
+    const auto field = echo(feel(place("field")), 1);
+    check(after(field, .03f, .06f) < -45 && after(field, .1f, .9f) < -70, "Open ground gives back nothing but itself");
+    const auto alley = echo(feel(place("alley")), 1);
+    // The nearer wall is 1.4 m away. The limiter holds everything back by another 2.7 ms.
+    const float answer = after(alley, .0105f, .0155f), just = after(alley, .02f, .05f), later = after(alley, .3f, .9f);
+    std::printf("  between two near walls: %.0f dB when the nearer one answers, %.0f dB just after, %.0f dB later\n", double(answer), double(just), double(later));
+    check(answer > -24 && later < just - 25, "An alley answers at once and briefly");
+
+    // One wall a hundred metres off in an open field.
+    const auto far = echo(feel([](Vec3 p) { return p.y < 0 ? .35f : p.z < -100 && p.y < 30 ? .05f : -1.f; }), 1);
+    std::printf("  a wall 100 m away: %.0f dB while the sound is under way, %.0f dB when it is back\n",
+                double(after(far, .15f, .5f)), double(after(far, .582f, .60f)));
+    check(after(far, .15f, .5f) < -50 && after(far, .582f, .60f) > after(far, .15f, .5f) + 15, "A far wall answers after the way there and back");
+
+    // Bounces follow what the rays saw, whichever place it is.
+    for (const char* name : {"small room", "hall"}) {
+        const auto s = feel(place(name));
+        const auto t = tail(s);
+        const auto h = echo(s, t.decay + .4f);
+        const float a = t.decay * .15f, b = t.decay * .55f, w = .1f * t.decay;
+        const float decay = 60 * (b - a) / (db(rms(h.left, a, a + w)) - db(rms(h.left, b, b + w)));
+        std::printf("  %-10s wants %.2f s, measured %.2f s\n", name, double(t.decay), double(decay));
+        check(decay > t.decay * .5f && decay < t.decay * 1.3f, "The tail lasts about as long as the walls say");
         double both = 0;
         for (size_t i = size_t(a * Rate); i < size_t((b + w) * Rate); ++i) both += double(h.left[i]) * h.right[i];
         both /= double(b + w - a) * Rate * double(rms(h.left, a, b + w)) * double(rms(h.right, a, b + w));
         check(std::abs(both) < .5, "The two ears hear different tails");
     }
+    const float inside = tail(feel(place("small room"))).level, outside = tail(feel(place("field"))).level;
+    const float between = tail(feel(place("doorway"))).level;
+    check(between < inside * .8f && between > outside * 1.5f, "A doorway lies between the two");
+
+    // Walking through the doorway with a low tone playing: nothing may step.
     Mixer m;
     const auto low = tone(110, 1);
     auto p = placed(low, {0, 0, -2});
     p.reverb = 1;
     m.play(p);
-    listen(m, 1);
-    m.room(rooms::Tunnel, .3f);
-    m.room(rooms::SmallRoom, .3f);
-    const auto h = listen(m, 2);
-    check(jump(h.left) < 2.f * top(h.left) * 2 * Pi * 110 / Rate, "Changing rooms makes no steps");
+    listen(m, .3f);
+    float worst = 0, most = 0;
+    for (int i = 0; i < 240; ++i) {
+        m.surroundings(feel(place("doorway"), {0, 1.65f, 2 - 4 * float(i) / 240}));
+        const auto h = listen(m, 1 / 60.f);
+        worst = std::max(worst, jump(h.left)), most = std::max(most, top(h.left));
+    }
+    check(worst < 3 * most * 2 * Pi * 110 / Rate, "Walking through a door makes no steps");
 }
 
 void loudness() {
@@ -444,6 +528,7 @@ void files() {
 }
 
 void threads() {
+    const auto hall = feel(place("hall")), alley = feel(place("alley"));
     const auto hiss = noise(.05f);
     const auto path = std::filesystem::temp_directory_path() / "bengine-audio-threads.ogg";
     const auto bytes = toneFile();
@@ -469,7 +554,7 @@ void threads() {
             auto p = placed(hiss, {float(i % 7) - 3, 0, -2});
             p.loop = false;
             if (const auto id = m.play(p)) last = id;
-            if (i % 5 == 0) m.move(last, {1, 0, 0}), m.room(i % 2 ? rooms::Hall : rooms::Street);
+            if (i % 5 == 0) m.move(last, {1, 0, 0}), m.surroundings(i % 2 ? hall : alley);
             if (i % 50 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         for (int i = 0; i < 2000 && m.playing(last); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -484,31 +569,298 @@ void threads() {
 
 void cost() {
     const auto hiss = noise(1);
+    Weather weather;
+    weather.set({.rain = 1, .wind = 14, .cover = .5f, .roof = &materials::SheetIron, .leaves = 1});
     Mixer m;
-    m.room(rooms::Hall);
-    for (int i = 0; i < 64; ++i) {
+    m.surroundings(feel(place("hall")));
+    m.play({.source = &weather, .bus = Bus::Ambience});
+    for (int i = 0; i < 63; ++i) {
         const float angle = float(i) * .7f;
         auto p = placed(hiss, {5 * std::cos(angle), 0, 5 * std::sin(angle)});
         p.reverb = 1, p.pitch = 1 + .001f * float(i);
         m.play(p);
     }
     std::vector<float> out(960);
-    m.render(out.data(), 480);
+    for (int i = 0; i < 50; ++i) m.render(out.data(), 480);
+    std::vector<float> each(1000);
     const int before = allocations;
-    const auto start = std::chrono::steady_clock::now();
-    for (int i = 0; i < 500; ++i) m.render(out.data(), 480);
-    const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+    for (float& ms : each) {
+        const auto start = std::chrono::steady_clock::now();
+        m.render(out.data(), 480);
+        ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+    }
     check(allocations == before, "Rendering allocates nothing");
     check(m.stats().heard == 64, "All 64 are computed");
-    std::printf("  64 placed sounds in a hall: %.1f ms per second of sound (%.1f%% of one core)\n", double(ms / 5),
-                double(ms / 50));
+    std::ranges::sort(each);
+    float sum = 0;
+    for (const float ms : each) sum += ms;
+    // The median is what it costs. The rest is what else the machine was doing.
+    std::printf("  64 sounds, rain, wind and a hall: %.1f%% of one core on average, %.1f%% at the median, slowest of 1000 blocks %.2f of 10 ms\n",
+                double(sum / 100), double(each[500] * 10), double(each.back()));
+}
+
+float bright(const Clip& c) {
+    std::vector<float> x(c.samples.begin(), c.samples.end());
+    return edge(x, 0, c.seconds()) / rms(x);
+}
+constexpr const Material* AllMaterials[]{
+    &materials::Concrete, &materials::Asphalt, &materials::Tile, &materials::Brick, &materials::Wood, &materials::Bamboo,
+    &materials::Steel, &materials::SheetIron, &materials::Aluminium, &materials::Glass, &materials::Ceramic,
+    &materials::Plastic, &materials::Rubber, &materials::Flesh, &materials::Cloth, &materials::Earth, &materials::Gravel,
+    &materials::Grass, &materials::Leaves, &materials::Mud, &materials::Water};
+
+void impacts() {
+    float slowest = 0, total = 0;
+    int count = 0;
+    for (const auto* a : AllMaterials)
+        for (const auto* b : AllMaterials)
+            for (const Form form : {Form::Lump, Form::Plate, Form::Bar}) {
+                const Impact i{{a, form, .3f}, {b, Form::Plate, 1.5f, 0, .3f}, 1, 3, 0, 0, uint32_t(++count)};
+                const auto start = std::chrono::steady_clock::now();
+                const auto c = render(i);
+                const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+                slowest = std::max(slowest, ms), total += ms;
+                const float level = loudness(i);
+                double mean = 0;
+                for (const auto v : c.samples) mean += v;
+                mean /= double(c.samples.size());
+                const bool good = c.seconds() > .02f && c.seconds() <= 4 && std::isfinite(level) && level > 20 && level < 130 &&
+                                  std::abs(mean) < 400 && std::abs(c.samples.back()) < 60;
+                if (!good)
+                    std::printf("  %s on %s: %.2f s, %.0f dB, mean %.0f\n", a->name.data(), b->name.data(), double(c.seconds()),
+                                double(level), mean);
+                check(good, "Every pair of materials has a sound");
+            }
+    std::printf("  %d impacts, %.2f ms each, %.1f ms at most\n", count, double(total / float(count)), double(slowest));
+    const Impact knock{{&materials::Steel, Form::Bar, 1.2f, .048f}, {&materials::Concrete, Form::Plate, 4, 0, .8f}, 2, 3};
+    check(render(knock).samples == render(knock).samples, "The same blow is the same sound");
+    auto other = knock;
+    other.seed = 2;
+    check(render(other).samples != render(knock).samples, "Another blow is another sound");
+    auto harder = knock;
+    harder.speed = 6;
+    check(loudness(harder) > loudness(knock) + 3 && bright(render(harder)) > bright(render(knock)), "Harder is louder and brighter");
+    auto soft = knock;
+    soft.striker.material = &materials::Rubber;
+    check(render(soft).seconds() < render(knock).seconds() * .6f, "Rubber does not ring like steel");
+    auto held = knock;
+    held.striker.held = 1;
+    check(render(held).seconds() < render(knock).seconds() * .5f, "A held pipe stops ringing");
+}
+
+void footsteps() {
+    float total = 0;
+    int count = 0;
+    for (const auto* g : AllMaterials)
+        for (const float wet : {0.f, 1.f})
+            for (uint32_t seed = 1; seed < 9; ++seed) {
+                const Footstep s{.ground = g, .wet = wet, .seed = seed};
+                const auto start = std::chrono::steady_clock::now();
+                const auto c = render(s);
+                total += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+                ++count;
+                check(c.seconds() > .1f && c.seconds() < 1.2f && loudness(s) > 40 && loudness(s) < 80, "Every ground has a footstep");
+            }
+    std::printf("  %d footsteps, %.2f ms each\n", count, double(total / float(count)));
+    const auto level = [](float force) { return loudness(Footstep{.force = force}); };
+    std::printf("  concrete: creeping %.0f dB, walking %.0f, running %.0f, landing %.0f\n", double(level(.2f)), double(level(.45f)),
+                double(level(.75f)), double(level(1)));
+    check(level(.2f) < level(.45f) - 5 && level(.75f) > level(.45f) + 3, "Creeping is quiet and running is loud");
+}
+
+// The same ground a thousand times: never twice the same, and never mistaken
+// for another ground.
+float centroid(const Clip& c) {
+    // From differences, without a transform: the mean square of the slope over
+    // that of the signal gives a root mean square frequency.
+    double power = 0, slope = 0;
+    for (size_t i = 1; i < c.samples.size(); ++i) {
+        const double d = c.samples[i] - c.samples[i - 1];
+        slope += d * d, power += double(c.samples[i]) * c.samples[i];
+    }
+    return float(std::asin(std::min(1., std::sqrt(slope / std::max(power, 1.)) / 2)) / std::numbers::pi * Rate);
+}
+void walks() {
+    struct Way { const char* name; const Material* ground; float wet, depth, hollow; };
+    const std::vector<Way> ways{{"concrete", &materials::Concrete, 0, 0, 0}, {"grass", &materials::Grass, 0, 0, 0},
+                                {"mud", &materials::Mud, 0, 0, 0}, {"gravel", &materials::Gravel, 0, 0, 0},
+                                {"wet ground", &materials::Concrete, 1, 0, 0}, {"puddle", &materials::Concrete, 1, .012f, 0},
+                                {"over the shoe", &materials::Concrete, 1, .09f, 0}};
+    std::vector<std::array<float, 4>> spread; // Lowest and highest tenth of pitch, of loudness.
+    for (const auto& w : ways) {
+        std::vector<float> tones, levels;
+        std::vector<uint64_t> prints;
+        for (uint32_t seed = 1; seed <= 1000; ++seed) {
+            const Footstep s{.ground = w.ground, .wet = w.wet, .depth = w.depth, .hollow = w.hollow, .seed = seed};
+            const auto c = render(s);
+            uint64_t print = 1469598103934665603u;
+            for (const auto v : c.samples) print = (print ^ uint16_t(v)) * 1099511628211u;
+            prints.push_back(print), tones.push_back(centroid(c)), levels.push_back(loudness(s));
+        }
+        std::ranges::sort(prints), std::ranges::sort(tones), std::ranges::sort(levels);
+        check(std::ranges::adjacent_find(prints) == prints.end(), "No two steps are the same");
+        check(levels.back() - levels.front() < 7, "One ground is about as loud at every step");
+        spread.push_back({tones[100], tones[900], levels[0], levels[999]});
+        std::printf("  %-14s pitch %5.0f to %5.0f Hz, %.0f to %.0f dB\n", w.name, double(tones[100]), double(tones[900]),
+                    double(levels[0]), double(levels[999]));
+    }
+    const auto middle = [&](size_t i) { return .5f * (spread[i][0] + spread[i][1]); };
+    check(middle(1) > middle(0) * 1.3f && middle(2) < middle(0), "Grass is brighter than concrete, and mud is darker");
+    check(middle(5) > middle(4) && middle(6) < middle(5), "A puddle slaps, deeper water rushes");
+}
+void shots() {
+    const auto c = render(Shot{});
+    std::vector<float> x;
+    for (const auto v : c.samples) x.push_back(float(v) / 32768);
+    size_t peak = 0;
+    while (std::abs(x[peak]) < .8f * top(x)) ++peak;
+    const float first = rms(x, 0, .003f);
+    std::printf("  shot: near its peak after %.2f ms, then %.0f dB at 15 ms, %.0f dB at 30 ms\n", double(peak) / 48,
+                double(db(rms(x, .014f, .017f) / first)), double(db(rms(x, .028f, .034f) / first)));
+    check(peak < 48, "A shot is at its peak within a millisecond");
+    check(db(rms(x, .028f, .034f) / first) < -20, "And over at once: the rest is the place around it");
+    check(render(Shot{}).samples == c.samples && render(Shot{.seed = 2}).samples != c.samples, "The seed decides which one it is");
+}
+Heard hear(const Sky& sky, float seconds, uint32_t seed = 1) {
+    Weather w(seed);
+    w.set(sky);
+    Mixer m;
+    m.play({.source = &w, .bus = Bus::Ambience});
+    return listen(m, seconds);
+}
+void weathers() {
+    const auto tell = [](const char* name, const Heard& h) {
+        const float level = rms(h.left, .5f);
+        double mean = 0;
+        for (const float v : h.left) mean += v;
+        mean /= double(h.left.size());
+        std::printf("  %-22s %5.1f dB, peak %.2f, mean %.5f, tone %5.0f Hz\n", name, double(db(level)), double(top(h.left)), mean,
+                    double(std::asin(std::min(1.f, edge(h.left, .5f, 1e4f) / std::max(level, 1e-9f) / 2)) / Pi * Rate));
+        check(std::abs(mean) < .002 && top(h.left) <= .98f, "The weather is clean");
+        return level;
+    };
+    const float calm = tell("nothing", hear({}, 2));
+    const float drizzle = tell("drizzle", hear({.rain = .15f}, 6)), shower = tell("shower", hear({.rain = .5f}, 6));
+    const float downpour = tell("downpour", hear({.rain = 1}, 6));
+    const float slab = tell("under a concrete porch", hear({.rain = 1, .cover = 1, .open = .3f}, 6));
+    const float tin = tell("under a tin awning", hear({.rain = 1, .cover = 1, .roof = &materials::SheetIron, .open = .3f}, 6));
+    const float room = tell("in a room, window open", hear({.rain = 1, .cover = 1, .open = .05f}, 6));
+    const float closed = tell("in a closed room", hear({.rain = 1, .cover = 1, .open = 0}, 6));
+    const float breeze = tell("breeze", hear({.wind = 4}, 12)), storm = tell("storm", hear({.wind = 20}, 12));
+    const float inside = tell("storm, closed room", hear({.wind = 20, .cover = 1, .open = 0}, 12));
+    check(calm < 1e-6f, "A calm dry day is silent");
+    check(drizzle < shower && shower < downpour, "More rain is louder");
+    check(tin > slab * 1.3f && slab > room && room > closed && closed < downpour * .2f, "What is overhead and around decides how rain sounds");
+    check(breeze < storm * .2f && inside < storm * .4f, "Wind grows with its speed and stays outside");
+    check(hear({.rain = 1, .wind = 9}, 1).left == hear({.rain = 1, .wind = 9}, 1).left, "The same seed is the same weather");
+    // Under cover and out again: no step anywhere.
+    Weather w;
+    Mixer m;
+    m.play({.source = &w, .bus = Bus::Ambience});
+    w.set({.wind = 12});
+    listen(m, 2);
+    float before = 0, after = 0;
+    before = jump(listen(m, 3).left);
+    for (int i = 0; i < 12; ++i) {
+        w.set({.wind = 12, .cover = i % 2 ? 1.f : 0.f, .open = i % 2 ? .02f : 1.f});
+        after = std::max(after, jump(listen(m, .25f).left));
+    }
+    check(after < before * 2.5f, "Stepping under a roof makes no click");
+}
+
+// Nothing here can judge a sound, so `--listen <folder>` writes some to hear.
+void write(const std::filesystem::path& file, const std::vector<int16_t>& samples, uint32_t channels) {
+    std::ofstream f(file, std::ios::binary);
+    const auto put = [&f](uint32_t v, int n) { for (int i = 0; i < n; ++i) f.put(char(v >> 8 * i)); };
+    const auto size = uint32_t(samples.size() * 2);
+    f << "RIFF", put(36 + size, 4), f << "WAVEfmt ", put(16, 4), put(1, 2), put(channels, 2), put(48000, 4), put(96000 * channels, 4),
+        put(2 * channels, 2), put(16, 2);
+    f << "data", put(size, 4);
+    f.write(reinterpret_cast<const char*>(samples.data()), std::streamsize(size));
+}
+void save(const std::filesystem::path& file, const Heard& h) {
+    std::vector<int16_t> out;
+    for (size_t i = 0; i < h.left.size(); ++i)
+        for (const float v : {h.left[i], h.right[i]}) out.push_back(int16_t(std::lround(std::clamp(v, -1.f, 1.f) * 32767)));
+    write(file, out, 2);
+}
+void join(Heard& to, const Heard& more) {
+    to.left.insert(to.left.end(), more.left.begin(), more.left.end());
+    to.right.insert(to.right.end(), more.right.begin(), more.right.end());
+}
+void save(const std::filesystem::path& file, const std::vector<std::pair<float, Clip>>& parts) {
+    std::vector<int16_t> out;
+    for (const auto& [at, clip] : parts) {
+        const size_t first = size_t(at * Rate);
+        out.resize(std::max(out.size(), first + clip.samples.size() + Rate / 5));
+        for (size_t i = 0; i < clip.samples.size(); ++i)
+            out[first + i] = int16_t(std::clamp(out[first + i] + clip.samples[i] * 7 / 10, -32767, 32767));
+    }
+    write(file, out, 1);
+}
+void examples(const std::filesystem::path& folder) {
+    std::filesystem::create_directories(folder);
+    // One gun, one shot, six places.
+    Heard guns;
+    const auto shot = render(Shot{});
+    for (const auto& [name, solid] : places()) {
+        Mixer m;
+        m.surroundings(feel(solid));
+        listen(m, .5f);
+        m.play({.clip = &shot, .gain = .8f, .placed = true, .position = {.16f, -.14f, -.6f}, .near = 3, .far = 600});
+        join(guns, listen(m, 4));
+    }
+    save(folder / "one shot in six places.wav", guns);
+    // Eight steps in each depth of water, on the same concrete, in a street.
+    Heard wading;
+    for (const float depth : {.0006f, .012f, .09f}) {
+        Mixer m;
+        m.surroundings(feel(place("crossroads")));
+        listen(m, .5f);
+        for (uint32_t i = 0; i < 8; ++i) {
+            const Footstep step{.wet = 1, .depth = depth, .seed = i + 1};
+            const float side = i & 1 ? .11f : -.11f, gain = .16f * std::pow(10.f, (loudness(step) - 60) / 20);
+            m.play(render(step), {.gain = gain, .delay = .05f + .55f * float(i), .placed = true, .position = {side, -1.6f, -.25f}, .near = 1, .far = 28});
+        }
+        join(wading, listen(m, 6.2f));
+    }
+    save(folder / "steps in three depths of water.wav", wading);
+    // Out in the rain, under a tin awning, by an open window, in a closed room.
+    Weather sky(5);
+    Mixer m;
+    m.play({.source = &sky, .bus = Bus::Ambience, .gain = 1.6f});
+    Heard rain;
+    for (const Sky& s : {Sky{.rain = .2f, .wind = 3}, Sky{.rain = .8f, .wind = 8},
+                         Sky{.rain = .8f, .wind = 8, .cover = 1, .roof = &materials::SheetIron, .open = .35f},
+                         Sky{.rain = .8f, .wind = 8, .cover = 1, .open = .05f, .side = -.6f}, Sky{.rain = .8f, .wind = 8, .cover = 1, .open = 0},
+                         Sky{.wind = 16, .leaves = .8f}, Sky{.wind = 16, .cover = 1, .open = .06f}}) {
+        sky.set(s);
+        join(rain, listen(m, 7));
+    }
+    save(folder / "rain and wind.wav", rain);
+    for (const auto* g : AllMaterials) {
+        std::vector<std::pair<float, Clip>> steps;
+        for (uint32_t i = 0; i < 8; ++i)
+            steps.push_back({.05f + .57f * float(i), render(Footstep{.ground = g, .hollow = g == &materials::Wood ? 1.f : 0.f, .seed = i + 1})});
+        save(folder / ("step " + std::string(g->name) + ".wav"), steps);
+        std::vector<std::pair<float, Clip>> knocks;
+        for (uint32_t i = 0; i < 4; ++i)
+            knocks.push_back({.05f + .9f * float(i), render(Impact{{g, i < 2 ? Form::Lump : Form::Bar, i < 2 ? .15f : .8f, i < 2 ? 0 : .03f},
+                                                                   {&materials::Concrete, Form::Plate, 4, 0, .8f}, .8f, 2.5f, 0, 0, i + 1})});
+        save(folder / ("drop " + std::string(g->name) + ".wav"), knocks);
+    }
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--listen") == 0) {
+        examples(argv[2]);
+        return 0;
+    }
     for (const auto& [name, run] : std::initializer_list<std::pair<const char*, void (*)()>>{
              {"clips", clips}, {"plain", plain}, {"directions", directions}, {"movement", movement}, {"crowds", crowds},
-             {"made", made}, {"rooms", rooms_}, {"loudness", loudness}, {"files", files}, {"threads", threads}, {"cost", cost}}) {
+             {"made", made}, {"surroundings", surroundings}, {"loudness", loudness}, {"files", files}, {"threads", threads}, {"cost", cost}, {"impacts", impacts}, {"footsteps", footsteps},
+             {"walks", walks}, {"shots", shots}, {"weathers", weathers}}) {
         std::printf("%s\n", name);
         run();
     }

@@ -4,7 +4,7 @@
 
 | 目标 | 内容 | 依赖 |
 |---|---|---|
-| `bEngine::Mixer` | 读取 WAV 和 OGG、混音、方位、混响、限幅 | 标准库和 stb |
+| `bEngine::Mixer` | 读取 WAV 和 OGG、混音、方位、回声、限幅，以及现算的碰撞、脚步、枪声、雨和风 | 标准库和 stb |
 | `bEngine::Audio` | 在 `Mixer` 之上加 `Output`（把混音器接到默认播放设备）和 `AudioPlayer` | SDL |
 
 `AudioPlayer` 是给视觉小说用的三通道 WAV 播放器，接口和行为不变。需要很多声音同时响、有方向和远近的游戏用 `Mixer` 加 `Output`。
@@ -19,7 +19,7 @@ auto step = mixdown(loadClip("Step.ogg"));  // 短声音整段放进内存，要
 mixer.listener({.position = eye, .forward = look});
 mixer.play({.clip = &step, .placed = true, .position = foot, .far = 40});
 auto rain = mixer.stream("Rain.ogg", {.bus = Bus::Ambience, .loop = true, .fadeIn = 2});
-mixer.room(rooms::Stairwell);
+mixer.surroundings(around);                 // 射线摸到的周围，见下文
 mixer.stop(rain, 3);
 ```
 
@@ -27,6 +27,14 @@ mixer.stop(rain, 3);
 
 ```cpp
 mixer.play(makeKnock(force), {.placed = true, .position = hit});
+```
+
+一直在变、没有结尾的声音（雨、风、发动机）写成 `Generator`：混音器在回调里逐块调用它的 `render`。它不能分配内存或加锁，外面用原子变量改它的参数。
+
+```cpp
+be::audio::Weather weather;                 // 要比混音器活得久
+mixer.play({.source = &weather, .bus = Bus::Ambience});
+weather.set({.rain = .6f, .wind = 8, .cover = 1, .roof = &materials::SheetIron, .open = .4f});
 ```
 
 坐标是右手系，单位是米，`Y` 向上，听者默认看向 `-Z`。
@@ -56,20 +64,73 @@ mixer.play(makeKnock(force), {.placed = true, .position = hit});
 
 只有单声道的片段能放进世界，立体声片段和文件直接进左右声道。
 
-## 房间
+## 周围和回声
 
-`room()` 切换混响。换房间时新的混响淡入，旧的不再进声、自己响完，所以没有跳变。连续切换时，等上一次换完再换，中间的只保留最后一个。`rooms` 里有室外、街谷、小房间、楼梯间、大厅、隧道六种，也可以自己填参数。`decay` 指中频衰减 60 dB 的时间；用宽频噪声量出来会短一成多，因为高频衰减更快。
+没有“室内、室外”之类的开关，也没有预设房间。游戏从听者的位置朝几个方向发射线，把每个方向上的距离和表面吸声交给 `surroundings()`，回声就由这些数算出来：
+
+```cpp
+Surroundings around;
+around.count = Feelers;                      // 17 个常用方向，也可以自己定
+for (int i = 0; i < Feelers; ++i)
+    around.around[i] = {.way = feeler(i), .distance = cast(ear, feeler(i)), .absorb = .06f};
+mixer.surroundings(around);                  // 每帧都可以调用，变化总是平滑的
+```
+
+- 第一次反射按方向逐个算：晚到的时间是往返距离除以声速，从墙所在的方向传来，越远越弱、越暗。空地上只剩脚下的地面反射；一百米外的一栋楼，会在 0.58 秒后单独回一声。
+- 之后的尾音由所有方向一起决定：开口和软的表面让每次反射损失更多，所以空地几乎没有尾音，窄巷短，大厂房长。衰减时间按 Eyring 公式算，响度按房间常数算。站在门口时，一半方向通向外面，结果自然落在中间。
+- 射线换了一堵墙时，旧的反射先淡出，新的再淡入；同一堵墙靠近或远离时，延迟连续滑动。尾音的长短、明暗、响度连续变化，只有大小差得多时才换一组延迟线，新旧交叉淡化。
+- 反射方向以听者为准。声源离得很远时，各次反射的先后只是近似。
+
+所有放进世界的声音共用这一套，用 `Play::reverb` 调每个声音送进去多少。`stats().tail` 是当前算出的尾音。
 
 ## 音量、避让和限幅
 
 四个分组：音乐、环境、音效、嗓音，外加总音量。音效和嗓音的输出超过约 -13 dBFS 时，环境最多降 9 dB，音乐最多降 4.5 dB，安静后约一秒恢复。脚步这类小声音不会触发。最后的限幅器提前看一块，输出不超过 -0.26 dBFS，总延迟因此多 2.7 毫秒。
 
+## 现算的碰撞和脚步
+
+`Audio/Impact.hpp` 不用任何素材，从两样东西的材质、形状、大小、质量和速度算出一声碰撞：
+
+```cpp
+const Impact knock{.striker = {&materials::Steel, Form::Bar, 1.2f, .048f},  // 1.2 米长、48 毫米粗的钢管
+                   .struck = {&materials::Concrete, Form::Plate, 4, 0, .8f},
+                   .mass = 2, .speed = 3, .seed = hit};
+mixer.play(render(knock), {.gain = gainFor(loudness(knock)), .placed = true, .position = at});
+mixer.play(render(Footstep{.ground = &materials::Gravel, .force = .75f, .seed = step}), {.placed = true, .position = foot});
+```
+
+- 一种材质是一行参数：密度、弹性模量、损耗、常见厚度、表面颗粒、松散程度、是不是液体。新增一行，它和所有材质的组合就都有声音。
+- 接触时间按赫兹接触公式算：又重又软的久而闷，又轻又硬的短而亮。
+- 板、棒、块三种形状各有自己的共振频率。损耗决定响多久，`held` 表示被按住或压在地上。
+- `body` 是这件东西的编号，同一根管子每次敲都是同一组音；`seed` 是这一次敲在哪里、怎么敲，每次不同。
+- 颗粒、碎石、落叶、水花和气泡是另外叠加的许多小事件。
+- `loudness` 只算响度，不生成声音，结果是 1 米处的分贝。没有声卡的服务器用它来判断谁听得见。
+
+站在水里的脚步看 `depth`（积水有多深，单位米）：不到一毫米是湿地面，只比干的多一点黏连声；一两厘米时鞋底拍水、溅起水珠，还听得见下面的硬地；没过鞋面之后是蹚水声，地面几乎听不到。
+
+`Audio/Shot.hpp` 算枪声：枪口冲击、火药气体、套筒和抛壳，一百多毫秒内结束，不带任何环境声。环境的部分由上面的回声算出来，所以同一把枪在巷子里和空地上不一样。
+
+`Audio/Weather.hpp` 算雨和风。听者身边的雨滴逐颗算，远处的合成一片底噪；`cover` 是头顶遮住了多少，`roof` 是它的材质，`open` 是有多少方向通向外面。薄铁皮棚下每滴雨都响，楼板下只剩从开口传来的雨声。没有录音，也没有循环。
+
+联机时只需要同步这些参数。各端编译器的浮点差别会让波形有极小的出入，听不出来，但不要拿波形做逐位比较。
+
+`bEngineAudioTests --listen <文件夹>` 把每种材质的脚步和掉落、六种周围各一枪、三种水深的脚步、雨和风写成 WAV，供人试听。
+
 ## 开销
 
-64 个带方位的声音加大厅混响，在一台后台还在编译的 32 线程笔记本上，每秒声音用 90 到 150 毫秒，约为一个核心的 9% 到 15%。
+下面是 `bEngineAudioTests` 的发布版在开发机上量到的，量的时候机器还在编译别的东西：
+
+| 项目 | 结果 |
+|---|---|
+| 64 个声源同时响（63 个带方向和回声，加雨和风），周围是一座大厂房 | 平均占一个核心的 6% 到 7%，1000 块里最长一次约 1.1 毫秒，每块 10 毫秒 |
+| 算一声碰撞 | 平均 0.8 毫秒，最长 6 毫秒（大件、余音长的东西） |
+| 算一步脚步 | 平均 0.6 毫秒 |
+
+`render(...)` 在调用它的线程里算，不占音频回调。回调里不分配内存、不加锁、不等待。`Output::load()` 给出真实设备上回调的平均占用、最长一次和来不及的次数。
 
 ## 还没有
 
 - 文件不能放进世界里的某个位置，只能整段读进内存的片段可以。
-- 一次只有一个房间。隔壁房间的声音用 `occlusion` 近似，不单独算那个房间的混响。
+- 回声只算听者周围的。隔壁房间里的声音用 `occlusion` 近似，不单独算那个房间。
+- `Generator` 不能放进世界里的某个位置，只能直接进左右声道。
 - 头部模型是通用的，上下方向分不出来。

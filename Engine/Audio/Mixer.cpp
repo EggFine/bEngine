@@ -25,15 +25,18 @@ Sound Mixer::Impl::send(Command c) {
 }
 
 Sound Mixer::play(const Play& p) {
-    if (!p.clip || p.clip->samples.empty() || !sane(p)) return 0;
-    if (p.placed && p.clip->channels != 1) throw std::invalid_argument("Only mono clips can be placed in the world");
-    const Sound id = impl_->send({.kind = Command::Kind::Play, .id = impl_->last + 1, .play = p});
+    if (!sane(p) || (!p.source && (!p.clip || p.clip->samples.empty()))) return 0;
+    if (p.placed && !p.source && p.clip->channels != 1) throw std::invalid_argument("Only mono clips can be placed in the world");
+    Command c{.kind = Command::Kind::Play, .id = impl_->last + 1, .play = p};
+    if (p.source) c.play.clip = nullptr, c.play.placed = false;
+    const Sound id = impl_->send(c);
     if (id) impl_->last = id;
     return id;
 }
 
 Sound Mixer::play(Clip&& made, Play how) {
     how.clip = &made;
+    how.source = nullptr;
     if (made.samples.empty() || !sane(how)) return 0;
     if (how.placed && made.channels != 1) throw std::invalid_argument("Only mono clips can be placed in the world");
     for (int i = 0; i < MaxMade; ++i) {
@@ -68,6 +71,7 @@ Sound Mixer::stream(const std::filesystem::path& path, const Play& how) {
         slot.state.store(FileSlot::Active, std::memory_order_release);
         Command c{.kind = Command::Kind::Play, .id = impl_->last + 1, .slot = i, .play = how};
         c.play.clip = nullptr;
+        c.play.source = nullptr;
         c.play.placed = false;
         const Sound id = impl_->send(c);
         if (id) impl_->last = id;
@@ -138,7 +142,20 @@ bool Mixer::playing(Sound id) const {
 }
 
 void Mixer::listener(const Listener& l) { impl_->send({.kind = Command::Kind::Listener, .listener = l}); }
-void Mixer::room(const Room& r, float seconds) { impl_->send({.kind = Command::Kind::Room, .a = seconds, .room = r}); }
+void Mixer::surroundings(const Surroundings& s) {
+    for (int i = 0; i < int(impl_->places.size()); ++i) {
+        auto& slot = impl_->places[size_t(i)];
+        if (slot.busy.load(std::memory_order_acquire)) continue;
+        slot.what = s;
+        slot.what.count = std::clamp(s.count, 0, Surroundings::Most);
+        slot.tail = tail(slot.what);
+        slot.busy.store(true, std::memory_order_relaxed);
+        impl_->tail = slot.tail;
+        if (!impl_->send({.kind = Command::Kind::Surroundings, .id = 1, .slot = i})) slot.busy.store(false, std::memory_order_relaxed);
+        return;
+    }
+    // Nobody renders. The next call says the same again.
+}
 void Mixer::master(float gain) { impl_->send({.kind = Command::Kind::Master, .a = std::clamp(gain, 0.f, 4.f)}); }
 void Mixer::volume(Bus bus, float gain) {
     impl_->send({.kind = Command::Kind::Volume, .slot = int(bus), .a = std::clamp(gain, 0.f, 4.f)});
@@ -146,7 +163,7 @@ void Mixer::volume(Bus bus, float gain) {
 void Mixer::mono(bool on) { impl_->send({.kind = Command::Kind::Mono, .a = on ? 1.f : 0.f}); }
 
 MixerStats Mixer::stats() {
-    return {.playing = impl_->playing, .heard = impl_->heard, .refused = impl_->refused, .starved = impl_->starved,
+    return {.tail = impl_->tail, .playing = impl_->playing, .heard = impl_->heard, .refused = impl_->refused, .starved = impl_->starved,
             .peak = impl_->peak.exchange(0), .duck = impl_->duckLevel};
 }
 

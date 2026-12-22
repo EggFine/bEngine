@@ -9,18 +9,27 @@
 
 namespace be::audio {
 
-struct Vec3 {
-    float x = 0, y = 0, z = 0;
-};
-
 enum class Bus : uint8_t { Music, Ambience, Effects, Voice };
 inline constexpr int BusCount = 4;
 
 // Names one started sound. Never reused; zero means nothing was started.
 using Sound = uint32_t;
 
+// Sound worked out while it is heard, such as rain. The audio callback calls
+// `render`, so it must not allocate, lock or wait. What changes it from outside
+// goes through atomics.
+class Generator {
+public:
+    virtual ~Generator() = default;
+    // Fills both channels, up to 128 frames at a time.
+    virtual void render(float* left, float* right, int frames) noexcept = 0;
+};
+
 struct Play {
     const Clip* clip = nullptr; // Must outlive the mixer.
+    // Instead of a clip. Goes on until it is stopped, and must outlive the
+    // mixer too. Ignores pitch, loop and the placement in the world.
+    Generator* source = nullptr;
     Bus bus = Bus::Effects;
     float gain = 1;
     float pitch = 1; // Also changes the speed.
@@ -35,7 +44,7 @@ struct Play {
     float near = 1.5f;       // Full level up to here, then half per doubling.
     float far = 80;          // Silent from here on.
     float occlusion = 0;     // 0 free, 1 behind a thick wall.
-    float reverb = 1;        // How much of it reaches the room.
+    float reverb = 1;        // How much of it reaches the surroundings.
     bool travel = false;     // Starts late by the time sound takes to arrive.
 };
 
@@ -45,6 +54,7 @@ struct Listener {
 };
 
 struct MixerStats {
+    Tail tail;         // What the surroundings came to.
     int playing = 0;   // Every sound under way, heard or not.
     int heard = 0;     // Those computed in the last block.
     int refused = 0;   // Sounds and changes lost because a table was full.
@@ -84,7 +94,9 @@ public:
     bool playing(Sound) const;
 
     void listener(const Listener&);
-    void room(const Room&, float seconds = .7f);
+    // What the rays found around the listener. Every placed sound echoes from
+    // it. Call it as often as the rays are cast: the change always glides.
+    void surroundings(const Surroundings&);
     void master(float gain);
     void volume(Bus, float gain);
     void mono(bool);

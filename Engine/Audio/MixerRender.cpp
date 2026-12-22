@@ -30,6 +30,12 @@ float settle(float seconds) { return 1 - std::exp(-BlockSeconds / seconds); }
 // Share of the input a one-pole filter takes per frame for a cutoff.
 float opening(float hz) { return 1 - std::exp(-2 * Pi * std::min(hz, 23000.f) / Mixer::Rate); }
 
+// The curve through b and c that heads for a and d, at the share f of the way.
+float between(float a, float b, float c, float d, float f) {
+    const float k1 = .5f * (c - a), k2 = a - 2.5f * b + 2 * c - .5f * d, k3 = .5f * (d - a) + 1.5f * (b - c);
+    return ((k3 * f + k2) * f + k1) * f + b;
+}
+
 // Inverse distance, easing to exactly zero at `far`.
 float falloff(float distance, const Play& p, float power) {
     const float near = std::max(p.near, .05f), far = std::max(p.far, near * 1.01f);
@@ -117,7 +123,13 @@ void Mixer::Impl::obey(const Command& c) noexcept {
         right = unit(cross(forward, ears.up), {1, 0, 0});
         up = cross(right, forward);
         break;
-    case Command::Kind::Room: enter(c.room, c.a); break;
+    case Command::Kind::Surroundings: {
+        auto& slot = places[size_t(c.slot)];
+        echoes.set(slot.what);
+        aim = slot.tail;
+        slot.busy.store(false, std::memory_order_release);
+        break;
+    }
     case Master: masterGain = c.a; break;
     case Volume: busGain[size_t(c.slot)] = c.a; break;
     case Mono: single = c.a > 0; break;
@@ -164,7 +176,9 @@ void Mixer::Impl::sound(Voice& v) noexcept {
     }
     Voice::Glide to;
     to.gain = v.heard ? p.gain * busGain[size_t(p.bus)] : 0;
-    to.send = to.gain * p.reverb;
+    // Echoes are reckoned from one metre. A shot is far louder there than any
+    // game plays it, so its own full level stands in.
+    to.send = to.gain * p.reverb * std::min(p.near, 1.5f);
     to.step = p.pitch * (p.clip ? float(p.clip->rate) / Rate : 1.f);
     if (!p.placed) {
         to.send = 0;
@@ -177,7 +191,10 @@ void Mixer::Impl::sound(Voice& v) noexcept {
         const float side = dot(way, right) * sure, ahead = dot(way, forward) * sure;
         const float muffle = std::clamp(p.occlusion, 0.f, 1.f);
         to.gain *= falloff(distance, p, 1) * decibels(-11 * muffle);
-        to.send *= falloff(distance, p, .65f) * decibels(-7 * muffle);
+        // From close by, all of it comes back from the walls. From beyond them
+        // the walls hear it as faintly as the listener does.
+        const float span = distance / (1 + 2 * aim.size), edge = std::min(1.f, distance / std::max(p.far, .1f));
+        to.send *= (1 - edge * edge) / std::sqrt(1 + span * span) * decibels(-7 * muffle);
         // Air takes the top away over hundreds of metres, a wall at once, and
         // the ear itself shades what comes from behind.
         float cutoff = 21000 / (1 + distance / 70) * std::exp(-3.7f * muffle);
@@ -211,7 +228,8 @@ void Mixer::Impl::sound(Voice& v) noexcept {
             to.bright[e] = ease(v.now.bright[e], to.bright[e]);
         }
     }
-    if (v.file >= 0) read(v, to.gain, slots[size_t(v.file)].step * to.step);
+    if (p.source) hum(v, to.gain);
+    else if (v.file >= 0) read(v, to.gain, slots[size_t(v.file)].step * to.step);
     else sing(v, to);
     v.now = to;
 }
@@ -224,9 +242,27 @@ void Mixer::Impl::sing(Voice& v, const Voice::Glide& to) noexcept {
     const auto channels = int64_t(p.clip->channels), frames = int64_t(p.clip->frames());
     const int first = int(std::max(v.wait, 0.));
     v.wait = 0;
-    const bool audible = std::max({from.gain, to.gain, from.send, to.send}) > Quiet * .1f;
     auto& out = bus[size_t(p.bus)];
     constexpr float Part = 1.f / Block, Scale = 1.f / 32768;
+    const float stepUp = (to.step - from.step) * Part;
+
+    if (std::max({from.gain, to.gain, from.send, to.send}) <= Quiet * .1f) {
+        // Not heard: only time goes on.
+        const int count = Block - first;
+        v.at += double(from.step) * count + double(stepUp) * (Block * (Block + 1) - first * (first + 1)) * .5;
+        if (v.slope != 0) {
+            v.level += v.slope * float(count);
+            if (v.level >= 1 && v.slope > 0) v.level = 1, v.slope = 0;
+            if (v.level <= 0 && v.leaving) return finish(v);
+        }
+        if (v.at >= double(frames)) {
+            if (!p.loop) return finish(v);
+            v.at = std::fmod(v.at, double(frames));
+        }
+        v.past = {};
+        return;
+    }
+
     const auto cell = [&](int64_t i, int64_t ch) -> float {
         if (i < 0 || i >= frames) {
             if (!p.loop) return 0;
@@ -236,55 +272,117 @@ void Mixer::Impl::sing(Voice& v, const Voice::Glide& to) noexcept {
     };
     // Third-order interpolation between the four frames around a position.
     const auto sample = [&](double at, int64_t ch) {
-        // Positions start a little below zero, where the far ear still waits.
-        const auto i = int64_t(at + 64) - 64;
+        const auto i = int64_t(at);
         const float f = float(at - double(i));
-        float a, b, c, d;
+        if (f == 0) return float(data[i * channels + ch]) * Scale;
         if (i >= 1 && i + 2 < frames) {
             const int16_t* s = data + (i - 1) * channels + ch;
-            a = s[0], b = s[channels], c = s[2 * channels], d = s[3 * channels];
-        } else {
-            a = cell(i - 1, ch), b = cell(i, ch), c = cell(i + 1, ch), d = cell(i + 2, ch);
+            return between(s[0], s[channels], s[2 * channels], s[3 * channels], f) * Scale;
         }
-        if (f == 0) return b * Scale;
-        const float k1 = .5f * (c - a), k2 = a - 2.5f * b + 2 * c - .5f * d, k3 = .5f * (d - a) + 1.5f * (b - c);
-        return (((k3 * f + k2) * f + k1) * f + b) * Scale;
+        return between(cell(i - 1, ch), cell(i, ch), cell(i + 1, ch), cell(i + 2, ch), f) * Scale;
     };
-    for (int n = first; n < Block; ++n) {
-        const float u = float(n + 1) * Part;
-        if (v.slope != 0) {
-            v.level += v.slope;
-            if (v.level >= 1 && v.slope > 0) v.level = 1, v.slope = 0;
-            if (v.level <= 0 && v.leaving) return finish(v);
-        }
-        if (audible) {
-            const float gain = (from.gain + (to.gain - from.gain) * u) * v.level;
-            if (!p.placed) {
-                const float l = sample(v.at, 0);
-                out[0][size_t(n)] += gain * l;
-                out[1][size_t(n)] += gain * (channels == 2 ? sample(v.at, 1) : l);
-            } else {
-                const float dull = from.dull + (to.dull - from.dull) * u;
-                const float send = (from.send + (to.send - from.send) * u) * v.level;
-                constexpr float Shade = .1508f; // opening(1248), where the head begins to matter.
-                for (size_t e = 0; e < 2; ++e) {
-                    auto& ear = v.ear[e];
-                    const float lag = from.lag[e] + (to.lag[e] - from.lag[e]) * u;
-                    ear.first += dull * (sample(v.at - double(lag), 0) - ear.first);
-                    ear.second += dull * (ear.first - ear.second);
-                    ear.low += Shade * (ear.second - ear.low);
-                    const float bright = from.bright[e] + (to.bright[e] - from.bright[e]) * u;
-                    out[e][size_t(n)] += gain * (ear.low + bright * (ear.second - ear.low));
-                    wet[size_t(n)] += .5f * send * ear.second;
-                }
+    // The clip at its own speed under its own fade. Returns how many frames
+    // there are before it ends.
+    const auto play = [&](auto&& put) {
+        for (int n = first; n < Block; ++n) {
+            if (v.slope != 0) {
+                v.level += v.slope;
+                if (v.level >= 1 && v.slope > 0) v.level = 1, v.slope = 0;
+                if (v.level <= 0 && v.leaving) return n;
+            }
+            put(n);
+            v.at += double(from.step + stepUp * float(n + 1));
+            if (v.at >= double(frames)) {
+                if (!p.loop) return n + 1;
+                v.at = std::fmod(v.at, double(frames));
             }
         }
-        v.at += double(from.step + (to.step - from.step) * u);
-        if (v.at >= double(frames)) {
-            if (!p.loop) return finish(v);
-            v.at = std::fmod(v.at, double(frames));
+        return Block + 1;
+    };
+    const float gainUp = (to.gain - from.gain) * Part;
+    if (!p.placed) {
+        const int end = play([&](int n) {
+            const float gain = (from.gain + gainUp * float(n + 1)) * v.level, l = sample(v.at, 0);
+            out[0][size_t(n)] += gain * l;
+            out[1][size_t(n)] += gain * (channels == 2 ? sample(v.at, 1) : l);
+        });
+        if (end <= Block) finish(v);
+        return;
+    }
+
+    // First the sound as it is, then dulled by the way here, with a little of
+    // the last block before it. Then each ear takes it from there, one of them
+    // later than the other. Only what a filter remembers has to be worked out
+    // frame by frame, so everything else is kept out of those loops.
+    constexpr int Past = int(std::tuple_size_v<decltype(v.past)>), Lead = 2;
+    Channel plain{};
+    int end = Block + 1;
+    const double last = v.at + double(from.step) * Block + double(stepUp) * (Block * (Block + 1) * .5);
+    if (first == 0 && v.slope == 0 && v.level == 1 && v.at >= 1 && last + 3 < double(frames)) {
+        // Most blocks lie well inside the clip.
+        const double begin = v.at, step = double(from.step), bend = double(stepUp) * .5;
+        for (int n = 0; n < Block; ++n) {
+            const double at = begin + (step + bend * double(n + 1)) * double(n);
+            const auto i = int64_t(at);
+            const int16_t* c = data + (i - 1) * channels;
+            plain[size_t(n)] = between(c[0], c[channels], c[2 * channels], c[3 * channels], float(at - double(i))) * Scale;
+        }
+        v.at = last;
+    } else {
+        end = play([&](int n) { plain[size_t(n)] = sample(v.at, 0) * v.level; });
+    }
+    std::array<float, size_t(Past + Block)> line;
+    std::copy(v.past.begin(), v.past.end(), line.begin());
+    std::fill_n(line.begin() + Past, first, 0.f);
+    const float dullUp = (to.dull - from.dull) * Part, sendUp = (to.send - from.send) * Part;
+    float a = v.first, b = v.second;
+    for (int n = first; n < Block; ++n) {
+        const float dull = from.dull + dullUp * float(n + 1), keep = 1 - dull;
+        a = keep * a + dull * plain[size_t(n)];
+        b = keep * b + dull * a;
+        line[size_t(Past + n)] = b;
+    }
+    v.first = a, v.second = b;
+    for (int n = first; n < Block; ++n) wet[size_t(n)] += (from.send + sendUp * float(n + 1)) * line[size_t(Past + n)];
+
+    std::array<Channel, 2> ear, low;
+    for (size_t e = 0; e < 2; ++e) {
+        const float* s = line.data() + Past - Lead;
+        float* x = ear[e].data();
+        const float lag = from.lag[e], lagUp = (to.lag[e] - lag) * Part;
+        if (lag <= 0 && to.lag[e] <= 0) {
+            std::copy_n(s, Block, x);
+        } else if (const int whole = int(lag); whole == int(to.lag[e])) {
+            s -= whole;
+            for (int n = 0; n < Block; ++n) x[n] = between(s[n + 1], s[n], s[n - 1], s[n - 2], lag - float(whole) + lagUp * float(n + 1));
+        } else {
+            for (int n = 0; n < Block; ++n) {
+                const float now = lag + lagUp * float(n + 1);
+                const int w = int(now);
+                x[n] = between(s[n - w + 1], s[n - w], s[n - w - 1], s[n - w - 2], now - float(w));
+            }
         }
     }
+    constexpr float Shade = .1508f, Lit = 1 - Shade; // opening(1248), where the head begins to matter.
+    float l = v.low[0], r = v.low[1];
+    for (size_t n = size_t(first); n < size_t(Block); ++n) {
+        l = Lit * l + Shade * ear[0][n];
+        r = Lit * r + Shade * ear[1][n];
+        low[0][n] = l;
+        low[1][n] = r;
+    }
+    v.low = {l, r};
+    for (size_t e = 0; e < 2; ++e) {
+        const float bright = from.bright[e], brightUp = (to.bright[e] - bright) * Part;
+        const float *x = ear[e].data(), *y = low[e].data();
+        float* mix = out[e].data();
+        for (int n = first; n < Block; ++n) {
+            const float u = float(n + 1);
+            mix[n] += (from.gain + gainUp * u) * (y[n] + (bright + brightUp * u) * (x[n] - y[n]));
+        }
+    }
+    std::copy(line.end() - Past, line.end(), v.past.begin());
+    if (end <= Block) finish(v);
 }
 
 // Mixes one block of a file that is being read ahead.
@@ -320,27 +418,43 @@ void Mixer::Impl::read(Voice& v, float gainTarget, float step) noexcept {
     slot.taken.store(std::min(at, to), std::memory_order_release);
 }
 
-// A change of room starts a second reverb and lets the first one ring out, so
-// neither the size nor the colour of a tail ever jumps.
-void Mixer::Impl::enter(const Room& room, float seconds) noexcept {
-    if (spaces[size_t(place)].reverb.room() == room) {
-        nextRoom.reset();
+// Mixes one block of a sound worked out on the spot.
+void Mixer::Impl::hum(Voice& v, float gainTarget) noexcept {
+    const int first = int(std::max(v.wait, 0.));
+    v.wait = 0;
+    Channel l, r;
+    v.play.source->render(l.data(), r.data(), Block - first);
+    auto& out = bus[size_t(v.play.bus)];
+    for (int n = first; n < Block; ++n) {
+        if (v.slope != 0) {
+            v.level += v.slope;
+            if (v.level >= 1 && v.slope > 0) v.level = 1, v.slope = 0;
+            if (v.level <= 0 && v.leaving) return finish(v);
+        }
+        const float gain = (v.now.gain + (gainTarget - v.now.gain) * float(n + 1) / Block) * v.level;
+        out[0][size_t(n)] += gain * l[size_t(n - first)];
+        out[1][size_t(n)] += gain * r[size_t(n - first)];
+    }
+}
+
+// Decay, colour and level follow the surroundings as they are. Another size
+// needs a second reverb, while the first one rings out: a tail cannot change
+// its length without changing its pitch.
+void Mixer::Impl::enter() noexcept {
+    auto& old = spaces[size_t(place)];
+    const float now = old.reverb.size(), next = std::clamp(aim.size, .5f, 60.f);
+    if (next < now * 1.35f && next > now / 1.35f) {
+        old.reverb.follow(aim);
         return;
     }
     auto& other = spaces[size_t(1 - place)];
-    if (other.out > 0) { // Still fading from the last change. Take this one after it.
-        nextRoom = room;
-        nextSeconds = seconds;
-        return;
-    }
-    nextRoom.reset();
-    const float step = BlockSeconds / std::max(seconds, .02f);
-    auto& old = spaces[size_t(place)];
+    if (other.out > 0) return; // Still fading from the last change. This one waits for it.
+    const float step = BlockSeconds / .22f;
     old.inTarget = 0;
     old.inStep = step;
     old.outTarget = 0;
-    old.outStep = step / 2.5f;
-    other.reverb.set(room);
+    old.outStep = step / 3;
+    other.reverb.set(aim);
     other.in = 0;
     other.inTarget = 1;
     other.inStep = step;
@@ -349,6 +463,9 @@ void Mixer::Impl::enter(const Room& room, float seconds) noexcept {
 }
 
 void Mixer::Impl::reverberate() noexcept {
+    enter();
+    auto& effects = bus[size_t(Bus::Effects)];
+    echoes.process(wet.data(), effects[0].data(), effects[1].data(), Block, forward, right);
     for (auto& s : spaces) {
         if (s.out <= 0) continue;
         const auto toward = [](float a, float b, float step) { return a < b ? std::min(b, a + step) : std::max(b, a - step); };
@@ -358,13 +475,12 @@ void Mixer::Impl::reverberate() noexcept {
         s.reverb.process(feed.data(), l.data(), r.data(), Block);
         for (size_t n = 0; n < Block; ++n) {
             const float g = s.out + (level - s.out) * float(n + 1) / Block;
-            bus[size_t(Bus::Effects)][0][n] += g * l[n];
-            bus[size_t(Bus::Effects)][1][n] += g * r[n];
+            effects[0][n] += g * l[n];
+            effects[1][n] += g * r[n];
         }
         s.in = in;
         s.out = level;
     }
-    if (nextRoom && spaces[size_t(1 - place)].out <= 0) enter(Room(*nextRoom), nextSeconds);
 }
 
 void Mixer::Impl::block() noexcept {

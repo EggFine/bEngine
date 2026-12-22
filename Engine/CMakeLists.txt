@@ -37,7 +37,8 @@ if(BENGINE_CHARACTER)
 endif()
 # The mixer needs no device, so a test can listen to it.
 add_library(bEngineMixer STATIC EXCLUDE_FROM_ALL
-    Audio/Clip.cpp Audio/Mixer.cpp Audio/MixerRender.cpp Audio/Reverb.cpp)
+    Audio/Clip.cpp Audio/Impact.cpp Audio/Mixer.cpp Audio/MixerRender.cpp Audio/Reverb.cpp
+    Audio/Shot.cpp Audio/Surroundings.cpp Audio/Weather.cpp)
 add_library(bEngine::Mixer ALIAS bEngineMixer)
 target_include_directories(bEngineMixer SYSTEM PRIVATE "${stb_SOURCE_DIR}")
 target_link_libraries(bEngineMixer PUBLIC bEngine::Files)

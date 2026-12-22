@@ -11,15 +11,14 @@
 namespace be::audio {
 
 struct Command {
-    enum class Kind : uint8_t { Play, Stop, StopAll, Move, Occlude, Tune, Listener, Room, Master, Volume, Mono };
+    enum class Kind : uint8_t { Play, Stop, StopAll, Move, Occlude, Tune, Listener, Surroundings, Master, Volume, Mono };
     Kind kind{};
     Sound id = 0;
-    int slot = -1; // Of the file being streamed, or the bus.
+    int slot = -1; // Of the file being streamed or the surroundings, or the bus.
     int made = -1; // Of a clip the mixer owns.
     float a = 0, b = 0;
     Play play;
     Listener listener;
-    Room room;
 };
 
 // One writer, one reader, no locks.
@@ -66,6 +65,13 @@ struct MadeSlot {
     Clip clip;
 };
 
+// Surroundings on their way to the callback.
+struct PlaceSlot {
+    std::atomic<bool> busy{};
+    Surroundings what;
+    Tail tail;
+};
+
 struct Voice {
     Sound id = 0;
     Play play;
@@ -81,10 +87,11 @@ struct Voice {
         float gain = 0, send = 0, step = 1, dull = 1;
         std::array<float, 2> lag{}, bright{1, 1};
     } now;
-    struct Ear {
-        float first = 0, second = 0, low = 0;
-    };
-    std::array<Ear, 2> ear;
+    // What the filters keep: the way here, each ear's shadow, and the last
+    // frames for the ear that hears them later.
+    float first = 0, second = 0;
+    std::array<float, 2> low{};
+    std::array<float, 40> past{};
 };
 
 struct Mixer::Impl {
@@ -94,6 +101,8 @@ struct Mixer::Impl {
     std::mutex files;
     std::array<FileSlot, MaxStreams> slots;
     std::array<MadeSlot, MaxMade> clips;
+    std::array<PlaceSlot, 4> places;
+    Tail tail;
     std::atomic<int> refused{}, starved{}, playing{}, heard{};
     std::atomic<float> peak{}, duckLevel{};
     std::atomic<Sound> started{};
@@ -115,8 +124,8 @@ struct Mixer::Impl {
     };
     std::array<Space, 2> spaces;
     int place = 0;
-    std::optional<Room> nextRoom;
-    float nextSeconds = 0;
+    Tail aim; // What the reverb should become.
+    Echoes echoes{Rate};
 
     using Channel = std::array<float, Block>;
     std::array<std::array<Channel, 2>, BusCount> bus;
@@ -135,7 +144,8 @@ struct Mixer::Impl {
     void sound(Voice&) noexcept;
     void sing(Voice&, const Voice::Glide& target) noexcept;
     void read(Voice&, float gainTarget, float stepTarget) noexcept;
-    void enter(const Room&, float seconds) noexcept;
+    void hum(Voice&, float gainTarget) noexcept;
+    void enter() noexcept;
     void reverberate() noexcept;
     void block() noexcept;
 };
