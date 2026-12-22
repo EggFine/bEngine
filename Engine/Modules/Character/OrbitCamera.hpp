@@ -19,6 +19,7 @@ struct OrbitCamera {
         float lag=0;    // Seconds the view is behind the character. Aiming takes it away.
         float rush=0;   // Metres further back at a sprint, in the open.
         float fight=0;  // Metres further back indoors while `embattled`, to see what comes from the side.
+        float guard=0,guardShoulder=0; // Higher and further aside while `armed`, so that the body leaves the middle of the picture free.
     } framing;
     // What a level knows about the space the character is in. It takes the place of
     // measuring, as a passage and the rooms off it can then share one distance.
@@ -32,6 +33,7 @@ struct OrbitCamera {
     float yaw{}, pitch=-.10f, shoulder=1, boom=2.5f;
     float stature=1.f; // Shoulder aim and camera distance relative to the adult rig.
     float aim{};       // 0 to 1. Aiming eases the camera in closer over the shoulder.
+    float armed{};     // 0 to 1. Something to shoot with in the hands, aimed or not.
     void swap(){side=-side;dodging=false;}
     void update(const Motor&,glm::vec2 radians,float dt,bool cut=false);
     glm::vec3 forward() const;
@@ -39,7 +41,7 @@ struct OrbitCamera {
     Space space() const {return within;}
 private:
     void steady(const Motor&,glm::vec3 center,float dt,bool snap);
-    float side=1,height{},closeness{},lifted{};
+    float side=1,height{},closeness{},guarded{},lifted{};
     bool ready=false;
     // For `close`.
     Space within=Space::Open;

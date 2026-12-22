@@ -40,12 +40,13 @@ void OrbitCamera::update(const Motor& world,glm::vec2 radians,float dt,bool cut)
     ready=true;
     const auto damp=[&](float a,float b,float k){return snap?b:b+(a-b)*std::exp(-k*dt);};
     closeness=damp(closeness,std::clamp(aim,0.f,1.f),10.f);
-    const float level=p.feet.y+(framing.height-.61f*p.stance)*stature;
+    guarded=damp(guarded,std::clamp(armed,0.f,1.f),7.f);
+    const float level=p.feet.y+(framing.height+framing.guard*guarded-.61f*p.stance)*stature;
     height=std::clamp(damp(height,level,p.grounded?15.f:25.f),level-.18f,level+.14f);
     glm::vec3 center{p.feet.x,height,p.feet.z};
     if(framing.close>0){steady(world,center,dt,snap);return;}
     shoulder=damp(shoulder,side,12.f);
-    const glm::vec3 offset=glm::vec3(std::cos(yaw),0,std::sin(yaw))*((framing.shoulder+.1f*closeness)*shoulder);
+    const glm::vec3 offset=glm::vec3(std::cos(yaw),0,std::sin(yaw))*((framing.shoulder+framing.guardShoulder*guarded+.1f*closeness)*shoulder);
     const float size=.4f+.6f*stature,desired=(framing.distance-framing.crouched*p.stance)*size*(1.f-.5f*closeness);
     const glm::vec3 back=-forward();
     glm::vec3 anchor;
@@ -135,7 +136,7 @@ void OrbitCamera::steady(const Motor& world,glm::vec3 center,float dt,bool snap)
 
     // Over the other shoulder while this one is in a wall. The player's choice comes back.
     const bool open=within==Space::Open;
-    const float aside=(open?framing.shoulder:told?hint->shoulder:framing.closeShoulder)+.1f*closeness;
+    const float aside=(open?framing.shoulder:told?hint->shoulder:framing.closeShoulder)+framing.guardShoulder*guarded+.1f*closeness;
     const glm::vec3 right{std::cos(yaw),0,std::sin(yaw)};
     const auto lane=[&](float s){return reach(world,base,right*(s*(aside+.05f)));};
     const float chosen=lane(side);
