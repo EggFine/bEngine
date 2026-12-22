@@ -388,7 +388,7 @@ struct Assembler {
         case Fixture::Canopy: stand(canopy(library, width, depth), ShellReach); break;
         case Fixture::Band: stand(canopy(library, width, depth), ShellReach); break;
         case Fixture::Crest: stand(crest(library, x.style, width, height, depth), ShellReach); break;
-        case Fixture::Awning: stand(awning(library, x.style, width, depth, height), ShellReach); break;
+        case Fixture::Awning: stand(awning(library, x.style, x.make, x.wear, width, depth, height), ShellReach); break;
         case Fixture::AirConditioner:
             stand(x.style == style::Bracket ? hung(library, x.make, x.wear, width, height, depth) : unit(library, width, height, depth), FacadeReach);
             break;

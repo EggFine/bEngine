@@ -1,7 +1,9 @@
+#include "Core/Deterministic.hpp"
 #include "Modules/BuildingKit/Pieces.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <glm/gtc/matrix_transform.hpp>
 
 // What closes windows and balconies: sashes, burglar bars, glazing, fronts
 // and the sheets that keep the rain off. Every shape stands on the bottom of
@@ -86,6 +88,8 @@ std::array<Sheet, 3> sides(float w, float d, float h, float inset) {
             Sheet{{-w * .5f + inset, 0, 0}, Z, -X, d - inset, h}};
 }
 
+// From 0 to 1, always the same for the same two.
+float shake(uint64_t seed, int k) { return float(det::Rng(det::child(seed, uint64_t(k))).below(1000)) / 999.f; }
 } // namespace
 
 uint32_t sash(Library& library, uint8_t kind, int32_t width, int32_t height, int32_t wall, bool opaque) {
@@ -251,33 +255,66 @@ uint32_t apron(Library& library, uint8_t kind, int32_t width, int32_t depth, int
     });
 }
 
-uint32_t awning(Library& library, uint8_t kind, int32_t width, int32_t depth, int32_t height) {
-    return library.shape({AwningPiece, kind, width, depth, height}, [&](Builder& b) {
+uint32_t awning(Library& library, uint8_t kind, uint8_t make, uint8_t wear, int32_t width, int32_t depth, int32_t height) {
+    if (wear == wear::Taut) make &= 3; // The third bit: which of two ways it came apart.
+    return library.shape({AwningPiece, kind, width, depth, height, make, wear}, [&](Builder& b) {
         const float w = metres(width) * .5f, d = metres(depth), h = metres(height);
+        const int way = make >> 2 & 1;
         b.solid = false;
+        // Blue, green, or faded to grey.
+        constexpr glm::vec3 colours[] = {{1, 1, 1}, {.95f, 1.05f, .62f}, {1.95f, 1.12f, .98f}};
+        const glm::vec3 paint = colours[(make & 3) % 3] * (wear ? .85f : 1.f);
+        if (wear == wear::Fallen) {
+            // It hangs from the iron at its other end.
+            const float s = way ? 1.f : -1.f;
+            const glm::vec3 pivot{s * w, h, 0};
+            b.turn = glm::mat3(glm::rotate(glm::mat4(1), s * std::min(.34f, .25f / w), Z));
+            b.at = pivot - b.turn * pivot;
+        }
+        // In strips from one end to the other: how much of each is left, from the wall outwards.
+        const int strips = wear == wear::Torn || wear == wear::Bare ? std::max(4, int(std::lround(w * 2 / .3f))) : 1;
+        const auto left = [&](int i) {
+            const float r = shake(uint64_t(401 + way), i);
+            if (wear == wear::Bare) return r < .2f ? .35f : 0.f;
+            return wear != wear::Torn || (r > .42f && i != strips / 2) ? 1.f : r < .2f ? .3f : r < .3f ? .65f : 0.f;
+        };
         const int steps = kind == style::Arched ? 5 : 1;
         const auto profile = [&](int k, int of) {
             const float t = float(k) / float(of);
             // Straight down to the edge, or a quarter round.
             return kind == style::Arched ? glm::vec2(std::sin(t * 1.5708f) * d, .03f + std::cos(t * 1.5708f) * (h - .03f)) : glm::vec2(t * d, h - t * (h - .08f));
         };
-        for (int k = 0, of = std::min(steps, 2); k < of; ++k) {
+        for (int k = 0, of = wear == wear::Bare ? 0 : std::min(steps, 2); k < of; ++k) {
             const glm::vec2 a = profile(k, of), c = profile(k + 1, of);
             b.stop({-w, a.y, a.x}, X, glm::normalize(glm::vec3(0, c.y - a.y, c.x - a.x)), w * 2, glm::length(c - a), .05f);
         }
         for (int level = 0; level < 2; ++level) {
             if (level) b.plainer(NearError);
             const int of = level ? std::min(steps, 2) : steps;
+            const float wide = w * 2 / float(strips);
+            b.tint = paint;
             for (int k = 0; k < of; ++k) {
                 const glm::vec2 a = profile(k, of), c = profile(k + 1, of);
                 const float run = glm::length(c - a);
                 const glm::vec3 down = glm::normalize(glm::vec3(0, c.y - a.y, c.x - a.x));
-                b.quad(Surface::Awning, {-w, c.y, c.x}, X, -down, w * 2, run);              // From above.
-                b.quad(Surface::Awning, {-w, a.y - .012f, a.x}, X, down, w * 2, run); // And from below.
+                for (int i = 0; i < strips; ++i) {
+                    const float rest = left(i) * float(of) - float(k);
+                    if (rest <= 0) continue;
+                    // Torn across, further on one side than on the other.
+                    const float one = run * std::min(1.f, rest), other = rest < 1 ? one * (1 - .3f * shake(uint64_t(431 + way), i)) : one;
+                    const glm::vec3 p{-w + float(i) * wide, a.y, a.x}, q = p + X * wide, under{0, -.012f, 0};
+                    b.face(Surface::Awning, p + down * one, q + down * other, q, p, X);                                     // From above.
+                    b.face(Surface::Awning, p + under, q + under, q + down * other + under, p + down * one + under, X); // And from below.
+                }
             }
             const glm::vec2 lip = profile(of, of);
-            b.quad(Surface::Awning, {-w, lip.y - .06f, lip.x}, X, Y, w * 2, .06f);
-            b.quad(Surface::Awning, {w, lip.y - .06f, lip.x - .004f}, -X, Y, w * 2, .06f);
+            for (int i = 0; i < strips; ++i) {
+                if (left(i) < 1) continue;
+                const float x = -w + float(i) * wide;
+                b.quad(Surface::Awning, {x, lip.y - .06f, lip.x}, X, Y, wide, .06f);
+                b.quad(Surface::Awning, {x + wide, lip.y - .06f, lip.x - .004f}, -X, Y, wide, .06f);
+            }
+            b.tint = glm::vec3(1);
             if (level) continue;
             // Angle irons at both ends and in between.
             const int irons = std::max(2, int(std::lround(w * 2 / 1.2f)) + 1);
@@ -289,9 +326,13 @@ uint32_t awning(Library& library, uint8_t kind, int32_t width, int32_t depth, in
         }
         b.plainer(BarError);
         const glm::vec3 down = glm::normalize(glm::vec3(0, .05f - h, d));
-        const float run = glm::length(glm::vec2(h - .05f, d));
-        b.quad(Surface::Awning, {-w, .05f, d}, X, -down, w * 2, run);
+        // As much of it as there is.
+        float run = 0;
+        for (int i = 0; i < strips; ++i) run += left(i) * glm::length(glm::vec2(h - .05f, d)) / float(strips);
+        b.tint = paint;
+        b.quad(Surface::Awning, glm::vec3(-w, h, 0) + down * run, X, -down, w * 2, run);
         b.quad(Surface::Awning, {-w, h - .012f, 0}, X, down, w * 2, run);
+        b.tint = glm::vec3(1), b.turn = glm::mat3(1), b.at = {};
     });
 }
 

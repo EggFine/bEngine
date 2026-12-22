@@ -57,6 +57,7 @@ namespace wear {
 // carried off or fallen, which leaves the bracket and the cut pipes.
 enum AirConditioner : uint8_t { Hung, Sagging, Stripped, Unguarded, Taken };
 enum SolarHeater : uint8_t { Standing, Cracked, Toppled, Drained }; // Without some tubes, off its legs, without its drum.
+enum Awning : uint8_t { Taut, Torn, Fallen, Bare }; // With holes, down at one end, nothing left but its irons.
 } // namespace wear
 
 inline constexpr int32_t ParapetHeight = 900; // Round every flat roof.
@@ -74,7 +75,9 @@ struct Fitting {
     Rect box;               // Plan extent in millimetres.
     int32_t bottom = 0, top = 0; // Elevations in millimetres.
     Side facing = Side::Front;   // Away from the wall; on a roof, where its door or its collector looks.
-    uint8_t make = 0; // Who made it, in the two low bits, and how old it looks, in the next two.
+    // Units and heaters: who made it, in the two low bits, and how old it looks,
+    // in the next two. Awnings: the colour, and in the third which way it came apart.
+    uint8_t make = 0;
     uint8_t wear = 0;
 };
 

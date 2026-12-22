@@ -90,7 +90,7 @@ uint32_t sash(Library&, uint8_t style, int32_t width, int32_t height, int32_t wa
 uint32_t grille(Library&, uint8_t style, int32_t width, int32_t height, int32_t depth);
 uint32_t enclosure(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height, bool opaque);
 uint32_t apron(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height, bool opaque);
-uint32_t awning(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height);
+uint32_t awning(Library&, uint8_t style, uint8_t make, uint8_t wear, int32_t width, int32_t depth, int32_t height);
 uint32_t canopy(Library&, int32_t width, int32_t depth);
 uint32_t unit(Library&, int32_t width, int32_t height, int32_t depth); // On a ledge, behind a screen.
 // One on a bracket, and a solar heater, by who made it, its age and

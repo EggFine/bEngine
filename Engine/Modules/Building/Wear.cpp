@@ -129,6 +129,30 @@ struct Weather {
             if (x.wear == wear::Toppled) x.top = x.bottom + 560;
         }
     }
+
+    void awnings(const Traces& traces) {
+        for (int32_t who = 0; who < int32_t(b.households.size()); ++who) {
+            const Household& home = b.households[size_t(who)];
+            det::Rng rng(det::child(home.seed, 0x3ee));
+            const uint8_t colour = uint8_t(rng.below(3));
+            constexpr uint32_t aged[] = {8, 24, 52};
+            const uint32_t odds = aged[harm] + (ordeal.burnt || (traces && traces(who).burnt) ? 50 : 0);
+            for (Fitting& x : out) {
+                if (x.type != Fixture::Awning || x.household != who) continue;
+                det::Rng own(det::child(home.seed, uint64_t(0x3f000 + x.floor * 256 + x.source)));
+                const uint32_t luck = own.below(100), kind = own.below(100);
+                x.make = uint8_t(colour | own.below(2) << 2);
+                if (luck >= odds + (ordeal.battered & bit(x.facing) ? 30 : 0)) continue;
+                // One with something lying on it still holds.
+                if (std::ranges::any_of(fallen, [&](const Fitting& c) { return !intersect(c.box, x.box).empty() && c.bottom >= x.bottom && c.bottom <= x.top; })) continue;
+                // An end needs room to come down before the window.
+                const bool caged = std::ranges::any_of(out, [&](const Fitting& c) {
+                    return c.type == Fixture::Grille && c.style == style::Cage && c.floor == x.floor && c.source == x.source;
+                });
+                x.wear = kind < 34 && x.host == Host::Window && !caged ? wear::Fallen : kind < 82 ? wear::Torn : wear::Bare;
+            }
+        }
+    }
 };
 
 } // namespace
@@ -138,6 +162,7 @@ std::vector<Fitting> weathered(const Building& b, std::vector<Fitting> fittings,
     Weather w(b, std::move(fittings), ordeal);
     w.units(traces);
     w.heaters();
+    w.awnings(traces);
     w.out.insert(w.out.end(), w.fallen.begin(), w.fallen.end());
     return std::move(w.out);
 }
