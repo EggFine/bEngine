@@ -14,6 +14,9 @@ struct Corridor {
     int32_t ha, hb;
     int32_t half;      // Half the width of the road.
     bool fills = true; // Raises the ground too; under a bridge it only cuts.
+    // Where the road goes into a tunnel the cutting ends at once, and the
+    // hill stands over the mouth.
+    bool stopA = false, stopB = false;
 };
 
 // A convex piece of made ground, in metres east and north of the tile's
@@ -24,6 +27,7 @@ struct Area {
     Surface surface = Surface::Asphalt;
     double lift = 0; // Metres above the ground: pavements.
     bool pad = false; // Level at `level`, metres above sea, whatever the ground does.
+    int portal = -1;  // The roof over the mouth of a tunnel, by its number.
     double level = 0;
     // For markings: a point on the centre line, its direction, and the
     // metres along the road there.
@@ -51,6 +55,14 @@ struct Stream {
     double height(glm::dvec2 p) const;
 };
 
+// The mouth of a tunnel: from `at` the road runs into the hill along `in`.
+struct Portal {
+    glm::dvec2 at{}, in{};
+    double half = 0;             // Of the road.
+    double height = 0, rise = 0; // Metres above sea level there, and per metre.
+    Surface surface = Surface::Asphalt;
+};
+
 struct Features {
     // Grouped by road, so that each road shapes the ground once, by its
     // nearest stretch.
@@ -58,6 +70,7 @@ struct Features {
     std::vector<Area> areas;
     std::vector<Deck> decks;
     std::vector<Stream> streams; // At level 0; further off rivers are areas.
+    std::vector<Portal> portals;
     std::vector<Plot> plots;     // At level 0, those that reach into the rectangle.
 };
 

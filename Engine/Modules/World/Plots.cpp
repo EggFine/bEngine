@@ -181,4 +181,54 @@ bool Generator::plotFits(Plot& p) {
     return int64_t(high - low) * 12 <= diagonal * 10;
 }
 
+// The tallest step around a plot that lies level with the street at its
+// door, centimetres.
+int32_t Generator::stepAround(const Plot& p) {
+    const auto ground = [&](int64_t across, int64_t in) { // From the centre, in decimetres.
+        return sample(p.gx + (p.dirX * across - p.dirZ * in) / Unit, p.gz + (p.dirZ * across + p.dirX * in) / Unit).height;
+    };
+    const int64_t w = p.width / 2 + 6, d = p.depth / 2 + 6;
+    const int32_t level = ground(0, -(p.depth / 2 + 15));
+    int32_t worst = 0;
+    for (const auto& [x, y] : {std::pair<int64_t, int64_t>{-w, -d}, {w, -d}, {w, d}, {-w, d}, {0, d}, {-w, 0}, {w, 0}}) worst = std::max(worst, std::abs(ground(x, y) - level));
+    return worst;
+}
+
+bool Generator::terraced(Plot& p, uint8_t sides) {
+    // Most plots lie well enough as they are. One that would need a tall wall
+    // turns to another street, or gives up its back until the wall is low.
+    int32_t step = stepAround(p);
+    if (step <= WallLimit) return true;
+    const BuildingType b = p.building;
+    const int32_t narrowest = b == BuildingType::WalkUp ? 180 : b == BuildingType::Shophouse ? 45 : b == BuildingType::Tower || b == BuildingType::Warehouse ? 200 : 80;
+    const int32_t least = b == BuildingType::SelfBuilt ? 90 : b == BuildingType::Tower || b == BuildingType::Warehouse ? 200 : b == BuildingType::Office ? 180 : 100;
+    const Plot first = p;
+    for (const uint8_t side : {Back, Left, Right}) {
+        if (!(sides & side)) continue;
+        Plot q = first;
+        // The frame turns with the front; so do the sides on a street.
+        const int turns = side == Right ? 1 : side == Back ? 2 : 3;
+        for (int k = 0; k < turns; ++k) {
+            const int32_t x = q.dirX;
+            q.dirX = -q.dirZ, q.dirZ = x;
+            std::swap(q.width, q.depth);
+            q.frontage = uint8_t((q.frontage >> 1) | ((q.frontage & 1) << 3));
+        }
+        q.south = southSide(q.dirX, q.dirZ);
+        // A row of shophouses only turns round to its back.
+        if (q.width < narrowest || q.depth < least || (b == BuildingType::Shophouse && turns != 2)) continue;
+        if (const int32_t other = stepAround(q); other < step) step = other, p = q;
+        if (step <= WallLimit) return true;
+    }
+    while (p.depth * 4 / 5 >= least) {
+        const int32_t less = p.depth - p.depth * 4 / 5;
+        p.depth -= less;
+        // Towards the front, which stays where it is.
+        p.gx += int64_t(p.dirZ) * less / 2 / Unit, p.gz -= int64_t(p.dirX) * less / 2 / Unit;
+        p.frontage &= uint8_t(~Back);
+        if (stepAround(p) <= WallLimit) return true;
+    }
+    return false;
+}
+
 } // namespace be::world

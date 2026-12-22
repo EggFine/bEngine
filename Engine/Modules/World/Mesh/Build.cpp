@@ -84,6 +84,7 @@ void piece(const Patch& p, Assembler& parts, const Polygon& ring, const Area* on
         if (glm::length(b - a) < 1e-3 || alongGrid(p, a, b)) continue;
         const glm::dvec2 d = glm::normalize(b - a);
         const Area* beyond = p.area((a + b) * 0.5 + glm::dvec2(d.y, -d.x) * 0.01);
+        if (beyond && beyond->portal >= 0 && glm::dot(glm::dvec2(d.y, -d.x), p.features.portals[size_t(beyond->portal)].in) > 0.9) continue; // The way in.
         const double ha = p.lie(on, a), hb = p.lie(on, b), ba = p.lie(beyond, a), bb = p.lie(beyond, b);
         step(parts, a, b, ha, hb, ba, bb);
         // A pad is one flat sheet and leaves the step up to it to the ground.
@@ -100,7 +101,7 @@ void sheet(const Patch& p, Assembler& parts, const Area& pad) {
     if (q.empty()) return;
     std::vector<glm::vec3> corners;
     for (const glm::dvec2& c : q) corners.push_back(lifted(c, pad.level));
-    parts.face(Surface::Pad, true, corners);
+    parts.face(pad.surface, true, corners);
     for (size_t k = 0; k < q.size(); ++k) {
         const glm::dvec2 a = q[k], b = q[(k + 1) % q.size()];
         const double length = glm::length(b - a);
@@ -165,6 +166,40 @@ void bridge(const Patch& p, Assembler& parts, const Deck& deck) {
     if (p.level > 0) return;
     box(-deck.half, -deck.half + Wall, 0, Tall, Surface::Concrete);
     box(deck.half - Wall, deck.half, 0, Tall, Surface::Concrete);
+}
+
+// The mouth of a tunnel: a wall across the cutting with the opening in it, and
+// a few metres of tube behind, closed where the layout ends its road. It
+// belongs to the tile its middle lies in.
+void mouth(const Patch& p, Assembler& parts, const Portal& t) {
+    const double size = p.metres() * Patch::Cells;
+    if (t.at.x < 0 || t.at.y < 0 || t.at.x >= size || t.at.y >= size) return;
+    const glm::dvec2 side(-t.in.y, t.in.x);
+    const double clear = t.half + PortalGap, wide = clear + 5, top = PortalHeight + 3.5;
+    const auto at = [&](double across, double in, double up) { return lifted(t.at + side * across + t.in * in, t.height + up); };
+    const auto quad = [&](Surface s, const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, const glm::vec3& d) {
+        const glm::vec3 corners[4] = {a, b, c, d};
+        parts.face(s, true, corners);
+    };
+    // Seen from the road, `side` points left. The wall stands half a metre
+    // out from the hill and goes down below the road.
+    constexpr double Out = -0.5;
+    const auto front = [&](double left, double right, double low, double high) {
+        quad(Surface::Concrete, at(left, Out, low), at(right, Out, low), at(right, Out, high), at(left, Out, high));
+    };
+    front(wide, clear, -2, top);
+    front(-clear, -wide, -2, top);
+    front(clear, -clear, PortalHeight, top);
+    quad(Surface::Concrete, at(wide, Out, top), at(-wide, Out, top), at(-wide, 1, top), at(wide, 1, top));
+    quad(Surface::Concrete, at(wide, 1, -2), at(wide, Out, -2), at(wide, Out, top), at(wide, 1, top));
+    quad(Surface::Concrete, at(-wide, Out, -2), at(-wide, 1, -2), at(-wide, 1, top), at(-wide, Out, top));
+    // Inside: road, walls, ceiling and the end.
+    const double in = PortalDepth, rise = t.rise * in;
+    quad(t.surface, at(clear, 0, 0), at(-clear, 0, 0), at(-clear, in, rise), at(clear, in, rise));
+    quad(Surface::Concrete, at(clear, Out, 0), at(clear, in, rise), at(clear, in, PortalHeight), at(clear, Out, PortalHeight));
+    quad(Surface::Concrete, at(-clear, in, rise), at(-clear, Out, 0), at(-clear, Out, PortalHeight), at(-clear, in, PortalHeight));
+    quad(Surface::Concrete, at(-clear, Out, PortalHeight), at(clear, Out, PortalHeight), at(clear, in, PortalHeight), at(-clear, in, PortalHeight));
+    quad(Surface::Rock, at(clear, in, rise), at(-clear, in, rise), at(-clear, in, PortalHeight), at(clear, in, PortalHeight));
 }
 
 // The surface of a river, cut at the rim of the tile. A finger's breadth
@@ -243,6 +278,8 @@ TileMesh Mesher::build(Tile tile) {
     for (const Area& a : p.features.areas)
         if (a.pad) sheet(p, parts, a);
     for (const Deck& d : p.features.decks) bridge(p, parts, d);
+    if (tile.level == 0)
+        for (const Portal& t : p.features.portals) mouth(p, parts, t);
     for (const Stream& w : p.features.streams) river(p, parts, w);
     lakes(p, parts);
 

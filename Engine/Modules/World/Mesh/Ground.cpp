@@ -17,7 +17,9 @@ int32_t shaped(int32_t ground, const std::vector<Corridor>& road, int64_t gx, in
     const Corridor* by = nullptr;
     for (const Corridor& c : road) {
         const int64_t dx = c.bx - c.ax, dz = c.bz - c.az;
-        const int64_t t = clampFixed(((gx - c.ax) * dx + (gz - c.az) * dz) * One / std::max<int64_t>(1, dx * dx + dz * dz), 0, One);
+        const int64_t run = ((gx - c.ax) * dx + (gz - c.az) * dz) * One / std::max<int64_t>(1, dx * dx + dz * dz);
+        if ((run < 0 && c.stopA) || (run > One && c.stopB)) continue;
+        const int64_t t = clampFixed(run, 0, One);
         const int64_t ex = c.ax + dx * t / One - gx, ez = c.az + dz * t / One - gz;
         const int64_t d2 = ex * ex + ez * ez;
         // On a tie the stretch that fills wins: a bridge ends on the bank.

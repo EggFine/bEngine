@@ -45,7 +45,11 @@ void addLink(const Box& box, const Link& l, Features& out, std::vector<Area>& ro
         run += length;
         if (length < 0.05 || (a.flags & (Tunnel | Streets)) || !box.near(a.gx, a.gz, b.gx, b.gz, half)) continue;
         const bool bridge = a.flags & Bridge;
-        stretches.push_back({a.gx, a.gz, b.gx, b.gz, a.height, b.height, half, !bridge});
+        const bool before = i > 0 && (l.points[i - 1].flags & Tunnel), after = i + 2 < n && (b.flags & Tunnel);
+        stretches.push_back({a.gx, a.gz, b.gx, b.gz, a.height, b.height, half, !bridge, before, after});
+        const double climb = double(b.height - a.height) / 100 / length;
+        if (before) out.portals.push_back({pa, (pa - pb) / length, wide, double(a.height) / 100, -climb, surface});
+        if (after) out.portals.push_back({pb, (pb - pa) / length, wide, double(b.height) / 100, climb, surface});
         if (bridge) {
             out.decks.push_back({pa, pb, wide + 0.3, double(a.height) / 100, double(b.height) / 100, surface});
             continue;

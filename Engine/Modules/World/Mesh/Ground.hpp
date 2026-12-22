@@ -37,6 +37,10 @@ struct Patch {
     double at(glm::dvec2 p) const { return lie(area(p), p); }
 };
 
+// The mouth of a tunnel, metres: clearance beside the road, how far in it is
+// built, and its height.
+inline constexpr double PortalGap = 0.8, PortalDepth = 14, PortalHeight = 5.6;
+
 // The ground of a tile with its roads. Plots wait for `place`, because their
 // height is that of the street at their door, which may lie in another tile.
 Patch patch(Generator&, Tile);

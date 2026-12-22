@@ -150,7 +150,7 @@ const Superblock& Generator::village(const Settlement& v) {
     const uint64_t block = det::child(det::child(seed_, Layout + 1), key);
     // Houses stand clear of the country roads and of water and steep ground.
     for (Plot& p : plots) {
-        if (std::ranges::any_of(roads, [&](const Link* l) { return crosses(p, *l, RoadClearance); }) || !plotFits(p)) continue;
+        if (std::ranges::any_of(roads, [&](const Link* l) { return crosses(p, *l, RoadClearance); }) || !plotFits(p) || !terraced(p) || !plotFits(p)) continue;
         p.seed = rng.next();
         p.block = block;
         out.plots.push_back(p);

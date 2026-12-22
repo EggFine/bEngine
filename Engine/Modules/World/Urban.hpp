@@ -38,6 +38,10 @@ enum class LandUse : uint8_t { Residential, Commercial, Mixed, Industrial, Publi
 inline constexpr int LandUseCount = 6;
 std::string_view name(LandUse);
 
+// The tallest step the ground may make around a plot levelled with its
+// street, centimetres. The mesh adds the pavement, and stays under 2.5 m.
+inline constexpr int32_t WallLimit = 220;
+
 // What the building generator should put on a plot.
 enum class BuildingType : uint8_t {
     None, WalkUp, Shophouse, SelfBuilt, Tower, Office, Mall, Factory, Warehouse, School, Hospital, Police, GasStation, Temple

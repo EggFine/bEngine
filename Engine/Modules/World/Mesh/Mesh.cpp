@@ -49,6 +49,17 @@ std::shared_ptr<const Patch> Mesher::ground(ChunkPos c) {
         a.surface = Surface::Pad, a.pad = true, a.level = plotLevel(plot);
         areas.push_back(std::move(a));
     }
+    // The mouth of a tunnel is roofed over, and the ground kept out of it.
+    for (size_t k = 0; k < p->features.portals.size(); ++k) {
+        const Portal& t = p->features.portals[k];
+        const glm::dvec2 side = glm::dvec2(-t.in.y, t.in.x) * (t.half + PortalGap), back = t.in * PortalDepth;
+        Area a;
+        a.ring = {t.at + side, t.at - side, t.at - side + back, t.at + side + back};
+        a.low = a.high = a.ring.front();
+        for (const glm::dvec2& q : a.ring) a.low = glm::min(a.low, q), a.high = glm::max(a.high, q);
+        a.surface = Surface::Concrete, a.pad = true, a.level = t.height + PortalHeight + 0.5, a.portal = int(k);
+        areas.push_back(std::move(a));
+    }
     // Pads lie on top of everything.
     areas.insert(areas.end(), std::make_move_iterator(p->features.areas.begin()), std::make_move_iterator(p->features.areas.end()));
     p->features.areas = std::move(areas);

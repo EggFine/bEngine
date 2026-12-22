@@ -19,7 +19,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 19;
+inline constexpr uint32_t GeneratorVersion = 20;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -283,6 +283,11 @@ private:
     const District* blockAt(int64_t gx, int64_t gz, size_t& block);
     // Whether a plot stands on dry ground gentle enough to build on; sets its height.
     bool plotFits(Plot&);
+    // Whether it can lie level with its street behind no wall taller than
+    // `WallLimit`, after turning it to one of the sides in `turns` or
+    // shortening it if need be.
+    bool terraced(Plot&, uint8_t turns = 0);
+    int32_t stepAround(const Plot&);
     // Grade, bridge, culvert and stairs of a street from the ground under it.
     void measure(Street&);
 

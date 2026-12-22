@@ -230,10 +230,30 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
             if (plots.empty()) urban::placePlots(inner, b.use = LandUse::Green, BuildingType::None, seed, plots); // Too small to build on: a pocket garden.
         }
         sb.blocks.push_back(b);
+        // The sides of a plot that lie right on a street: slanted blocks
+        // leave some of those in `frontage` further back. Shops need more
+        // than an alley.
+        const auto onStreet = [&](const Plot& p) {
+            uint8_t sides = 0;
+            const int64_t ax[4] = {p.dirZ, p.dirX, -p.dirZ, -p.dirX}, az[4] = {-p.dirX, p.dirZ, p.dirX, -p.dirZ}; // Outwards from front, right, back, left.
+            for (int k = 0; k < 4; ++k) {
+                if (!(p.frontage & (1 << k))) continue;
+                const int64_t out = (k % 2 ? p.width : p.depth) / 2;
+                const int64_t x = p.gx - ox + ax[k] * out / Unit, z = p.gz - oz + az[k] * out / Unit;
+                for (int e = 0; e < 4; ++e) {
+                    const int64_t dx = inner.x[(e + 1) % 4] - inner.x[e], dz = inner.z[(e + 1) % 4] - inner.z[e], length = std::max<int64_t>(1, inner.length(e));
+                    const int64_t along = (dx * (x - inner.x[e]) + dz * (z - inner.z[e])) / length, off = std::abs(dx * (z - inner.z[e]) - dz * (x - inner.x[e])) / length;
+                    if (along < 0 || along > length || off > 30 || (p.building == BuildingType::Shophouse && inner.edge[e] == StreetKind::Alley)) continue;
+                    sides |= uint8_t(1 << k);
+                }
+            }
+            return sides;
+        };
         for (Plot& p : plots) {
             p.gx += ox, p.gz += oz;
             p.block = leafBlocks[k];
-            if (plotFits(p)) sb.plots.push_back(p);
+            if (!plotFits(p) || (p.use != LandUse::Green && (!terraced(p, onStreet(p)) || !plotFits(p)))) continue;
+            sb.plots.push_back(p);
         }
     }
 

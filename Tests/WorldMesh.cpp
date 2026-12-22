@@ -239,15 +239,54 @@ void plots(Generator& g) {
                 worst = std::max(worst, double(std::abs(m.height(world(x, in)) - at.ground)));
             const float step = std::abs(m.height(world(w / 2, -1.5f)) - at.ground);
             sill = std::max(sill, double(step));
-            const float behind = std::abs(m.height(world(w / 2, d + 0.6f)) - at.ground);
-            wall = std::max(wall, double(behind)), tall += behind > 1;
+            // The ground next to it on every side, or the wall up or down to it.
+            for (const auto& [x, in] : {std::pair{-0.6f, 0.5f}, {-0.6f, d / 2}, {-0.6f, d + 0.6f}, {w / 2, d + 0.6f}, {w + 0.6f, d + 0.6f}, {w + 0.6f, d / 2}, {w + 0.6f, 0.5f}}) {
+                const float beside = std::abs(m.height(world(x, in)) - at.ground);
+                wall = std::max(wall, double(beside));
+                tall += beside > 1;
+            }
         }
     }
-    std::printf("Plots: %lld, level to %.3f m, at most %.2f m between door and street; behind them steps up to %.1f m, %lld over 1 m\n",
+    std::printf("Plots: %lld, level to %.3f m, at most %.2f m between door and street; steps around them up to %.2f m, %lld over 1 m\n",
                 (long long)count, worst, sill, wall, (long long)tall);
     check(count > 500, "Too few plots to tell");
     check(worst < 0.01, "A plot is not level");
     check(sill < 0.15, "A door does not open on its street");
+    check(wall <= 2.5, "A wall around a plot is taller than 2.5 m");
+}
+
+// Every tunnel has a mouth at both ends: the road runs level into it and the
+// hill stands over it.
+void tunnels(Generator& g) {
+    Mesher m(g);
+    int64_t mouths = 0, besides = 0;
+    double gap = 0;
+    for (int64_t cell = 0; cell < 225 && mouths < 12; ++cell)
+        for (const Link* l : g.links(cell % 15 - 7, cell / 15 - 7))
+            for (size_t i = 1; i + 1 < l->points.size(); ++i) {
+                const bool in = l->points[i].flags & Tunnel, was = l->points[i - 1].flags & Tunnel;
+                if (in == was || ((in ? l->points[i - 1] : l->points[i]).flags & (Bridge | Streets))) continue;
+                const LinkPoint &at = l->points[i], &road = l->points[in ? i - 1 : i + 1];
+                const TileMesh t = m.build(WorldPos::at(at.gx, at.gz).chunk);
+                // Half way back to the last open point the ground is the road.
+                const WorldPos out = WorldPos::at(at.gx + (road.gx - at.gx) / 4, at.gz + (road.gz - at.gz) / 4);
+                // Where a bigger road runs beside it, that one shapes the ground.
+                const bool beside = std::ranges::any_of(g.linksNear(at.gx - 600, at.gz - 600, at.gx + 600, at.gz + 600), [&](const Link* o) {
+                    return o != l && std::ranges::any_of(o->points, [&](const LinkPoint& q) { return std::abs(q.gx - at.gx) < 600 && std::abs(q.gz - at.gz) < 600; });
+                });
+                if (beside) ++besides;
+                else gap = std::max(gap, std::abs(double(m.height(out)) - (at.height * 0.75 + road.height * 0.25) / 100));
+                int64_t walls = 0;
+                const glm::vec3 centre(float(at.gx - int64_t(t.tile.x) * ChunkSize) / 10, float(at.height) / 100 + 3, -float(at.gz - int64_t(t.tile.z) * ChunkSize) / 10);
+                for (const Range& r : t.ranges)
+                    if (r.surface == Surface::Concrete)
+                        for (uint32_t k = r.firstIndex; k < r.firstIndex + r.indexCount; ++k) walls += glm::distance(t.vertices[t.indices[k]].position, centre) < 14;
+                check(walls >= 30, "A tunnel has no mouth");
+                ++mouths;
+            }
+    std::printf("Tunnels: %lld mouths (%lld beside another road), the road at most %.2f m off in front of them\n", (long long)mouths, (long long)besides, gap);
+    check(mouths - besides > 3, "Too few tunnels to tell");
+    check(gap < 0.6, "The ground blocks the way into a tunnel");
 }
 
 // The water surface over a point of a level 0 tile; the highest if several.
@@ -379,6 +418,12 @@ int main(int argc, char** argv) {
                             at.gx = l->points[i].gx, at.gz = l->points[i].gz;
             obj(g, argv[2], "bridge", at);
             at = {};
+            for (int64_t k = 0; k < 225 && !at.gx; ++k)
+                for (const Link* l : g.links(k % 15 - 7, k / 15 - 7))
+                    for (size_t i = 1; i + 1 < l->points.size(); ++i)
+                        if ((l->points[i].flags & Tunnel) && !(l->points[i - 1].flags & Tunnel) && l->points[i].gz > l->points[i - 1].gz + 300) at.gx = l->points[i].gx, at.gz = l->points[i].gz;
+            obj(g, argv[2], "tunnel", at);
+            at = {};
             for (int64_t k = 0; k < 40000 && !at.gx; ++k) {
                 const int64_t x = (k % 200 - 100) * 3000, z = (k / 200 - 100) * 3000;
                 if (g.sample(x, z).still && !g.sample(x + 1500, z).water) at.gx = x + 700, at.gz = z;
@@ -391,6 +436,7 @@ int main(int argc, char** argv) {
         heights(g);
         roads(g);
         plots(g);
+        tunnels(g);
         water(g);
         timing(g);
         std::printf("World mesh tests passed.\n");
