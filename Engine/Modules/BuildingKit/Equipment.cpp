@@ -102,13 +102,13 @@ uint32_t sign(Library& library, uint8_t kind, int32_t width, int32_t height, int
 uint32_t head(Library& library, uint8_t kind, int32_t width, int32_t depth, int32_t height) {
     return library.shape({HeadPiece, kind, width, depth, height}, [&](Builder& b) {
         // Its door is in the middle of the +Z side. The box is centred here.
-        const float w = metres(width) * .5f, d = metres(depth) * .5f, h = metres(height), slab = metres(SlabThickness), door = .9f, up = 2.f;
-        const float wall = h - slab;
+        // A large one carries the tank room, a smaller block on its roof.
+        const float w = metres(width) * .5f, d = metres(depth) * .5f, slab = metres(SlabThickness), door = .9f, up = 2.f, over = .15f;
+        const bool tiers = kind == style::Plant && width >= 5000 && height >= 5000;
+        const float h = metres(height) * (tiers ? .58f : 1.f), wall = h - slab, high = metres(height);
         const std::array<Cut, 1> way{{{w - door * .5f, .15f, w + door * .5f, .15f + up}}};
         b.panel(Surface::Facade, Surface::Facade, 0, {-w, 0, d}, X, Y, w * 2, wall, way);
-        b.quad(Surface::Facade, {w, 0, -d}, -X, Y, w * 2, wall);
-        b.quad(Surface::Facade, {w, 0, d}, -Z, Y, d * 2, wall);
-        b.quad(Surface::Facade, {-w, 0, -d}, Z, Y, d * 2, wall);
+        b.box(Surface::Facade, {-w, 0, -d}, {w, wall, d}, Builder::Left | Builder::Right | Builder::Back);
         // The door stands back in the wall.
         const float in = .12f, x = door * .5f;
         b.quad(Surface::DoorSteel, {-x, .15f, d - in}, X, Y, door, up);
@@ -117,20 +117,26 @@ uint32_t head(Library& library, uint8_t kind, int32_t width, int32_t depth, int3
         b.quad(Surface::Facade, {-x, .15f + up, d - in}, X, Z, door, in);
         b.quad(Surface::Concrete, {-x, .15f, d}, X, -Z, door, in);
         // The roof slab hangs over a little.
-        const float over = .15f;
-        b.box(Surface::Concrete, {-w - over, wall, -d - over}, {w + over, h, d + over}, Builder::All & ~uint32_t(Builder::Top));
-        b.quad(Surface::Roof, {-w - over, h, d + over}, X, -Z, (w + over) * 2, (d + over) * 2);
+        const auto lid = [&](float rx, float rz, float top) {
+            b.box(Surface::Concrete, {-rx - over, top - slab, -rz - over}, {rx + over, top, rz + over}, Builder::All & ~uint32_t(Builder::Top));
+            b.quad(Surface::Roof, {-rx - over, top, rz + over}, X, -Z, (rx + over) * 2, (rz + over) * 2);
+        };
+        const float tw = w * .62f, td = d * .74f;
+        lid(w, d, h);
+        if (tiers) b.box(Surface::Facade, {-tw, h, -td}, {tw, high - slab, td}, Upright), lid(tw, td, high);
         // Louvres high up, for the lift's machine or the stairwell.
         b.solid = false;
-        const float vent = std::min(d * .9f, .8f);
+        const float vent = std::min(d * .9f, tiers ? 2.4f : .8f);
         for (const float s : {-1.f, 1.f})
             b.quad(Surface::Pane, {s * (w + .006f), wall - .75f, s * vent * .5f}, -Z * s, Y, vent, kind == style::Plant ? .6f : .4f);
+        if (tiers) for (const float s : {-.62f, .62f}) b.quad(Surface::Pane, {s * w - .9f, 1.f, d + .006f}, X, Y, 1.8f, 1.2f);
         b.same(NearError);
         b.plainer(FarError);
         b.box(Surface::Facade, {-w, 0, -d}, {w, wall, d}, Upright);
         b.box(Surface::Concrete, {-w - over, wall, -d - over}, {w + over, h, d + over}, Upright);
         b.quad(Surface::Roof, {-w - over, h, d + over}, X, -Z, (w + over) * 2, (d + over) * 2);
         b.quad(Surface::DoorSteel, {-x, .15f, d + Lifted}, X, Y, door, up);
+        if (tiers) b.box(Surface::Facade, {-tw, h, -td}, {tw, high, td}, Upright), b.quad(Surface::Roof, {-tw, high, td}, X, -Z, tw * 2, td * 2);
     });
 }
 

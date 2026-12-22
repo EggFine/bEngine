@@ -37,6 +37,14 @@ bool light(Fixture x) {
            x == Fixture::Downpipe || x == Fixture::Signboard || x == Fixture::Band || x == Fixture::Crest;
 }
 
+// Whether a porch stands before that window of the hall it leads into.
+bool looksInto(const Floor& f, const Fitting& porch, int32_t window) {
+    const Door& d = f.doors[size_t(porch.source)];
+    const Wall& w = f.walls[size_t(f.windows[size_t(window)].wall)];
+    const int32_t room = d.to == Outside ? d.from : d.to;
+    return w.low == room || w.high == room;
+}
+
 // Which way is out through a facade.
 Side outwards(const Floor& f, const Wall& w) {
     const bool low = f.outdoors(w.low);
@@ -186,13 +194,14 @@ const char* trouble(const Building& b, const Keeps& keeps, const Fitting& x) {
             if (k == x.floor && x.host == Host::Balcony && o.source >= 0 &&
                 (o.host == Host::Window || o.host == Host::Door) && !intersect(o.space.box, outside(b, f.balconies[size_t(x.source)], f)).empty())
                 continue;
+            if (k == x.floor && x.type == Fixture::Porch && o.host == Host::Window && o.source >= 0 && looksInto(f, x, o.source)) continue;
             // The parapet ends against the one and disappears in the other.
             if (o.parapet && (x.type == Fixture::StairHead || x.type == Fixture::Crest)) continue;
             return o.host == Host::Window ? "blocks a window" : o.host == Host::Door ? "blocks a door"
                    : o.host == Host::Balcony ? "runs into a balcony" : "runs into a wall";
         }
-    // Along the ground people walk round the house.
-    if (x.floor == b.ground && x.host != Host::Roof && x.bottom < f.elevation + Headroom && std::min(x.box.width(), x.box.depth()) > 160) {
+    // Along the ground people walk round the house, and over its steps.
+    if (x.floor == b.ground && x.top > f.elevation && x.host != Host::Roof && x.bottom < f.elevation + Headroom && std::min(x.box.width(), x.box.depth()) > 160) {
         const Rect way = stretched(x.box, x.facing, Footway);
         if (intersect(way, b.plot) != way) return "narrows the way round the house";
         const Solid walk{way, f.elevation, f.elevation + Headroom};

@@ -13,9 +13,14 @@ const char* name(Kind k) {
     return size_t(k) < std::size(names) ? names[size_t(k)] : "?";
 }
 
+const char* name(Cladding c) {
+    static constexpr const char* names[] = {"painted", "tiled", "piers", "strips", "bronze", "teal"};
+    return size_t(c) < std::size(names) ? names[size_t(c)] : "?";
+}
+
 void write(std::ostream& out, const Building& b) {
     const Rect& r = b.footprint;
-    out << "building " << name(b.kind) << ' ' << r.x0 << ' ' << r.y0 << ' ' << r.x1 << ' ' << r.y1 << '\n';
+    out << "building " << name(b.kind) << ' ' << name(b.cladding) << ' ' << r.x0 << ' ' << r.y0 << ' ' << r.x1 << ' ' << r.y1 << '\n';
     for (const Household& h : b.households)
         out << "household " << h.floor << ' ' << h.entrance << ' ' << h.seed << ' ' << name(h.occupants.archetype) << ' '
             << h.occupants.members << ' ' << h.renovations << '\n';
@@ -54,7 +59,7 @@ uint64_t digest(const Building& b) {
     auto rect = [&](const Rect& r) {
         for (int32_t v : {r.x0, r.y0, r.x1, r.y1}) add(v);
     };
-    add(int64_t(b.kind));
+    add(int64_t(b.kind)), add(int64_t(b.cladding));
     rect(b.footprint);
     for (const Household& x : b.households) {
         for (int64_t v : {int64_t(x.floor), int64_t(x.entrance), int64_t(x.seed), int64_t(x.renovations)}) add(v);

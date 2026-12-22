@@ -88,6 +88,7 @@ struct Assembler {
     Role role = Role::Both;
     bool well = false;
     float shuts = 0; // Its swing, for a door leaf.
+    std::vector<Hole> rows{}; // By storey: the sill and head of the windows most of its front is made of.
 
     void put(uint32_t shape, glm::vec3 position, glm::vec2 turn, float reach) {
         out.push_back({shape, floor, component, position, turn, reach, fitting, role, well, shuts});
@@ -175,6 +176,19 @@ struct Assembler {
                 // The facade covers the slab's edge, and the plinth down to the street.
                 face.base = -(floor == 0 ? raised + options.footing : SlabThickness);
                 if (floor == 0) face.band = 0, face.low = Surface::Plinth;
+                // Either all of it is glass, or a strip along the windows.
+                const Hole& row = rows[size_t(floor)];
+                if (curtain(building.cladding) && row.width) {
+                    face.glassFrom = floor == 0 ? 0 : -SlabThickness, face.glassTo = s.height;
+                    s.shade = building.cladding == Cladding::Bronze ? 2 : 3, s.railLow = row.bottom, s.railHigh = row.top;
+                    // The same posts from the street to the roof, wherever the walls inside end.
+                    const Rect& all = building.footprint;
+                    const int32_t across = w.vertical() ? all.depth() : all.width(), start = w.vertical() ? w.y0 - all.y0 : w.x0 - all.x0;
+                    const int32_t first = across % PostPitch / 2 / Grid * Grid;
+                    s.post = ((first - start) % PostPitch + PostPitch) % PostPitch;
+                } else if (building.cladding == Cladding::Strips && floor > building.ground && row.width) {
+                    face.glassFrom = row.bottom, face.glassTo = row.top, s.shade = 1;
+                }
             } else if (f.rooms[size_t(space)].type == RoomType::Stair) {
                 // No slab hides the wall between storeys in a stairwell.
                 face.base = floor == 0 ? -sunken(floor, space) : -SlabThickness;
@@ -425,6 +439,13 @@ struct Assembler {
         case Fixture::WaterTank: stand(tank(library, x.style, width, depth, height), ShellReach); break;
         case Fixture::CoolingTower: stand(coolingTower(library, width, depth, height), ShellReach); break;
         case Fixture::SolarHeater: stand(heater(library, x.make, x.wear, width, depth, height), ShellReach); break;
+        case Fixture::Pier: {
+            const int32_t lower = x.floor == building.ground ? raised + options.footing : 0;
+            stand(pier(library, width, depth, height + lower), ShellReach, lower);
+            break;
+        }
+        case Fixture::Steps: stand(steps(library, width, depth, height, options.footing), ShellReach, -height); break;
+        case Fixture::Porch: stand(porch(library, x.style, width, depth, height), ShellReach); break;
         default: break;
         }
     }
@@ -458,12 +479,15 @@ struct Assembler {
     void run() {
         // The openings of every wall, from the table's own doors and windows.
         std::map<std::pair<int32_t, int32_t>, std::vector<Hole>> holes;
+        rows.resize(building.floors.size());
         for (size_t i = 0; i < table.size(); ++i) {
             const Component& c = table[i];
             const Floor& f = building.floors[size_t(c.floor)];
             if (c.part == Part::Window) {
                 const Window& v = f.windows[size_t(c.source)];
-                holes[{c.floor, v.wall}].push_back({v.offset, v.width, c.bottom - f.elevation, c.top - f.elevation, true});
+                const Hole hole{v.offset, v.width, c.bottom - f.elevation, c.top - f.elevation, true, curtain(building.cladding)};
+                holes[{c.floor, v.wall}].push_back(hole);
+                if (hole.width > rows[size_t(c.floor)].width) rows[size_t(c.floor)] = hole;
             } else if (c.part == Part::Door || c.part == Part::Gate || c.part == Part::LiftDoor || c.part == Part::Opening || c.part == Part::Shutter) {
                 const Door& d = f.doors[size_t(c.source)];
                 const int32_t drop = d.from == Outside || d.to == Outside ? sunken(c.floor, d.to >= 0 ? d.to : d.from) : 0;
@@ -566,6 +590,7 @@ struct Assembler {
             for (const Rect& s : building.shafts)
                 put(block(library, s.width(), f.height - SlabThickness, s.depth(), Surface::Tile),
                     local((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2, f.elevation), {1, 0}, InsideReach);
+            hangings(library, building, floor, out);
         }
     }
 };

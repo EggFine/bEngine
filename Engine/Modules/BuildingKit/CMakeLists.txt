@@ -7,6 +7,7 @@ add_library(bEngineBuildingKit STATIC EXCLUDE_FROM_ALL
     Fittings.cpp
     Openings.cpp
     Equipment.cpp
+    Entrance.cpp
     Stairs.cpp
     Furnishing.cpp
     Streetworks.cpp
@@ -15,6 +16,8 @@ add_library(bEngineBuildingKit STATIC EXCLUDE_FROM_ALL
     Cabinets.cpp
     Comforts.cpp
     Workplaces.cpp
+    Belongings.cpp
+    Hangings.cpp
     Worn.cpp
     Assemble.cpp
     Interior.cpp)

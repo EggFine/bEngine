@@ -45,9 +45,11 @@ public:
     // Whether what follows is drawn, and whether it is solid.
     bool drawn = true, solid = true;
     glm::vec3 tint{1}; // Times the colour of its material.
+    float cover = 1;   // Times its alpha: how much less glass lets through.
     // Everything that follows is turned about the origin and then moved.
     glm::mat3 turn{1};
     glm::vec3 at{};
+    void paint(const glm::vec4& colour) { tint = colour, cover = colour.a; }
     // What follows stands in for everything so far from further away, where
     // `error` metres of difference no longer show. Never solid.
     void plainer(float error);

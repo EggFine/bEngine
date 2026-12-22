@@ -8,8 +8,9 @@
 #include <cstdlib>
 #include <utility>
 
-// Office buildings of 6 to 20 storeys on a concrete frame, their entrance on
-// the street. Most have one of two plans. A slab has rooms on both sides of
+// Office buildings on a concrete frame, their entrance on the street: from the
+// offices of a small authority, three storeys high, to towers of 22. They have
+// one of two plans. A slab has rooms on both sides of
 // one corridor:
 //
 //   | firm | stair, lifts | toilets | firm | firm  |stair|  back
@@ -47,11 +48,40 @@ struct Design {
     int32_t side = 0, aisle = 0, corridor = 0, lift = 0, lifts = 0;
     int32_t pane = 0, sill = 0, glass = 0; // The widest window, and its heights.
     bool shops = false; // Along the street, either side of the entrance.
+    Cladding cladding = Cladding::Painted;
     int32_t width() const { return xs.back(); }
 };
 
 inline constexpr int32_t SlabWidth = 3 * LeastBay, SlabDepth = LeastRow + size::Hall + StairRow;
 inline constexpr int32_t BlockWidth = 2 * LeastRow + 2 * size::Hall + 2 * StairWidth + 3 * LiftWidth, BlockDepth = 2 * LeastRow + 2 * size::Hall + LeastCore;
+
+// What the outside of a building of that height is made of. Glass is for tall
+// ones, paint and tiles for small ones.
+Cladding clad(det::Rng& rng, int32_t storeys) {
+    static constexpr uint32_t shares[3][size_t(Cladding::Count)] = {{35, 35, 30, 0, 0, 0}, {14, 20, 26, 26, 7, 7}, {0, 8, 22, 24, 23, 23}};
+    uint32_t at = rng.below(100);
+    size_t k = 0;
+    for (const auto& row = shares[storeys <= 5 ? 0 : storeys <= 12 ? 1 : 2]; at >= row[k]; ++k) at -= row[k];
+    return Cladding(k);
+}
+
+// Its windows: how wide at most, and their heights.
+void openUp(det::Rng& rng, Design& d) {
+    d.cladding = clad(rng, d.storeys);
+    const int32_t most = d.storey - 1300; // Under the beam, from the usual sill on.
+    d.pane = INT_MAX, d.sill = 900;
+    switch (d.cladding) {
+    case Cladding::Painted:
+        // Two windows to a bay in the older ones, a wide one in the others.
+        if (rng.chance(1, 2)) d.pane = gridRange(rng, 1800, 2700);
+        d.glass = gridRange(rng, 2000, std::min(2300, most));
+        break;
+    case Cladding::Tiled: d.pane = gridRange(rng, 1500, 2100), d.glass = gridRange(rng, 1900, std::min(2200, most)); break;
+    case Cladding::Piers: d.pane = gridRange(rng, 1800, 2100), d.glass = most; break;
+    case Cladding::Strips: d.glass = gridRange(rng, 1900, std::min(2200, most)); break;
+    default: d.sill = gridRange(rng, 200, 800), d.glass = d.storey - 500 - d.sill; break; // From knee height to the ceiling.
+    }
+}
 
 Design design(det::Rng& rng, int32_t width, int32_t depth) {
     Design d;
@@ -61,11 +91,15 @@ Design design(det::Rng& rng, int32_t width, int32_t depth) {
         slack -= times * (size - least);
         return size;
     };
-    d.block = width >= BlockWidth && depth >= BlockDepth && rng.chance(3, 5);
+    d.block = width >= BlockWidth && depth >= BlockDepth && rng.chance(1, 2);
     d.shops = rng.chance(1, 2);
+    const uint32_t size = rng.below(100);
     if (d.block) {
         int32_t across = width - BlockWidth, along = depth - BlockDepth;
-        d.storeys = rng.range(10, 20), d.ground = gridRange(rng, 4600, 5000), d.storey = gridRange(rng, 4000, 4300);
+        // The tall ones are slender.
+        d.storeys = size < 40 ? rng.range(6, 12) : rng.range(13, 22);
+        if (d.storeys > 12) across = std::min(across, 5000), along = std::min(along, 3000);
+        d.ground = gridRange(rng, 4600, 5000), d.storey = gridRange(rng, 4000, 4300);
         d.column = 800;
         d.lifts = across >= LiftWidth && rng.chance(1, 2) ? 4 : 3;
         across -= (d.lifts - 3) * LiftWidth;
@@ -81,11 +115,13 @@ Design design(det::Rng& rng, int32_t width, int32_t depth) {
         d.xs = {0, d.side};
         for (int32_t k = 1; k <= 3; ++k) d.xs.push_back(d.side + middle * k / 3 / Grid * Grid);
         d.xs.push_back(d.xs.back() + d.side);
-        // Glass from knee height to the ceiling, right between the columns.
-        d.pane = INT_MAX, d.sill = gridRange(rng, 200, 800), d.glass = d.storey - 500 - d.sill;
+        openUp(rng, d);
         return d;
     }
-    d.storeys = rng.range(6, 11), d.ground = gridRange(rng, 4200, 4500), d.storey = gridRange(rng, 3800, 4100);
+    // Three to five storeys for an authority, without shops, or up to eleven.
+    d.storeys = size < 45 ? rng.range(3, 5) : size < 78 ? rng.range(6, 8) : rng.range(9, 11);
+    d.ground = gridRange(rng, 4200, 4500), d.storey = gridRange(rng, 3800, 4100);
+    if (d.storeys <= 5) d.shops = false;
     d.column = 600;
     const int32_t bays = std::min(width / LeastBay, 7), bay = gridRange(rng, LeastBay, std::min(9000, width / bays));
     for (int32_t k = 0; k <= bays; ++k) d.xs.push_back(k * bay);
@@ -98,9 +134,7 @@ Design design(det::Rng& rng, int32_t width, int32_t depth) {
     d.toilets = d.core + 1 < bays - 1 && rng.chance(1, 2) ? d.core + 1 : d.core - 1;
     d.escape = bays - 1;
     if (rng.chance(1, 2)) d.core = bays - 1 - d.core, d.toilets = bays - 1 - d.toilets, d.escape = 0;
-    // Two windows to a bay in the older ones, a strip of glass in the others.
-    d.pane = rng.chance(1, 2) ? gridRange(rng, 1800, 2700) : INT_MAX;
-    d.sill = 900, d.glass = gridRange(rng, 2000, 2300);
+    openUp(rng, d);
     return d;
 }
 
@@ -148,8 +182,10 @@ struct Planner {
             return addRoom(f, t, firm.household, {ox + r.x0, oy + r.y0, ox + r.x1, oy + r.y1});
         };
         // At one end the manager by the windows and a meeting room behind.
-        const int32_t strip = gridRange(rng, 3300, 3900);
-        const bool divided = !shop && length - strip >= 4200 && deep >= 5800 && rng.chance(3, 4);
+        // Between piers it takes half a bay, so that its walls meet one of them.
+        const bool halves = d.cladding == Cladding::Piers && !d.block;
+        const int32_t strip = halves ? (d.xs[1] - d.xs[0]) / 2 / Grid * Grid : gridRange(rng, 3300, 3900);
+        const bool divided = !shop && length - strip >= (halves ? 3600 : 4200) && deep >= 5800 && rng.chance(3, 4);
         const bool low = lot.corner ? lot.corner < 0 : rng.chance(1, 2);
         const int32_t from = divided && low ? strip : 0, to = divided && !low ? length - strip : length;
         firm.office = piece(shop ? RoomType::Shop : RoomType::Office, from, to, 0, deep);
@@ -300,34 +336,48 @@ struct Planner {
 
 } // namespace
 
-// Light for the back rooms, and a way round the house from its second door.
-inline constexpr int32_t Behind = 900, Beside = 1200, Around = 2400;
+// Light for the back rooms, a way round the house from its second door, and
+// room for a porch and its steps.
+inline constexpr int32_t Behind = 900, Beside = 1200, Around = 2400, Forecourt = 4800;
 
 PlotSize leastOffice() { return {SlabWidth + Beside, SlabDepth + Behind}; }
+
+namespace {
+// More ground round it where the plot allows.
+Design designOn(const Plot& plot, uint64_t seed) {
+    det::Rng rng(det::child(seed, uint64_t(Kind::Office)));
+    return design(rng, plot.width - std::min(Around, plot.width - SlabWidth), plot.depth - std::min(Behind + Forecourt, plot.depth - SlabDepth));
+}
+} // namespace
+
+Cladding officeCladding(const Request& req) {
+    const PlotSize least = leastOffice();
+    if (req.plot.width < least.width || req.plot.depth < least.depth) return Cladding::Painted;
+    return designOn(req.plot, req.building).cladding;
+}
 
 Building generateOffice(const Request& req) {
     const Plot& plot = req.plot;
     const PlotSize least = leastOffice();
     if (plot.width < least.width) return refuse(Refusal::Narrow);
     if (plot.depth < least.depth) return refuse(Refusal::Shallow);
-    // More ground round it where the plot allows.
-    det::Rng rng(det::child(req.building, uint64_t(Kind::Office)));
-    const Design d = design(rng, plot.width - std::min(Around, plot.width - SlabWidth), plot.depth - std::min(Around, plot.depth - SlabDepth));
+    const Design d = designOn(plot, req.building);
 
     Building b;
     b.kind = Kind::Office;
     b.framed = true;
+    b.cladding = d.cladding;
     b.plot = {0, 0, plot.width, plot.depth};
     // In the middle, but for the way out at one end of a slab and the ground behind.
     const int32_t spare = plot.width - d.width(), before = plot.depth - d.depth;
-    int32_t ox = spare / 2, oy = std::min(before / 2, before - Behind);
+    int32_t ox = spare / 2, oy = std::min(std::max(before / 2, Forecourt), before - Behind);
     if (!d.block) ox = d.escape == 0 ? std::max(ox, Beside) : std::min(ox, spare - Beside);
     ox = ox / Grid * Grid, oy = oy / Grid * Grid;
     // No windows onto a neighbour's wall, and in older slabs few in the gables at all.
     uint8_t blind = 0;
     if (ox < Behind && !(plot.streets & bit(Side::Left))) blind |= bit(Side::Left);
     if (spare - ox < Behind && !(plot.streets & bit(Side::Right))) blind |= bit(Side::Right);
-    const uint8_t gables = d.pane < INT_MAX ? uint8_t(blind | bit(Side::Left) | bit(Side::Right)) : blind;
+    const uint8_t gables = d.pane < INT_MAX && !d.block ? uint8_t(blind | bit(Side::Left) | bit(Side::Right)) : blind;
     b.footprint = {ox, oy, ox + d.width(), oy + d.depth};
     std::vector<GridLine> xs, ys;
     const int32_t last = int32_t(d.xs.size()) - 1;

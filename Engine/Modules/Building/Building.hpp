@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 36;
+inline constexpr uint32_t GeneratorVersion = 37;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -110,7 +110,9 @@ struct Window {
 
 enum class FurnitureType : uint8_t {
     Bed, SingleBed, Wardrobe, Desk, Sofa, TvStand, Table, Stove, Sink, Fridge, Toilet, Basin, Shower, ShoeCabinet,
-    Counter, Shelf, Workstation, MeetingTable, Stall, Urinal, Count
+    Counter, Shelf, Workstation, MeetingTable, Stall, Urinal,
+    Bicycle, Clutter, // Clutter is whatever found no other place: cartons, sacks, buckets.
+    Count
 };
 inline constexpr int FurnitureTypes = int(FurnitureType::Count);
 const char* name(FurnitureType);
@@ -188,6 +190,13 @@ struct Flight {
     bool lift = false;
 };
 
+// How the outside of a public building is finished: painted, in white tiles,
+// with piers from the street to the roof, with its windows in dark strips
+// right round it, or all in brown or blue-green glass. Homes are painted.
+enum class Cladding : uint8_t { Painted, Tiled, Piers, Strips, Bronze, Teal, Count };
+constexpr bool curtain(Cladding c) { return c == Cladding::Bronze || c == Cladding::Teal; }
+const char* name(Cladding);
+
 // Why a plot was left empty.
 enum class Refusal : uint8_t { None, OffGrid, Narrow, Shallow, UnknownKind, Count };
 const char* name(Refusal);
@@ -197,6 +206,7 @@ struct Building {
     // Columns and the walls round its stairs and lifts carry it. The other
     // walls, even outside, only fill the frame.
     bool framed = false;
+    Cladding cladding = Cladding::Painted;
     Request request; // What it was generated from.
     Refusal refusal = Refusal::None; // Set when the building is empty.
     Side front = Side::Front;        // The plot edge its main facade faces: living rooms, or the street door of a house.
@@ -223,6 +233,8 @@ PlotSize leastPlot(Kind);
 
 // Empty, with the reason in `refusal`, when the plot cannot hold the kind.
 Building generate(const Request&);
+// How it will be finished outside, without the work of generating it.
+Cladding cladding(const Request&);
 
 // Building parts for rendering and destruction: one entry per piece that can
 // be drawn as an instance and replaced on its own, so one wall piece is one

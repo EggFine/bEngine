@@ -170,6 +170,7 @@ Instance mass(Library&, const Mass&);
 // How far the ground floor stands above the street, in millimetres. A stair
 // that doubles back over its street door needs the height to walk under its
 // half landing, so there the door opens at street level, four steps down.
+// Public buildings stand higher, with steps up to their doors.
 int32_t plinth(const Building&);
 
 // Where a flight of stairs runs. It climbs from the landing the flats open

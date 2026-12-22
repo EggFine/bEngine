@@ -29,10 +29,10 @@ bool held(const Building& b, const Fitting& x) {
     case Host::Wall: {
         if (!within(f.walls.size())) return false;
         const Wall& w = f.walls[size_t(x.source)];
-        // Its whole width on the wall, not past an end. A crest stands on the
-        // whole front, however many rooms that has behind it.
+        // Its whole width on the wall, not past an end. A crest, a ledge and
+        // a rib take the whole front, however many rooms that has behind it.
         Rect r = stretch(w, 0, w.length());
-        for (size_t k = 0; x.type == Fixture::Crest && k < f.walls.size(); ++k) {
+        for (size_t k = 0; (x.type == Fixture::Crest || x.type == Fixture::Band || x.type == Fixture::Pier) && k < f.walls.size(); ++k) {
             const Wall& o = f.walls[k];
             if (o.removed || !o.exterior() || o.vertical() != w.vertical()) continue;
             const Rect s = stretch(o, 0, o.length());

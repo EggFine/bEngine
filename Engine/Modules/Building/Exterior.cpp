@@ -11,7 +11,7 @@ namespace be::building {
 const char* name(Fixture f) {
     static constexpr const char* names[Fixtures] = {"sash",        "grille",   "enclosure", "apron",      "canopy",     "awning",      "air_conditioner",
                                                      "drying_rack", "downpipe", "signboard", "stair_head", "water_tank", "solar_heater",
-                                                     "shutter",     "band",     "crest",      "cooling_tower", "wreck"};
+                                                     "shutter",     "band",     "crest",      "cooling_tower", "wreck", "pier", "steps", "porch"};
     return int(f) < Fixtures ? names[int(f)] : "?";
 }
 
@@ -60,7 +60,8 @@ Taste taste(const Building& b, const Manner& m, const Household& h, det::Rng& rn
         // The windows are the landlord's. In a building without a plant of its
         // own every firm hangs up its own units, and bars where burglars reach.
         t.sash = m.sash;
-        if (m.sash != style::Curtain) t.grilles = storey == 0 && rng.chance(1, 2), t.units = vacant ? 1 : rng.range(2, 4);
+        if (!m.plant) t.units = vacant ? 1 : rng.range(2, 5);
+        if (!curtain(b.cladding)) t.grilles = storey == 0 && rng.chance(1, 2);
         return t;
     }
     // Drawn whether they are used or not, so one never shifts the next.
@@ -246,6 +247,9 @@ struct Dresser {
         // The largest bedroom first, then the living room, then the rest.
         std::ranges::stable_sort(rooms, std::greater{}, [](const Want& w) { return w.area + (w.type == RoomType::Bedroom ? 6'000'000 : 0); });
         bool spared = false;
+        // A large office needs one for every other bay.
+        for (size_t i = 0, all = rooms.size(); b.kind == Kind::Office && i < all; ++i)
+            for (int64_t rest = rooms[i].area - 50'000'000; rest > 0; rest -= 50'000'000) rooms.push_back(rooms[i]);
         // An architect draws a ledge for every room; what stands on it nobody sees.
         int32_t left = manner.ledges ? int32_t(rooms.size()) : t.units + (t.units ? int32_t(rooms.size()) / 5 : 0);
         for (const Want& w : rooms) {
@@ -308,10 +312,12 @@ Manner manner(const Building& b) {
         m.heads = m.tanks = true, m.tank = style::Concrete, m.solar = b.top() < 18 && solar < 25;
         break;
     case Kind::Office:
-        // Glass from the knee up goes with cooling towers on the roof.
-        m.plant = std::ranges::any_of(b.floors[size_t(b.top())].windows, [](const Window& w) { return w.height >= 2200; });
-        m.sash = m.plant ? style::Curtain : style::Sliding;
-        m.heads = true, m.tanks = tanks < 70, m.tank = style::Concrete, m.bands = !m.plant && bands < 50;
+        // Behind glass, and in some of the other tall ones, the air is cooled from the roof.
+        m.plant = curtain(b.cladding) || (b.top() >= 12 && solar < 50);
+        m.sash = b.cladding == Cladding::Bronze ? style::Bronze : b.cladding == Cladding::Teal ? style::Teal : b.cladding == Cladding::Strips || sash < 40 ? style::Film : style::Sliding;
+        m.heads = m.tanks = true, m.tank = style::Concrete;
+        m.bands = (b.cladding == Cladding::Painted || b.cladding == Cladding::Tiled) && bands < 50;
+        m.crest = b.top() < 5 && crest < 60;
         break;
     case Kind::WalkUp:
         m.sash = sash < 65 ? style::Casement : style::Sliding;
@@ -349,14 +355,17 @@ void settleWindows(Building& b) {
         return nullptr;
     };
     const auto wayOut = [](const Window& w) { return w.pane == Pane::Open || w.pane == Pane::Broken; };
-    const auto leave = [&](det::Rng& rng, bool vacant) { // Nobody opens the fixed panes of a glass front.
+    // The great panes of an office are out of reach above the ground floor, and most of them still whole.
+    const auto spared = [&](int32_t floor) { return b.request.kind == Kind::Office && floor > b.ground; };
+    const auto leave = [&](det::Rng& rng, bool vacant, int32_t floor) { // Nobody opens the fixed panes of a glass front.
         const uint32_t k = rng.below(100);
-        return k < (vacant ? 35u : 20u) ? Pane::Broken : k < (vacant ? 45u : 42u) ? (m.sash == style::Curtain ? Pane::Broken : Pane::Open) : Pane::Shut;
+        if (spared(floor)) return k < 5 ? Pane::Broken : k < 15 && !style::fixed(m.sash) ? Pane::Open : Pane::Shut;
+        return k < (vacant ? 35u : 20u) ? Pane::Broken : k < (vacant ? 45u : 42u) ? (style::fixed(m.sash) ? Pane::Broken : Pane::Open) : Pane::Shut;
     };
     // The stairs and passages everybody shares.
     det::Rng common(det::child(b.request.building, 0x0d7));
-    for (Floor& f : b.floors)
-        for (Window& w : f.windows) w.pane = common.chance(1, 4) ? Pane::Broken : Pane::Shut;
+    for (int32_t k = 0; k < int32_t(b.floors.size()); ++k)
+        for (Window& w : b.floors[size_t(k)].windows) w.pane = common.chance(1, spared(k) ? 16 : 4) ? Pane::Broken : Pane::Shut;
     for (const Household& home : b.households) {
         det::Rng rng(det::child(home.seed, 0x0e1)), luck(det::child(home.seed, 0x0d7));
         const Taste t = taste(b, m, home, rng);
@@ -377,13 +386,13 @@ void settleWindows(Building& b) {
                 // Behind a balcony's own bars or panes a window needs none.
                 const Rect before = k->box(k->from + w.offset, k->from + w.offset + w.width, 0, 300);
                 const bool sheltered = std::ranges::any_of(f.balconies, [&](const Balcony& c) { return !intersect(before, c.box).empty(); });
-                w.pane = t.grilles && !sheltered ? Pane::Barred : leave(luck, vacant);
+                w.pane = t.grilles && !sheltered ? Pane::Barred : leave(luck, vacant, r.floor);
                 if (!climbable(f, w) || sheltered) continue;
                 large.push_back(&w);
                 out = out || wayOut(w);
             }
         }
-        if (!out && !large.empty()) large[luck.below(uint32_t(large.size()))]->pane = m.sash == style::Curtain || luck.chance(1, 2) ? Pane::Broken : Pane::Open;
+        if (!out && !large.empty()) large[luck.below(uint32_t(large.size()))]->pane = style::fixed(m.sash) || luck.chance(1, 2) ? Pane::Broken : Pane::Open;
     }
     // Two ways in on the ground, on different sides.
     Floor& ground = b.floors[size_t(b.ground)];

@@ -29,6 +29,8 @@ FurnitureSpec spec(FurnitureType t) {
     case FurnitureType::MeetingTable: return {2400, 1200};
     case FurnitureType::Stall: return {900, 1200, Passage, true};
     case FurnitureType::Urinal: return {600, 400};
+    case FurnitureType::Bicycle: return {1700, 500};
+    case FurnitureType::Clutter: return {900, 400};
     default: return {};
     }
 }

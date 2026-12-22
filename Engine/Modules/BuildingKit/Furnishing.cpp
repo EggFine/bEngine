@@ -101,7 +101,8 @@ Workshop::Workshop(Library& to, const FurnitureMake& m, int looks, int hues)
     look = int(rng.below(uint32_t(looks)));
     hue = int(rng.below(uint32_t(hues)));
 }
-uint32_t Workshop::cut(const Library::Key& key, const Work& work) {
+uint32_t Workshop::cut(const Library::Key& key, const Work& work) { return kit::cut(library, key, work); }
+uint32_t cut(Library& library, const Library::Key& key, const std::function<void(Bench&)>& work) {
     return library.shape(key, [&](Builder& b) {
         b.solid = false;
         for (int level = 0; level < 3; ++level) {
@@ -249,6 +250,8 @@ FurnitureModel furniture(Library& library, const FurnitureMake& m) {
     case FurnitureType::MeetingTable: return meetingTable(library, m);
     case FurnitureType::Stall: return stall(library, m);
     case FurnitureType::Urinal: return urinal(library, m);
+    case FurnitureType::Bicycle: return bicycle(library, m);
+    case FurnitureType::Clutter: return clutter(library, m);
     default: return {};
     }
 }

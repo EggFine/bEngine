@@ -91,7 +91,8 @@ using Remains = std::function<Left(int light)>;
 
 // Panes in a frame, from `corner` along `right`. Lights above `transom`, if there are any.
 void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, std::optional<Surface> glass, int level, const Remains& remains = {},
-             glm::vec3 tone = glm::vec3(1)) {
+             const glm::vec4& tone = glm::vec4(1)) {
+    const glm::vec3 paint = b.tint;
     const auto strip = [&](float x, float y, float w, float h, float lift) {
         const glm::vec3 a = s.corner + s.right * x + Y * y + s.out * -.025f, c = a + s.right * w + Y * h + s.out * (.05f + lift);
         if (level) b.quad(Surface::WindowFrame, s.corner + s.right * x + Y * y + s.out * .025f, s.right, Y, w, h);
@@ -101,9 +102,9 @@ void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, 
         // One pane as large as all of them before one sheet of frame.
         const float side = frame * float(panes + 1) * .5f, sill = frame * (transom > 0 ? 1.4f : 1.f);
         b.quad(Surface::WindowFrame, s.corner, s.right, Y, s.width, s.height);
-        const glm::vec3 paint = std::exchange(b.tint, tone);
+        b.paint(tone);
         if (glass) b.quad(*glass, s.corner + s.right * side + Y * sill + s.out * .025f, s.right, Y, s.width - 2 * side, s.height - 2 * sill);
-        b.tint = paint;
+        b.paint({paint, 1});
         return;
     }
     strip(0, 0, s.width, frame, 0);
@@ -113,7 +114,7 @@ void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, 
     if (transom > 0) strip(frame, transom, s.width - 2 * frame, frame * .8f, 0);
     for (int k = 1; k < panes; ++k) strip(s.width * float(k) / float(panes) - frame * .45f, frame, frame * .9f, s.height - 2 * frame, .004f);
     if (!glass) return;
-    const glm::vec3 paint = std::exchange(b.tint, tone);
+    b.paint(tone);
     if (!remains) b.quad(*glass, s.corner + s.right * frame + Y * frame, s.right, Y, s.width - 2 * frame, s.height - 2 * frame);
     for (int k = 0; remains && k < 2 * panes; ++k) {
         const bool above = k & 1;
@@ -125,7 +126,7 @@ void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, 
         if (left == Left::Whole) b.quad(*glass, pane.corner, pane.right, Y, pane.width, pane.height);
         else splinters(b, pane, *glass, .42f, uint64_t(k) * 31 + uint64_t(s.width * 1000));
     }
-    b.tint = paint;
+    b.paint({paint, 1});
 }
 
 // What people hang before their windows and out of them, washed out.
@@ -138,6 +139,16 @@ std::array<Sheet, 3> sides(float w, float d, float h, float inset) {
             Sheet{{-w * .5f + inset, 0, 0}, Z, -X, d - inset, h}};
 }
 } // namespace
+
+const Shade& shade(uint8_t k) {
+    // Tinted glass lets less light through, so more of its reflection shows.
+    static const Shade shades[] = {{},
+                                   {{.62f, .62f, .64f, 1}, {.12f, .11f, .13f, 3.3f}},
+                                   {{1.5f, .72f, .36f, 1}, {.42f, .13f, .07f, 3.4f}},
+                                   {{.42f, 1.f, .95f, 1}, {.10f, .23f, .26f, 3.4f}}};
+    return shades[k < std::size(shades) ? k : 0];
+}
+uint8_t shadeOf(uint8_t kind) { return kind == style::Film ? 1 : kind == style::Bronze ? 2 : kind == style::Teal ? 3 : 0; }
 
 // A window somebody can climb through keeps its shape in a shell, which fills
 // it. Then its leaves stand open into the room, or the frame is empty but for
@@ -152,13 +163,15 @@ uint32_t sash(Library& library, uint8_t kind, Pane pane, uint8_t make, uint8_t w
     return library.shape({SashPiece, kind, width, height, wall, opaque, int32_t(pane), wear, make, charred}, [&](Builder& b) {
         const float w = metres(width), h = metres(height), t = metres(wall) * .5f;
         const Surface glass = opaque ? Surface::Pane : Surface::Glass;
-        const bool casement = kind == style::Casement, fixed = kind == style::Curtain;
+        const bool casement = kind == style::Casement, front = kind == style::Bronze || kind == style::Teal, fixed = front || kind == style::Curtain;
         // Steel casements are narrow, with small lights above; sliding panes are wide.
         const int panes = std::max(1, int(std::lround(float(width) / (casement ? 500.f : fixed ? 1300.f : 800.f))));
         const float frame = casement ? .035f : kind == style::Replaced ? .06f : .045f;
         // A glass front has a light to open at the height of a hand.
         const float transom = fixed ? std::min(1.1f, h * .5f) : h >= 1.2f && kind != style::Replaced ? h - .4f : 0;
-        const Sheet s{{-w * .5f, 0, 0}, X, Z, w, h};
+        // In the middle of the wall, or level with the glass round it.
+        const Sheet s{{-w * .5f, 0, front ? t : 0}, X, Z, w, h};
+        const glm::vec4 stain = opaque ? shade(shadeOf(kind)).pane : shade(shadeOf(kind)).glass;
         const bool burnt = wear == wear::Burnt;
         Remains remains;
         if (charred) remains = [](int k) { return k % 5 == 3 ? Left::Splinters : Left::Gone; };
@@ -167,7 +180,24 @@ uint32_t sash(Library& library, uint8_t kind, Pane pane, uint8_t make, uint8_t w
             return k == 2 * (make ? panes / 2 : 0) || r < .3f ? Left::Splinters : r < .42f ? Left::Gone : Left::Whole;
         };
         const glm::vec3 paint = burnt ? glm::vec3(.13f, .11f, .11f) : glm::vec3(1);
-        const glm::vec3 tone = wear == wear::Drawn ? Cloths[make] * glm::vec3(7.5f, 5.6f, 5.1f) : burnt ? glm::vec3(.3f) : glm::vec3(1);
+        const glm::vec4 tone = stain * glm::vec4(wear == wear::Drawn ? Cloths[make] * glm::vec3(7.5f, 5.6f, 5.1f) : burnt ? glm::vec3(.3f) : glm::vec3(1), 1);
+        if (front && pane == Pane::Shut && !burnt && wear == wear::Plain) {
+            // The wall brings the metal. From far away it has no hole here.
+            b.solid = false;
+            b.paint(stain);
+            b.quad(glass, s.corner, X, Y, w, h);
+            b.paint(glm::vec4(1));
+            b.solid = true, b.drawn = false;
+            b.quad(Surface::Glass, s.corner, X, Y, w, h);
+            b.quad(Surface::Glass, s.corner + X * w, -X, Y, w, h);
+            b.drawn = true;
+            b.same(NearError);
+            b.plainer(FarError);
+            b.paint(stain);
+            if (!opaque) b.quad(glass, {-w * .5f, 0, t + Lifted}, X, Y, w, h);
+            b.paint(glm::vec4(1));
+            return;
+        }
         // Where glass is missing a shell is dark, as there is no room behind.
         const auto dark = [&] {
             b.tint = glm::vec3(.22f);
@@ -193,15 +223,16 @@ uint32_t sash(Library& library, uint8_t kind, Pane pane, uint8_t make, uint8_t w
             glazing(b, s, 1, frame, transom, std::nullopt, level);
             const float opening = (transom > 0 ? transom : h - frame) - frame, half = w * .5f - frame;
             if (pane == Pane::Open) {
-                b.tint = tone;
+                b.paint(tone);
                 if (transom > 0) b.quad(glass, s.corner + X * frame + Y * (transom + frame * .8f), X, Y, w - 2 * frame, h - transom - frame * 1.8f);
-                b.tint = paint;
+                b.paint({paint, 1});
                 for (const float side : {-1.f, 1.f})
                     glazing(b, {{side * (half - .03f), frame, -.03f}, -Z, X * -side, half, opening}, 1, frame, 0, glass, level, {}, tone);
             } else if (!level) {
                 // Short points along the frame, with room to climb through.
-                b.tint = tone;
+                b.paint(tone);
                 splinters(b, {s.corner + X * frame + Y * frame, X, Z, 2 * half, opening}, glass, .2f, uint64_t(width) + 17);
+                b.paint({paint, 1});
             }
         };
         close(0);
@@ -222,7 +253,7 @@ uint32_t sash(Library& library, uint8_t kind, Pane pane, uint8_t make, uint8_t w
         // The wall has lost its hole by then, so the window lies on its face.
         b.plainer(FarError);
         b.tint = paint;
-        glazing(b, {s.corner + Z * (t + Lifted), X, Z, w, h}, panes, frame, transom, glass, 2, {}, remains || pane != Pane::Shut ? glm::vec3(.45f) : tone);
+        glazing(b, {s.corner + Z * (t + Lifted), X, Z, w, h}, panes, frame, transom, glass, 2, {}, remains || pane != Pane::Shut ? stain * glm::vec4(.45f, .45f, .45f, 1) : tone);
         b.tint = glm::vec3(1);
     });
 }

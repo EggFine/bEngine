@@ -120,6 +120,7 @@ PlotSize leastTower();
 Building generateTower(const Request&);
 PlotSize leastOffice();
 Building generateOffice(const Request&);
+Cladding officeCladding(const Request&);
 // A shophouse with courtyards on a narrow deep plot. False when the plot is
 // too wide or too shallow for one.
 bool generateDeep(const Request&, Building&);

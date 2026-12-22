@@ -202,7 +202,7 @@ struct Weather {
             if (h.past.burnt && fire < 85) x.wear = wear::Burnt, x.make = uint8_t((way & 1) | (balcony ? wear::InTheWay : 0));
             else if (pane == Pane::Barred && luck < h.broken / 2) // Bars keep most hands off the glass.
                  x.wear = wear::Smashed, x.make = way & 1;
-            else if (pane == Pane::Open || pane == Pane::Broken || x.style == style::Curtain) continue;
+            else if (pane == Pane::Open || pane == Pane::Broken || style::fixed(x.style)) continue;
             else if (h.sheet && pane == Pane::Shut && !balcony && x.floor > b.ground && x.top - x.bottom >= 900 &&
                      std::max(x.box.width(), x.box.depth()) >= 900 && !below())
                 x.wear = wear::Sheeted, x.make = h.cloth, habits[size_t(x.household)].sheet = false;
@@ -240,7 +240,7 @@ struct Weather {
 void weather(Building& b, const Ordeal& ordeal, const Traces& traces) {
     if (b.empty()) return;
     const int harm = rundown(b);
-    const bool fixed = manner(b).sash == style::Curtain; // Nobody opens those.
+    const bool fixed = style::fixed(manner(b).sash); // Nobody opens those.
     for (int32_t k = 0; k < int32_t(b.floors.size()); ++k) {
         const std::vector<Face> walls = faces(b, k);
         Floor& f = b.floors[size_t(k)];
@@ -256,7 +256,9 @@ void weather(Building& b, const Ordeal& ordeal, const Traces& traces) {
             const uint32_t harmed = aged[harm] + (t.burnt ? 70 : 0) + (t.searched ? broken(k - b.ground) : 0) + (ordeal.battered & bit(face->out) ? 22 : 0);
             det::Rng rng(det::child(who >= 0 ? b.households[size_t(who)].seed : b.request.building, uint64_t(0x3f8000 + k * 256) + i));
             const uint32_t luck = rng.below(100), left = rng.below(100);
-            if (luck < harmed) w.pane = Pane::Broken;
+            // Nobody gets at the great panes of an office from inside, and few are thrown at so high up.
+            const uint32_t spared = b.request.kind == Kind::Office && !t.burnt && k > b.ground ? 4 : 1;
+            if (luck < harmed / spared) w.pane = Pane::Broken;
             else if (t.hurried && !fixed && left < 30) w.pane = Pane::Open;
         }
     }

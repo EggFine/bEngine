@@ -85,6 +85,13 @@ PlotSize leastPlot(Kind kind) {
     }
 }
 
+Cladding cladding(const Request& req) {
+    if (req.kind != Kind::Office) return Cladding::Painted;
+    Request turned = req;
+    turned.plot = canonical(req.plot, facing(req));
+    return officeCladding(turned);
+}
+
 Building generate(const Request& req) {
     const Plot& p = req.plot;
     if (p.width <= 0 || p.depth <= 0 || p.width % Grid || p.depth % Grid) return refuse(Refusal::OffGrid);

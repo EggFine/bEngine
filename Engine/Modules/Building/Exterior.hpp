@@ -29,6 +29,9 @@ enum class Fixture : uint8_t {
     Crest,          // The raised middle of a front's parapet.
     CoolingTower,   // Of an office building's air conditioning.
     Wreck,          // An outdoor unit that fell, under where it hung. Only weathered() makes them.
+    Pier,           // A rib up the front, one length of it for every storey.
+    Steps,          // Up to a door, from the ground to the floor inside.
+    Porch,          // A roof on columns over the steps, or one hung from the wall.
     Count
 };
 inline constexpr int Fixtures = int(Fixture::Count);
@@ -37,8 +40,11 @@ const char* name(Fixture);
 // Variants, held in Fitting::style.
 namespace style {
 // Old steel casements under small lights, sliding panes, a household's new
-// ones, and the large fixed panes of a glass front.
-enum Sash : uint8_t { Casement, Sliding, Replaced, Curtain };
+// ones, the large fixed panes of a glass front, sliding panes under a dark
+// film, and fixed ones of brown and of blue-green glass.
+enum Sash : uint8_t { Casement, Sliding, Replaced, Curtain, Film, Bronze, Teal };
+// The panes of a glass front do not open.
+constexpr bool fixed(uint8_t sash) { return sash == Curtain || sash == Bronze || sash == Teal; }
 enum Grille : uint8_t { Flat, Cage };                // Against the wall, or standing out with room for flower pots.
 enum Enclosure : uint8_t { Glazed, Barred };
 enum Apron : uint8_t { Masonry, Panel, Glass };
@@ -48,7 +54,8 @@ enum Signboard : uint8_t { Red, Blue, Green, Cream, Yellow, Brown, Boards }; // 
 enum WaterTank : uint8_t { Concrete, Upright, Lying }; // A box, or a steel drum on a frame.
 enum Shutter : uint8_t { Down, Stuck, Up };          // Stuck halfway: people can duck under it.
 enum Crest : uint8_t { Gable, Round, Stepped };
-enum StairHead : uint8_t { Stair, Plant };           // Plant: over a lift, taller and without a door on the roof's side.
+enum StairHead : uint8_t { Stair, Plant };           // Plant: over the lifts, with the tank room on top where it is large.
+enum Porch : uint8_t { Columns, Hung };
 } // namespace style
 
 // What has become of it, held in Fitting::wear. Zero is whole.
@@ -68,6 +75,9 @@ enum Awning : uint8_t { Taut, Torn, Fallen, Bare }; // With holes, down at one e
 } // namespace wear
 
 inline constexpr int32_t ParapetHeight = 900; // Round every flat roof.
+// How far a building with steps to its doors stands above the street.
+inline constexpr int32_t Raised = 450, Tread = 300;
+bool raised(const Building&);
 
 // What carries a fitting, and takes it along when it falls.
 enum class Host : uint8_t { Window, Door, Balcony, Wall, Roof };

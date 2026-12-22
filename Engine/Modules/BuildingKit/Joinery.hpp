@@ -34,6 +34,9 @@ private:
     bool shows(glm::vec3 size) const;
 };
 
+// A shape with its plainer levels, made only if nothing else has the key.
+uint32_t cut(Library&, const Library::Key&, const std::function<void(Bench&)>&);
+
 enum class Front : uint8_t { Flat, Panelled, Mirror, Glazed, Louvred, Cloth, Fridge };
 
 class Workshop {
@@ -68,5 +71,6 @@ FurnitureModel bed(Library&, const FurnitureMake&), sofa(Library&, const Furnitu
     basin(Library&, const FurnitureMake&), toilet(Library&, const FurnitureMake&), shower(Library&, const FurnitureMake&);
 FurnitureModel workstation(Library&, const FurnitureMake&), meetingTable(Library&, const FurnitureMake&), stall(Library&, const FurnitureMake&),
     urinal(Library&, const FurnitureMake&);
+FurnitureModel bicycle(Library&, const FurnitureMake&), clutter(Library&, const FurnitureMake&);
 
 } // namespace be::building::kit

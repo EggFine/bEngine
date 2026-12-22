@@ -14,7 +14,7 @@ const char* name(FurnitureType t) {
     static constexpr const char* names[FurnitureTypes] = {
         "bed",    "single_bed", "wardrobe", "desk",   "sofa",   "tv_stand", "table",
         "stove",  "sink",       "fridge",   "toilet", "basin",  "shower",   "shoe_cabinet", "counter", "shelf",
-        "workstation", "meeting_table", "stall", "urinal"};
+        "workstation", "meeting_table", "stall", "urinal", "bicycle", "clutter"};
     return int(t) < FurnitureTypes ? names[int(t)] : "?";
 }
 
@@ -55,16 +55,21 @@ std::vector<Wish> wishes(RoomType t, int64_t area, bool roomy) {
         // One wide enough to sit in is the family's room on that storey.
         if (roomy && area >= 12 * M2) want(F::Sofa, 6), want(F::TvStand, 5), want(F::Table, 6), want(F::Shelf, 5), want(F::Desk, 4);
         else want(F::Table, 4);
-        want(F::ShoeCabinet, 5);
+        want(F::ShoeCabinet, 6), want(F::Clutter, 5);
+        // A long one fills up with what the rooms have no place for.
+        if (area >= 8 * M2) want(F::Bicycle, 3), want(F::Shelf, 4);
+        for (int64_t more = std::min<int64_t>(area / (6 * M2), 6); more > 1; --more) want(more % 2 ? F::ShoeCabinet : F::Clutter, 4);
         break;
     case RoomType::Shop:
         want(F::Counter, 8), want(F::Shelf, 7), want(F::Shelf, 5);
         for (int64_t more = std::min<int64_t>(area / (7 * M2), 8); more > 2; --more) want(F::Shelf, 6);
         if (area >= 25 * M2) want(F::Fridge, 5), want(F::Table, 4);
+        want(F::Clutter, 5);
         break;
     case RoomType::Storage:
         want(F::Shelf, 6);
         for (int64_t more = std::min<int64_t>(area / (5 * M2), 4); more > 1; --more) want(F::Shelf, 5);
+        want(F::Clutter, 6), want(F::Bicycle, 3);
         break;
     default: break;
     }
@@ -120,9 +125,11 @@ bool place(Floor& f, det::Rng& rng, int32_t room, FurnitureType type, std::vecto
         const int32_t length = alongX(s) ? c.width() : c.depth();
         const int32_t steps = (length - width) / Grid;
         if (steps < 0) continue;
+        // Along a hall things stand anywhere, not only in its corners.
+        const int32_t first = f.rooms[size_t(room)].type == RoomType::Hall ? int32_t(rng.below(uint32_t(steps + 1))) : -1;
         const int32_t straight = !seat ? 0 : std::clamp((alongX(s) ? seat->box.x0 + seat->box.x1 - 2 * c.x0 : seat->box.y0 + seat->box.y1 - 2 * c.y0) / 2 - width / 2, 0, steps * Grid) / Grid;
         for (int32_t k = 0; k <= (seat ? 2 * steps + 1 : steps); ++k) {
-            const int32_t at = seat ? straight + (k % 2 ? -(k + 1) / 2 : k / 2) : k % 2 ? steps - k / 2 : k / 2;
+            const int32_t at = seat ? straight + (k % 2 ? -(k + 1) / 2 : k / 2) : first >= 0 ? (first + k) % (steps + 1) : k % 2 ? steps - k / 2 : k / 2;
             if (at < 0 || at > steps) continue;
             const int32_t along = at * Grid;
             Furniture item = against(room, type, c, s, along);

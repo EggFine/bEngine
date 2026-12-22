@@ -20,7 +20,7 @@ void Builder::face(Surface surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::
         Group& g = groups_[level_][size_t(surface)];
         const auto base = uint32_t(g.vertices.size());
         for (const glm::vec3& p : corners) {
-            Vertex v{p, normal, glm::vec4(tint, 1)};
+            Vertex v{p, normal, glm::vec4(tint, cover)};
             v.uv = {glm::dot(p, right), -glm::dot(p, up)};
             v.tangent = glm::vec4(right, 1);
             v.uv1 = v.uv;

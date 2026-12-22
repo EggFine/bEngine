@@ -13,6 +13,7 @@ inline constexpr float Waist = metres(StairWaist), Beam = metres(StairBeam), Bea
 } // namespace
 
 int32_t plinth(const Building& b) {
+    if (raised(b)) return Raised;
     for (const Staircase& s : staircases(b))
         if (s.sunken) return s.sunken;
     // A step up from the street keeps the rain out.

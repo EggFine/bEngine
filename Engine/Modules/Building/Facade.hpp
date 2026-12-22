@@ -104,6 +104,13 @@ struct Manner {
 };
 Manner manner(const Building&);
 void hangServices(Fitter&, const Manner&);
+// What only public buildings have: a porch at the main door, steps to the
+// other doors, and ribs or ledges as their cladding wants them.
+bool porch(Fitter&, const Face&, int32_t door);
+void climbs(Fitter&);
+void ribs(Fitter&);
+// The straight fronts of a storey, their pieces joined into one.
+std::vector<Face> fronts(const Fitter&, int32_t floor);
 void topOut(Fitter&, const Manner&);
 void dress(Fitter&, const Manner&, int32_t household);
 

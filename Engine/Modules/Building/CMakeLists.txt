@@ -26,6 +26,7 @@ add_library(bEngineBuilding STATIC EXCLUDE_FROM_ALL
     Facade.cpp
     Exterior.cpp
     Services.cpp
+    Front.cpp
     Wear.cpp
     CheckExterior.cpp
     View.cpp)

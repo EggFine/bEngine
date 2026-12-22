@@ -14,9 +14,10 @@ enum Kind : int32_t { WallPiece = 1, SlabPiece, BlockPiece, MassPiece };
 Library::Key key(const WallSpec& w) {
     Library::Key k{WallPiece, w.length, w.thickness, w.height, w.capStart, w.capEnd, w.stepStart, w.stepEnd, w.coping, w.copingStart, w.copingEnd,
                    w.facadeOnly};
+    k.insert(k.end(), {w.shade, w.railLow, w.railHigh, w.post});
     for (const WallSpec::Face& f : w.faces)
-        k.insert(k.end(), {f.base, f.start, f.end, f.band, int32_t(f.surface), int32_t(f.low)});
-    for (const Hole& h : w.holes) k.insert(k.end(), {h.offset, h.width, h.bottom, h.top, h.closed});
+        k.insert(k.end(), {f.base, f.start, f.end, f.band, int32_t(f.surface), int32_t(f.low), f.glassFrom, f.glassTo});
+    for (const Hole& h : w.holes) k.insert(k.end(), {h.offset, h.width, h.bottom, h.top, h.closed + 2 * h.pane});
     return k;
 }
 
@@ -28,13 +29,15 @@ WallSpec reversed(const WallSpec& w) {
     std::swap(r.capStart, r.capEnd);
     std::swap(r.stepStart, r.stepEnd);
     std::swap(r.copingStart, r.copingEnd);
+    if (w.post >= 0) r.post = ((w.length - w.post) % PostPitch + PostPitch) % PostPitch;
     for (Hole& h : r.holes) h.offset = w.length - h.offset - h.width;
     std::ranges::sort(r.holes, {}, &Hole::offset);
     return r;
 }
 
 // The two faces, with every hole or, from far away, only with those that stand open.
-void faces(Builder& b, const WallSpec& w, float top, bool far) {
+void faces(Builder& b, const WallSpec& w, float top, int level) {
+    const bool far = level == 2;
     const float half = metres(w.length) * .5f, t = metres(w.thickness) * .5f;
     for (int side = 0; side < 2; ++side) {
         const WallSpec::Face& f = w.faces[size_t(side)];
@@ -51,13 +54,56 @@ void faces(Builder& b, const WallSpec& w, float top, bool far) {
             cuts.push_back({x0, metres(h.bottom) - base, x1, metres(h.top) - base});
         }
         const float band = f.band == INT32_MIN ? -1.f : metres(f.band) - base;
-        b.panel(f.surface, f.low, band, {left, base, s * t}, X * s, Y, width, top - base, cuts);
+        const glm::vec3 foot{left, base, s * t};
+        if (f.glassTo <= f.glassFrom) {
+            b.panel(f.surface, f.low, band, foot, X * s, Y, width, top - base, cuts);
+            continue;
+        }
+        // In three rows, of which the middle one is glass.
+        const float rows[] = {0, metres(f.glassFrom) - base, std::min(metres(f.glassTo), top) - base, top - base};
+        for (int k = 0; k < 3; ++k) {
+            if (rows[k + 1] - rows[k] < 1e-4f) continue;
+            std::vector<Cut> own = cuts;
+            for (Cut& c : own) c.y0 -= rows[k], c.y1 -= rows[k];
+            std::erase_if(own, [&](const Cut& c) { return c.y1 <= 0 || c.y0 >= rows[k + 1] - rows[k]; });
+            if (k == 1) b.paint(shade(w.shade).pane);
+            b.panel(k == 1 ? Surface::Pane : f.surface, f.low, band - rows[k], foot + Y * rows[k], X * s, Y, width, rows[k + 1] - rows[k], own);
+            b.paint(glm::vec4(1));
+        }
+        if (w.post < 0) continue;
+        // The grid that holds the glass, a little proud of it. From far away
+        // one strip takes up as much of the view.
+        const float proud = .045f, post = .05f, rail = .06f, grid = metres(PostPitch);
+        const bool was = std::exchange(b.solid, false);
+        const auto bar = [&](float x0, float y0, float x1, float y1) {
+            const glm::vec3 p = foot + X * (s * x0) + Y * y0, q = foot + X * (s * x1) + Y * y1 + Z * (s * proud);
+            const bool tall = y1 - y0 > x1 - x0;
+            if (level) b.quad(Surface::WindowFrame, p + Z * (s * proud), X * s, Y, x1 - x0, y1 - y0);
+            else b.box(Surface::WindowFrame, glm::min(p, q), glm::max(p, q), (s > 0 ? Builder::Front : Builder::Back) | (tall ? Builder::Left | Builder::Right : Builder::Top | Builder::Bottom));
+        };
+        const float from = std::max(0.f, metres(f.glassFrom) - base), high = top - base;
+        if (far) {
+            const float share = 2 * rail + (high - from) * post / grid;
+            bar(0, std::max(from, metres(w.railLow) - base - share), width, std::max(from, metres(w.railLow) - base - share) + share);
+        } else {
+            for (const int32_t y : {w.railLow, w.railHigh}) bar(0, metres(y) - base - rail * .5f, width, metres(y) - base + rail * .5f);
+            for (float at = -half + metres(w.post); at < half; at += grid) {
+                const float x = side ? left - at : at - left;
+                if (x < post || x > width - post) continue;
+                // Down to a door, if there is one.
+                float over = from;
+                for (const Hole& h : w.holes)
+                    if (!h.pane && at > -half + metres(h.offset) - post && at < -half + metres(h.offset + h.width) + post) over = std::max(over, metres(h.top) - base);
+                bar(x - post * .5f, over, x + post * .5f, high);
+            }
+        }
+        b.solid = was;
     }
 }
 
 void build(Builder& b, const WallSpec& w) {
     const float half = metres(w.length) * .5f, t = metres(w.thickness) * .5f, top = metres(w.height);
-    faces(b, w, top, false);
+    faces(b, w, top, 0);
     // The faces of the openings, each half made of what its side of the wall is.
     for (const Hole& h : w.holes) {
         const float x0 = -half + metres(h.offset), x1 = x0 + metres(h.width), y0 = metres(h.bottom), y1 = metres(h.top);
@@ -102,9 +148,10 @@ void build(Builder& b, const WallSpec& w) {
     if (w.faces[0].surface != Surface::Facade && w.faces[1].surface != Surface::Facade) return;
     // From far away plain sheets, as high as the wall with its coping.
     const float high = top + (w.coping ? metres(CopingHeight) : 0);
-    b.same(NearError);
+    if (w.post < 0) b.same(NearError);
+    else b.plainer(NearError), faces(b, w, high, 1), caps(high, true);
     b.plainer(WallError);
-    faces(b, w, high, true);
+    faces(b, w, high, 2);
     caps(high, true);
 }
 

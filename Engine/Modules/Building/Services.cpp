@@ -14,17 +14,6 @@ namespace {
 
 inline constexpr int32_t PipeWidth = 110, PipeNear = 20, PipeFar = 140;
 
-// The straight fronts of a storey, their pieces joined into one.
-std::vector<Face> fronts(const Fitter& fitter, int32_t floor) {
-    std::vector<Face> all(fitter.walls(floor).begin(), fitter.walls(floor).end()), out;
-    std::ranges::sort(all, {}, [](const Face& k) { return std::tuple(k.out, k.at, k.from); });
-    for (const Face& k : all) {
-        if (!out.empty() && out.back().along(k) && out.back().to == k.from) out.back().to = k.to;
-        else out.push_back(k);
-    }
-    return out;
-}
-
 // A pipe down every storey of a front at one place along it, or nothing.
 bool pipe(Fitter& fitter, const Face& front, int32_t at) {
     const Building& b = fitter.building;
@@ -83,6 +72,7 @@ void canopies(Fitter& fitter, const Manner& m) {
             x.bottom = ground.elevation + size::HomeDoorHeight + (concrete ? 150 : 100), x.top = x.bottom + (concrete ? SlabThickness : 250);
             const int32_t from = k.from + d.offset, to = from + d.width;
             if (b.framed && d.width >= 2000) {
+                if (porch(fitter, k, i)) continue;
                 // Right across the entrance hall, over its glass.
                 x.bottom = ground.elevation + ground.height - 700, x.top = x.bottom + SlabThickness;
                 for (const int32_t reach : {3000, 2400, 1800, 1200, 800}) {
@@ -201,7 +191,7 @@ void trim(Fitter& fitter, const Manner& m) {
     const Floor& f = b.floors[size_t(last)];
     for (const Face& k : foremost(b, fronts(fitter, last))) {
         if (k.to - k.from < 3000) continue;
-        const int32_t width = std::min(3600, (k.to - k.from) * 3 / 5 / Grid * Grid), middle = (k.from + k.to) / 2;
+        const int32_t width = std::min(b.kind == Kind::Office ? 9000 : 3600, (k.to - k.from) * 3 / 5 / Grid * Grid), middle = (k.from + k.to) / 2;
         x.type = Fixture::Crest, x.style = uint8_t(rng.below(3)), x.floor = last, x.source = k.wall, x.facing = k.out;
         x.box = k.box(middle - width / 2, middle + width / 2, -f.walls[size_t(k.wall)].thickness - 15, 15);
         x.bottom = f.elevation + f.height, x.top = x.bottom + ParapetHeight + 100 * rng.range(5, 11);
@@ -235,10 +225,25 @@ struct Terrace {
     }
 
     void heads(const Manner& m) {
+        // An office has its machine room over all its lifts, and the tank room
+        // on that where it is large. The stairs beside them lead out on the roof.
+        Rect plant;
+        if (b.kind == Kind::Office) {
+            const auto join = [&](const Rect& o) {
+                plant = plant.empty() ? o : Rect{std::min(plant.x0, o.x0), std::min(plant.y0, o.y0), std::max(plant.x1, o.x1), std::max(plant.y1, o.y1)};
+            };
+            for (const Room& r : f.rooms)
+                if (r.type == RoomType::Lift) join(r.box);
+            Fitting x;
+            x.type = Fixture::StairHead, x.style = style::Plant, x.facing = b.front;
+            x.host = Host::Roof, x.floor = floor, x.source = under(plant), x.box = plant;
+            x.bottom = level, x.top = level + (floor >= 12 ? 7200 : 5400);
+            if (!m.heads || x.source < 0 || !fitter.put(x)) plant = {};
+        }
         for (int32_t i = 0; i < int32_t(f.rooms.size()); ++i) {
             const Room& r = f.rooms[size_t(i)];
             const bool lift = r.type == RoomType::Lift;
-            if ((r.type != RoomType::Stair && !lift) || !m.heads) continue;
+            if ((r.type != RoomType::Stair && !lift) || !m.heads || !intersect(r.box, plant).empty()) continue;
             if (!lift && std::ranges::find(b.roofStairs, i) != b.roofStairs.end()) continue; // It is a real one.
             // A straight stair along a whole side wall comes up at its far
             // end, one that doubles back where it began.
@@ -291,7 +296,7 @@ struct Terrace {
 
     void tanks(const Manner& m) {
         if (!m.tanks) return;
-        const bool large = m.tank == style::Concrete, tower = b.kind == Kind::Tower;
+        const bool large = m.tank == style::Concrete, tower = b.kind == Kind::Tower || b.kind == Kind::Office;
         const int32_t w = large ? (tower ? 3600 : 2600) : m.tank == style::Upright ? 1200 : 1800, d = large ? (tower ? 3000 : 2200) : 1200;
         const int32_t high = large ? (tower ? 3000 : 2300) : m.tank == style::Upright ? 2200 : 1700;
         // One for each stair of an estate block, one for a house.
@@ -364,9 +369,12 @@ void hangServices(Fitter& fitter, const Manner& m) {
         }
     }
     canopies(fitter, m);
+    climbs(fitter);
+    ribs(fitter);
     signs(fitter, m);
     trim(fitter, m);
-    pipes(fitter);
+    // Rain runs down inside behind glass and ledges.
+    if (!curtain(b.cladding) && b.cladding != Cladding::Strips) pipes(fitter);
 }
 
 void topOut(Fitter& fitter, const Manner& m) {

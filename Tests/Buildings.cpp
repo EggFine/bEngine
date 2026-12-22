@@ -215,7 +215,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x8041bd66256328bb;
+    constexpr uint64_t expected = 0xb6ba51e5888732aa;
     std::printf("Digest of 16 walk-ups, 8 self-built houses, 4 shophouses, 4 towers and 4 offices: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -537,6 +537,29 @@ void exteriors() {
     }
 }
 
+// Offices of all heights and facades, each with what belongs to it.
+void offices() {
+    std::array<int32_t, size_t(Cladding::Count)> clad{};
+    int32_t low = 0, high = 0;
+    for (uint64_t seed = 1; seed <= 80; ++seed) {
+        const Building b = generate({{420 * Grid, 320 * Grid, bit(Side::Front)}, Kind::Office, seed, seed * 7});
+        const std::vector<Fitting> all = exterior(b);
+        const auto count = [&](Fixture type) { return std::ranges::count(all, type, &Fitting::type); };
+        const std::string which = std::format("office {}, {}, {} storeys", seed, name(b.cladding), size_t(b.top() + 1));
+        check(b.cladding == cladding(b.request), "Known beforehand: " + which);
+        ++clad[size_t(b.cladding)], low += size_t(b.top() + 1) <= 5, high += size_t(b.top() + 1) >= 13;
+        check(count(Fixture::StairHead) > 0, "Machine room on " + which);
+        check(count(Fixture::Porch) == 1, "Porch of " + which);
+        check(b.cladding != Cladding::Piers || count(Fixture::Pier) >= (b.top() + 1) * 4, "Piers of " + which);
+        check(b.cladding != Cladding::Strips || count(Fixture::Band) >= (b.top() + 1) - 1, "Ledges of " + which);
+        check(curtain(b.cladding) == (count(Fixture::AirConditioner) == 0) || size_t(b.top() + 1) > 12, "Air conditioning of " + which);
+        if (!raised(b)) continue;
+        for (const int32_t e : b.entrances) check(std::ranges::any_of(all, [&](const Fitting& x) { return x.type == Fixture::Steps && x.source == e; }), "Steps to every door of " + which);
+    }
+    for (size_t k = 0; k < clad.size(); ++k) check(clad[k] > 0, std::format("No office is {}", name(Cladding(k))));
+    check(low >= 8 && high >= 8, std::format("Low and high offices: {} and {} of 80", low, high));
+}
+
 int32_t flatsPerLanding(const Building& b) {
     int32_t stairs = 0, flats = 0;
     for (const Room& r : b.floors[0].rooms) stairs += r.type == RoomType::Stair;
@@ -586,7 +609,8 @@ int plans(const std::filesystem::path& dir) {
         {"tower_three_flats", Kind::Tower, {240 * Grid, 250 * Grid, bit(Side::Front)}, [](const Building& b) { return b.floors.size() <= 18; }},
         {"office_slab", Kind::Office, {420 * Grid, 200 * Grid, bit(Side::Front)}, [](const Building& b) { return !hasShop(b); }},
         {"office_slab_shops", Kind::Office, {520 * Grid, 190 * Grid, bit(Side::Front)}, [](const Building& b) { return hasShop(b); }},
-        {"office_block", Kind::Office, {400 * Grid, 330 * Grid, bit(Side::Front)}, [](const Building& b) { return b.floors.size() > 11; }},
+        {"office_block", Kind::Office, {400 * Grid, 330 * Grid, bit(Side::Front)}, [](const Building& b) { return b.top() >= 12; }},
+        {"office_small", Kind::Office, {420 * Grid, 300 * Grid, bit(Side::Front)}, [](const Building& b) { return b.top() < 4; }},
         {"shophouse_three_rows", Kind::Shophouse, {70 * Grid, 125 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
         {"shophouse_shallow", Kind::Shophouse, {55 * Grid, 100 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
     };
@@ -620,6 +644,7 @@ int main(int argc, char** argv) {
                 if (const Report rep = anywhere(kind, 150); rep.total()) check(false, "Hard rule broken on an arbitrary plot, " + rep.first);
             determinism();
             orientation();
+            offices();
             std::puts("The quick building tests passed");
             return 0;
         }
@@ -637,6 +662,7 @@ int main(int argc, char** argv) {
         breakages();
         misfits();
         exteriors();
+        offices();
         determinism();
         orientation();
         parts();
