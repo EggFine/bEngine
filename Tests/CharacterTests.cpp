@@ -240,6 +240,9 @@ void testShared(){
     m.reset({0,0,rests+1.5f},0);
     go({{0,1}},1.5f);
     check(world->pose(crate).position.z>rests-.05f,"too weak to push the crate",world->pose(crate).position.z-rests);
+    // A view over the shoulder is told of the large and passes by the small.
+    const auto across=[&](float small){const auto at=world->pose(crate).position;return m.sweep(at+glm::vec3(2,0,0),at-glm::vec3(2,0,0),.1f,small).fraction;};
+    check(across(0)<1&&across(.5f)<1&&across(.7f)==1,"a sweep passes by small things if asked to",across(.7f));
     // A can is kicked aside and slows nobody.
     const auto can=world->add({.shape=Shape::cylinder(.04f,.06f),.material=ph::materials::metal,.mass=.2f,.role=ph::Role::Loose,.tag=5,.position={-6,.06f,-1.5f},.asleep=true});
     m.reset({-6,0,0},0);
@@ -256,6 +259,7 @@ void testShared(){
     m.reset({6.9f,0,0},0);
     go({{0,1}},1.5f);
     check(m.state().feet.z>-1.75f&&std::abs(world->hinge(door).angle)<.02f,"a locked door stops the character",m.state().feet.z);
+    check(m.sweep({6.9f,1,0},{6.9f,1,-4},.1f,5).fraction<1,"and any sweep",0);
     const int other=m.addAgent({6.9f,0,-3.5f},0);
     for(int i=0;i<90;++i){m.moveAgent(other,1./60,{0,1.4f},3.14159f);m.update(1./60,{});world->update(1./60);}
     check(m.agent(other).feet.z<-2.25f,"and an agent on the other side",m.agent(other).feet.z);

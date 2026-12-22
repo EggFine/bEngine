@@ -2,6 +2,7 @@
 #include "Modules/Physics/Scene.hpp"
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
@@ -47,6 +48,14 @@ struct Piece {
 };
 }
 namespace {
+// Leaves out what can be moved about and has no side longer than `small`.
+struct Large final : BodyFilter {
+    explicit Large(float small):small(small){}
+    bool ShouldCollideLocked(const Body& b) const override{
+        return small<=0||b.GetObjectLayer()!=physics::layer::solid||b.GetShape()->GetLocalBounds().GetSize().ReduceMax()>small;
+    }
+    float small;
+};
 // In a shared world. Jolt pushes with the whole strength at every contact and
 // every pass of its solver, so that a child could shift a wardrobe. Here one
 // step is one push, shared by all that is in the way.
@@ -127,7 +136,7 @@ struct Motor::Impl {
             scene.GetDefaultBroadPhaseLayerFilter(obstacles),scene.GetDefaultLayerFilter(obstacles));
         return !hit.HadHit();
     }
-    Sweep sweep(glm::vec3 from,glm::vec3 to,float r) const {
+    Sweep sweep(glm::vec3 from,glm::vec3 to,float r,float small=0) const {
         const auto delta=to-from;
         const float length=glm::length(delta);
         if(length<.0001f)return {1,to};
@@ -136,7 +145,7 @@ struct Motor::Impl {
         RShapeCast cast(&sphere,Vec3::sReplicate(1.f),RMat44::sTranslation(j(from)),j(delta));
         ClosestHitCollisionCollector<CastShapeCollector> hit;
         scene.GetNarrowPhaseQuery().CastShape(cast,castSettings(),RVec3::sZero(),hit,
-            scene.GetDefaultBroadPhaseLayerFilter(obstacles),scene.GetDefaultLayerFilter(obstacles));
+            scene.GetDefaultBroadPhaseLayerFilter(obstacles),scene.GetDefaultLayerFilter(obstacles),Large(small));
         if(!hit.HadHit())return {1,to};
         const auto n=-hit.mHit.mPenetrationAxis.NormalizedOr(Vec3(0,-1,0));
         return {std::max(0.f,hit.mHit.mFraction-.025f/length),g(hit.mHit.mContactPointOn2),g(n)};
@@ -891,7 +900,7 @@ void Motor::moveAgent(int id,double dt,glm::vec2 wanted,float facing){
     x.show(a.outline,p.feet,1.7f*a.stature,0);
 }
 const Motion& Motor::agent(int id) const {return impl->agents.at(size_t(id))->state;}
-Sweep Motor::sweep(glm::vec3 from,glm::vec3 to,float r) const {return impl->sweep(from,to,r);}
+Sweep Motor::sweep(glm::vec3 from,glm::vec3 to,float r,float small) const {return impl->sweep(from,to,r,small);}
 unsigned Motor::impact(uint32_t key,glm::vec3 point,glm::vec3 direction,float reach,float energy){
     if(reach<=0||energy<=0||glm::length(direction)<1e-5f)return 0;
     auto& api=impl->scene.GetBodyInterface();

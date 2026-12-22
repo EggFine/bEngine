@@ -161,7 +161,9 @@ public:
     // The same way over things as for the character. Until it is over, moveAgent only passes the time.
     bool vaultAgent(int id,const Vault&);
     void setAgentStrength(int id,float newtons);
-    Sweep sweep(glm::vec3 from,glm::vec3 to,float radius) const;
+    // Passes by bodies that can be moved about and are nowhere longer than
+    // `small` metres, as a camera should. Doors and level geometry always count.
+    Sweep sweep(glm::vec3 from,glm::vec3 to,float radius,float small=0) const;
     // Damage falls off with the distance from the impact to each oriented piece.
     unsigned impact(uint32_t region,glm::vec3 point,glm::vec3 direction,float reach,float energy);
     Fragment fragment(uint32_t region,size_t index) const;
