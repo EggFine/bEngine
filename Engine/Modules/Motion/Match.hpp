@@ -87,7 +87,8 @@ private:
 struct PlayerSettings {
     float interval = .1f;       // Seconds between searches.
     float halfLife = .09f;      // Of the difference after a jump.
-    float loyalty = .12f;       // A jump must be cheaper than staying by this share.
+    float loyalty = .12f;       // A jump must be cheaper than staying by this share,
+    float worth = 0;            // and by this much. Where the clip fits well, some other frame always fits a little better.
     float minimumStay = .2f;    // Seconds to stay after a jump unless the path changes abruptly.
     float slowest = .8f, fastest = 1.25f; // Limits of matching the clip's pace to the real one.
 };

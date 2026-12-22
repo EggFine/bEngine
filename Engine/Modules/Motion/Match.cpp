@@ -316,7 +316,7 @@ void Player::update(const Library& library, const Database& database, const Path
         const bool stay = !first && !ending && (clips[size_t(playing)].tags & tags) && (!travelling || database.travels(current));
         const float here = stay ? database.cost(query, current) : std::numeric_limits<float>::max();
         const float loyalty = sinceJump < settings.minimumStay ? .5f : settings.loyalty;
-        float best = stay ? here * (1 - loyalty) : here;
+        float best = stay ? std::min(here * (1 - loyalty), here - settings.worth) : here;
         const auto look = [&](bool moving) {
             return first ? database.begin(path, tags, moving) : database.search(query, tags, best, moving);
         };
