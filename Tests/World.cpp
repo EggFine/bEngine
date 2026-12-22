@@ -890,6 +890,31 @@ void villages() {
     for (size_t k = 0; k < a.size(); ++k) check(*a[k] == *b[k], "A village plot differs when generated alone");
 }
 
+// The roads of a place alone are those `linksNear` finds around it.
+void roadsOf() {
+    Generator all(Seed);
+    int64_t places = 0, roads = 0;
+    double slowest = 0;
+    for (int64_t cell = 0; cell < 49; ++cell)
+        for (const Settlement& s : all.settlements(cell % 7 * 2 - 6, cell / 7 * 2 - 6)) {
+            Generator fresh(Seed);
+            const auto start = std::chrono::steady_clock::now();
+            const std::vector<const Link*> found = fresh.roadsOf(s);
+            slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+            int64_t expected = 0;
+            for (const Link* l : all.linksNear(s.gx - 150000, s.gz - 150000, s.gx + 150000, s.gz + 150000)) {
+                if (l->kind == LinkKind::Rail || (l->from != s.key() && l->to != s.key())) continue;
+                ++expected;
+                const auto same = std::ranges::find_if(found, [&](const Link* o) { return o->kind == l->kind && o->from == l->from && o->to == l->to; });
+                check(same != found.end() && (*same)->points == l->points, "A road of a place is missing or differs when asked for alone");
+            }
+            check(expected == int64_t(found.size()), "A place has a road it should not have");
+            ++places, roads += expected;
+        }
+    std::printf("Roads of %lld places asked for alone: %lld, the slowest %.0f ms from nothing\n", (long long)places, (long long)roads, slowest);
+    check(places > 10 && roads > places, "Too few places to tell");
+}
+
 void determinism() {
     Digest d;
     Generator g(Seed);
@@ -1272,6 +1297,7 @@ int main(int argc, char** argv) {
         timed("rivers", rivers);
         timed("links", links);
         timed("junctions", junctions);
+        timed("roads_of", roadsOf);
         timed("urban", urban);
         timed("suburbs", suburbs);
         timed("villages", villages);

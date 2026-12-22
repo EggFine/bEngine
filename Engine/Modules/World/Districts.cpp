@@ -107,12 +107,10 @@ void Generator::latticeNode(int64_t i, int64_t j, int64_t& x, int64_t& z) {
     z = j * SuperblockSize + rng.range(-int32_t(jitter), int32_t(jitter));
 }
 
-// One cell of the arterial lattice, decided block by block: the blocks whose
-// middle is built up and dry could stand. Blocks that touch form a group.
-const Generator::Plan& Generator::plan(int64_t i, int64_t j) {
+const Generator::Ward& Generator::ward(int64_t i, int64_t j) {
     const uint64_t key = cellKey(i, j);
-    if (const auto it = plans_.find(key); it != plans_.end()) return it->second;
-    Plan d;
+    if (const auto it = wards_.find(key); it != wards_.end()) return it->second;
+    Ward d;
     for (int k = 0; k < 4; ++k) latticeNode(i + (k == 1 || k == 2), j + (k >= 2), d.x[size_t(k)], d.z[size_t(k)]);
     // Look for built-up land at the middle first, then around it.
     const Town* owner = nullptr;
@@ -128,8 +126,19 @@ const Generator::Plan& Generator::plan(int64_t i, int64_t j) {
         const int64_t rise = std::abs(int64_t(sample(d.x[n], d.z[n]).height) - sample(d.x[a], d.z[a]).height);
         if (rise * 1000 > int64_t(StreetGrade) * apart(d.x[a], d.z[a], d.x[n], d.z[n]) * 10) owner = nullptr;
     }
-    if (!owner) return plans_.emplace(key, std::move(d)).first->second;
-    d.settlement = owner->at.key(), d.cx = owner->at.gx, d.cz = owner->at.gz, d.radius = owner->at.radius;
+    if (owner) d.owned = true, d.settlement = owner->at.key(), d.cx = owner->at.gx, d.cz = owner->at.gz, d.radius = owner->at.radius;
+    return wards_.emplace(key, d).first->second;
+}
+
+// One cell of the arterial lattice, decided block by block: the blocks whose
+// middle is built up and dry could stand. Blocks that touch form a group.
+const Generator::Plan& Generator::plan(int64_t i, int64_t j) {
+    const uint64_t key = cellKey(i, j);
+    if (const auto it = plans_.find(key); it != plans_.end()) return it->second;
+    const Ward& own = ward(i, j);
+    Plan d;
+    d.region = own.region, d.settlement = own.settlement, d.cx = own.cx, d.cz = own.cz, d.radius = own.radius, d.x = own.x, d.z = own.z;
+    if (!own.owned) return plans_.emplace(key, std::move(d)).first->second;
 
     const urban::Style& look = urban::style(d.region);
     const int64_t ox = i * SuperblockSize, oz = j * SuperblockSize; // Local origin.
@@ -338,25 +347,36 @@ const Generator::District& Generator::district(int64_t i, int64_t j) {
     return districts_.emplace(key, std::move(d)).first->second;
 }
 
+namespace {
+
+bool within(const std::array<int64_t, 4>& x, const std::array<int64_t, 4>& z, int64_t gx, int64_t gz) {
+    for (size_t e = 0; e < 4; ++e) {
+        const size_t n = (e + 1) % 4;
+        if ((x[n] - x[e]) * (gz - z[e]) - (z[n] - z[e]) * (gx - x[e]) < 0) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool Generator::Ward::holds(int64_t gx, int64_t gz) const { return within(x, z, gx, gz); }
+
+bool Generator::wardAt(int64_t gx, int64_t gz, int64_t& i, int64_t& j) {
+    const int64_t ni = floorDiv(gx, SuperblockSize), nj = floorDiv(gz, SuperblockSize);
+    // The jittered cell that holds the point is the nominal one or beside it.
+    for (const int k : {4, 1, 3, 5, 7, 0, 2, 6, 8})
+        if (i = ni + k % 3 - 1, j = nj + k / 3 - 1; ward(i, j).holds(gx, gz)) return true;
+    return false;
+}
+
 // The standing block a point lies in, if any. Blocks reach to the middle of
 // the streets around them.
 const Generator::District* Generator::blockAt(int64_t gx, int64_t gz, size_t& block) {
-    const int64_t ni = floorDiv(gx, SuperblockSize), nj = floorDiv(gz, SuperblockSize);
-    const auto within = [&](const std::array<int64_t, 4>& x, const std::array<int64_t, 4>& z) {
-        for (size_t e = 0; e < 4; ++e) {
-            const size_t n = (e + 1) % 4;
-            if ((x[n] - x[e]) * (gz - z[e]) - (z[n] - z[e]) * (gx - x[e]) < 0) return false;
-        }
-        return true;
-    };
-    // The jittered cell that holds the point is the nominal one or beside it.
-    for (const int k : {4, 1, 3, 5, 7, 0, 2, 6, 8}) {
-        const District& d = district(ni + k % 3 - 1, nj + k / 3 - 1);
-        if (!within(d.x, d.z)) continue;
-        for (block = 0; block < d.blocks.size(); ++block)
-            if (within(d.blocks[block].x, d.blocks[block].z)) return &d;
-        return nullptr;
-    }
+    int64_t i, j;
+    if (!wardAt(gx, gz, i, j) || !ward(i, j).owned) return nullptr;
+    const District& d = district(i, j);
+    for (block = 0; block < d.blocks.size(); ++block)
+        if (within(d.blocks[block].x, d.blocks[block].z, gx, gz)) return &d;
     return nullptr;
 }
 
@@ -366,9 +386,13 @@ bool Generator::built(int64_t gx, int64_t gz) {
 }
 
 bool Generator::foreign(int64_t gx, int64_t gz, uint64_t a, uint64_t b) {
+    // Most points a road tries lie in open country or in the towns it joins.
+    // Neither needs the blocks there.
+    int64_t i, j;
+    if (!wardAt(gx, gz, i, j)) return false;
+    const Ward& w = ward(i, j);
     size_t block;
-    const District* d = blockAt(gx, gz, block);
-    return d && d->settlement != a && d->settlement != b;
+    return w.owned && w.settlement != a && w.settlement != b && blockAt(gx, gz, block);
 }
 
 bool Generator::nearestStreet(int64_t& gx, int64_t& gz, uint64_t settlement) {

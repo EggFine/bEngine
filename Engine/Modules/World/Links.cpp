@@ -3,7 +3,11 @@
 #include "Modules/World/World.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <future>
 #include <iterator>
+#include <memory>
+#include <thread>
 
 namespace be::world {
 namespace {
@@ -152,8 +156,10 @@ std::vector<LinkPoint> Generator::throughTowns(const std::vector<LinkPoint>& lin
     return out;
 }
 
+uint64_t Generator::routeKey(const Pair& p) { return det::child(det::child(p.a.key, p.b.key), uint64_t(p.kind)); }
+
 const Link& Generator::routed(const Pair& p) {
-    const uint64_t key = det::child(det::child(p.a.key, p.b.key), uint64_t(p.kind));
+    const uint64_t key = routeKey(p);
     if (const auto it = routes_.find(key); it != routes_.end()) return it->second;
     Link l;
     l.kind = p.kind;
@@ -195,34 +201,127 @@ std::vector<const Link*> Generator::links(ChunkPos c) {
     return linksNear(x0, z0, x0 + ChunkSize, z0 + ChunkSize);
 }
 
-std::vector<const Link*> Generator::linksNear(int64_t x0, int64_t z0, int64_t x1, int64_t z1) {
-    // A line starts at most its length and what it may stray away, plus the
-    // rectangle itself.
+// Region cells whose links could reach a rectangle. A line starts at most its
+// length and what it may stray away, plus the rectangle itself.
+template<class F> void Generator::cellsNear(const Rect& at, F&& each) {
     const auto cells = [&](LinkKind k) {
         const int64_t length = Longest[int(k)];
-        return int((length + stray(0, 0, length, 0) + std::max(x1 - x0, z1 - z0)) / RegionCell) + 2;
+        return int((length + stray(0, 0, length, 0) + std::max(at.x1 - at.x0, at.z1 - at.z0)) / RegionCell) + 2;
     };
     const int near = cells(LinkKind::Rural), far = cells(LinkKind::Highway), r = cells(LinkKind::Rail);
-    const int64_t cx = floorDiv(x0, RegionCell), cz = floorDiv(z0, RegionCell);
-    std::vector<const Link*> out;
+    const int64_t cx = floorDiv(at.x0, RegionCell), cz = floorDiv(at.z0, RegionCell);
     for (int64_t z = cz - r; z <= cz + r; ++z)
         for (int64_t x = cx - r; x <= cx + r; ++x) {
             // Beyond the reach of the shorter networks only the ones that
             // span so far can matter.
             const int off = int(std::max(std::abs(x - cx), std::abs(z - cz)));
             const Region here = site(x, z).region;
-            if (off > near && !(off <= far ? mayHold(LinkKind::Highway, here) : mayHold(LinkKind::Rail, here))) continue;
-            for (const Pair& p : pairs(x, z)) {
-                // Route only the pairs whose line could reach the chunk.
-                const int64_t m = stray(p.a.gx, p.a.gz, p.b.gx, p.b.gz);
-                if (std::min(p.a.gx, p.b.gx) - m > x1 || std::max(p.a.gx, p.b.gx) + m < x0 ||
-                    std::min(p.a.gz, p.b.gz) - m > z1 || std::max(p.a.gz, p.b.gz) + m < z0)
-                    continue;
-                const Link& l = routed(p);
-                if (l.minX <= x1 && l.maxX >= x0 && l.minZ <= z1 && l.maxZ >= z0) out.push_back(&l);
-            }
+            if (off <= near || (off <= far ? mayHold(LinkKind::Highway, here) : mayHold(LinkKind::Rail, here))) each(x, z);
         }
+}
+
+// Whether the line of a pair could reach a rectangle.
+bool Generator::reaches(const Pair& p, const Rect& at) {
+    const int64_t m = stray(p.a.gx, p.a.gz, p.b.gx, p.b.gz);
+    return std::min(p.a.gx, p.b.gx) - m <= at.x1 && std::max(p.a.gx, p.b.gx) + m >= at.x0 && std::min(p.a.gz, p.b.gz) - m <= at.z1 &&
+           std::max(p.a.gz, p.b.gz) + m >= at.z0;
+}
+
+std::vector<const Link*> Generator::linksNear(int64_t x0, int64_t z0, int64_t x1, int64_t z1) {
+    const Rect at{x0, z0, x1, z1};
+    std::vector<const Link*> out;
+    bool ready = false;
+    const auto prepare = [&] {
+        constexpr int64_t Beyond = 300 * Metre; // Those the next chunks need come along.
+        const Rect wider{x0 - Beyond, z0 - Beyond, x1 + Beyond, z1 + Beyond};
+        std::vector<CellPos> cells;
+        cellsNear(at, [&](int64_t x, int64_t z) { cells.push_back({x, z}); });
+        ahead(cells, [&](const Pair& p) { return reaches(p, wider); });
+        ready = true;
+    };
+    cellsNear(at, [&](int64_t x, int64_t z) {
+        if (!ready && !pairs_.contains(cellKey(x, z))) prepare();
+        for (const Pair& p : pairs(x, z)) {
+            if (!reaches(p, at)) continue;
+            if (!ready && !routes_.contains(routeKey(p))) prepare();
+            const Link& l = routed(p);
+            if (l.minX <= x1 && l.maxX >= x0 && l.minZ <= z1 && l.maxZ >= z0) out.push_back(&l);
+        }
+    });
     return out;
+}
+
+std::vector<const Link*> Generator::roadsOf(const Settlement& s) {
+    const uint64_t key = s.key();
+    const int near = reach(LinkKind::Rural), far = member(LinkKind::Highway, s.kind) ? reach(LinkKind::Highway) : near;
+    std::vector<CellPos> cells;
+    for (int64_t z = s.cellZ - far; z <= s.cellZ + far; ++z)
+        for (int64_t x = s.cellX - far; x <= s.cellX + far; ++x)
+            if (std::max(std::abs(x - s.cellX), std::abs(z - s.cellZ)) <= near || mayHold(LinkKind::Highway, site(x, z).region)) cells.push_back({x, z});
+    const auto own = [&](const Pair& p) { return p.kind != LinkKind::Rail && (p.a.key == key || p.b.key == key); };
+    ahead(cells, own);
+    std::vector<const Link*> out;
+    for (const auto& [x, z] : cells)
+        for (const Pair& p : pairs(x, z))
+            if (own(p)) out.push_back(&routed(p));
+    return out;
+}
+
+// Works out the links of some cells that are about to be asked for on several
+// threads, where there is much of it: on the first look at a part of the
+// world. Each thread has a generator of its own, and as a link follows from
+// the seed and its two ends alone, it does not matter which of them finds it.
+void Generator::ahead(const std::vector<CellPos>& all, const std::function<bool(const Pair&)>& wanted) {
+    constexpr size_t ManyCells = 24;
+    constexpr int64_t FarToGo = 10000 * Metre; // Of all lines together.
+    const size_t most = std::min<size_t>(6, std::thread::hardware_concurrency() / 2);
+    if (most < 2) return;
+    std::vector<std::unique_ptr<Generator>> hands;
+    // Calls work(generator, number of the thread, how many there are).
+    const auto together = [&](size_t jobs, const auto& work) {
+        const size_t n = std::min(most, jobs);
+        while (hands.size() < n) hands.push_back(std::make_unique<Generator>(seed_));
+        std::vector<std::future<void>> running;
+        for (size_t t = 0; t < n; ++t)
+            running.push_back(std::async(std::launch::async, [&, t] {
+                Generator& own = *hands[t];
+                if (own.sites_.empty()) own.sites_ = sites_, own.settlements_ = settlements_, own.reliefs_ = reliefs_, own.flows_ = flows_, own.basins_ = basins_, own.towns_ = towns_;
+                work(own, t, n);
+            }));
+        for (std::future<void>& r : running) r.get();
+    };
+    std::vector<CellPos> cells;
+    std::ranges::copy_if(all, std::back_inserter(cells), [&](const CellPos& c) { return !pairs_.contains(cellKey(c[0], c[1])); });
+    // On the way through known country the few new lines are quicker found
+    // here, where the towns around are known.
+    if (cells.size() < ManyCells || cells.size() * 2 < all.size()) return;
+    {
+        // Neighbours stay together: they look at the same settlements.
+        together(cells.size(), [&](Generator& own, size_t t, size_t n) {
+            for (size_t k = cells.size() * t / n; k < cells.size() * (t + 1) / n; ++k) own.pairs(cells[k][0], cells[k][1]);
+        });
+        for (const auto& own : hands) pairs_.merge(own->pairs_);
+    }
+    std::vector<std::pair<int64_t, Pair>> lines; // Longest first, so none is left for the end.
+    int64_t total = 0;
+    for (const auto& [x, z] : all)
+        for (const Pair& p : pairs(x, z))
+            if (wanted(p) && !routes_.contains(routeKey(p))) lines.emplace_back(int64_t(isqrt(uint64_t(distance2(p.a.gx, p.a.gz, p.b.gx, p.b.gz)))), p), total += lines.back().first;
+    if (lines.size() >= 2 && total >= FarToGo) {
+        std::ranges::stable_sort(lines, std::ranges::greater{}, &std::pair<int64_t, Pair>::first);
+        std::atomic<size_t> next = 0;
+        together(lines.size(), [&](Generator& own, size_t, size_t) {
+            for (size_t k; (k = next++) < lines.size();) own.routed(lines[k].second);
+        });
+        for (const auto& own : hands) routes_.merge(own->routes_);
+    }
+    // What they learnt about the land on the way is needed here as well.
+    for (const auto& own : hands) {
+        sites_.merge(own->sites_), settlements_.merge(own->settlements_), reliefs_.merge(own->reliefs_);
+        flows_.merge(own->flows_), basins_.merge(own->basins_), towns_.merge(own->towns_), wards_.merge(own->wards_), plans_.merge(own->plans_);
+        planned_.merge(own->planned_), along_.merge(own->along_), joined_.merge(own->joined_), roots_.merge(own->roots_), districts_.merge(own->districts_);
+        shores_.merge(own->shores_);
+    }
 }
 
 } // namespace be::world

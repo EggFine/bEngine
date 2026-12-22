@@ -179,6 +179,9 @@ public:
     std::vector<const Link*> links(ChunkPos);
     // Links whose bounding box touches a rectangle of decimetres.
     std::vector<const Link*> linksNear(int64_t x0, int64_t z0, int64_t x1, int64_t z1);
+    // Highways and country roads that start or end at a settlement. Far
+    // cheaper than `linksNear`, which has to look at whatever may pass by.
+    std::vector<const Link*> roadsOf(const Settlement&);
     // Vertex i of a link as it is built, and the stretch from there to the
     // next. The points of a link are its own route and grade; where links run
     // together or cross, the lesser one joins the bigger one, and those are
@@ -281,6 +284,19 @@ private:
     };
     const Town& town(const Settlement&);
     const Town* urbanAt(int64_t gx, int64_t gz, Region&);
+    // Which town a lattice cell belongs to. Told far sooner than its blocks.
+    struct Ward {
+        bool owned = false;
+        Region region = Region::Suburb;
+        uint64_t settlement = 0;
+        int64_t cx = 0, cz = 0;
+        int32_t radius = 0;
+        std::array<int64_t, 4> x{}, z{};
+        bool holds(int64_t gx, int64_t gz) const;
+    };
+    const Ward& ward(int64_t i, int64_t j);
+    // The cell that holds a point; false if none does.
+    bool wardAt(int64_t gx, int64_t gz, int64_t& i, int64_t& j);
     // One lattice cell of a town before and after blocks cut off from the
     // rest of it are given up.
     struct Plan {
@@ -351,7 +367,13 @@ private:
     const std::vector<Pair>& pairs(int64_t cellX, int64_t cellZ);
     // Settlements within 10 km that a road links to this one.
     std::vector<Node> partners(const Settlement&);
+    static uint64_t routeKey(const Pair&);
     const Link& routed(const Pair&);
+    struct Rect { int64_t x0, z0, x1, z1; };
+    template<class F> void cellsNear(const Rect&, F&& each);
+    static bool reaches(const Pair&, const Rect&);
+    using CellPos = std::array<int64_t, 2>;
+    void ahead(const std::vector<CellPos>&, const std::function<bool(const Pair&)>& wanted);
 
     // Junctions of links, see Junctions.cpp. A leg is the stretch of a link
     // from vertex i to the next.
@@ -389,6 +411,7 @@ private:
     std::array<Around<Site, 25>, 16> sitesAround_;
     std::unordered_map<uint64_t, Basin> basins_;
     std::unordered_map<uint64_t, Town> towns_;
+    std::unordered_map<uint64_t, Ward> wards_;
     std::unordered_map<uint64_t, Plan> plans_;
     std::unordered_map<uint64_t, bool> joined_;
     std::unordered_map<uint64_t, Group> roots_;
