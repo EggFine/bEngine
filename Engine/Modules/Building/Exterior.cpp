@@ -10,7 +10,7 @@ namespace be::building {
 const char* name(Fixture f) {
     static constexpr const char* names[Fixtures] = {"sash",        "grille",   "enclosure", "apron",      "canopy",     "awning",      "air_conditioner",
                                                      "drying_rack", "downpipe", "signboard", "stair_head", "water_tank", "solar_heater",
-                                                     "shutter",     "band",     "crest",      "cooling_tower"};
+                                                     "shutter",     "band",     "crest",      "cooling_tower", "wreck"};
     return int(f) < Fixtures ? names[int(f)] : "?";
 }
 

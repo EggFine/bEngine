@@ -92,7 +92,12 @@ uint32_t enclosure(Library&, uint8_t style, int32_t width, int32_t depth, int32_
 uint32_t apron(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height, bool opaque);
 uint32_t awning(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height);
 uint32_t canopy(Library&, int32_t width, int32_t depth);
-uint32_t unit(Library&, uint8_t style, int32_t width, int32_t height, int32_t depth);
+uint32_t unit(Library&, int32_t width, int32_t height, int32_t depth); // On a ledge, behind a screen.
+// One on a bracket, and a solar heater, by who made it, its age and
+// what became of it; and a unit lying where it fell.
+uint32_t hung(Library&, uint8_t make, uint8_t wear, int32_t width, int32_t height, int32_t depth);
+uint32_t heater(Library&, uint8_t make, uint8_t wear, int32_t width, int32_t depth, int32_t height);
+uint32_t wreck(Library&, uint8_t make, uint8_t wear, int32_t width, int32_t depth, int32_t height);
 uint32_t rack(Library&, int32_t width, int32_t depth, int32_t height);
 inline constexpr int32_t PipeGap = 20; // Between a pipe and its wall.
 uint32_t pipe(Library&, int32_t width, int32_t height);
@@ -100,7 +105,6 @@ uint32_t sign(Library&, uint8_t style, int32_t width, int32_t height, int32_t de
 uint32_t head(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height);
 uint32_t tank(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height);
 uint32_t crest(Library&, uint8_t style, int32_t width, int32_t height, int32_t depth);
-uint32_t solar(Library&, int32_t width, int32_t depth, int32_t height);
 uint32_t coolingTower(Library&, int32_t width, int32_t depth, int32_t height);
 
 // A flight with its railings, and the floor of the well: the landing of the

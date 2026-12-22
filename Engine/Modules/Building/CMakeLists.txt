@@ -25,6 +25,7 @@ add_library(bEngineBuilding STATIC EXCLUDE_FROM_ALL
     Facade.cpp
     Exterior.cpp
     Services.cpp
+    Wear.cpp
     CheckExterior.cpp
     View.cpp)
 add_library(bEngine::Building ALIAS bEngineBuilding)

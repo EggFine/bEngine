@@ -28,6 +28,7 @@ enum class Fixture : uint8_t {
     Band,           // A ledge across the front at the level of a floor.
     Crest,          // The raised middle of a front's parapet.
     CoolingTower,   // Of an office building's air conditioning.
+    Wreck,          // An outdoor unit that fell, under where it hung. Only weathered() makes them.
     Count
 };
 inline constexpr int Fixtures = int(Fixture::Count);
@@ -50,6 +51,14 @@ enum Crest : uint8_t { Gable, Round, Stepped };
 enum StairHead : uint8_t { Stair, Plant };           // Plant: over a lift, taller and without a door on the roof's side.
 } // namespace style
 
+// What has become of it, held in Fitting::wear. Zero is whole.
+namespace wear {
+// One arm of its bracket snapped, without its sheets, without its guard, and
+// carried off or fallen, which leaves the bracket and the cut pipes.
+enum AirConditioner : uint8_t { Hung, Sagging, Stripped, Unguarded, Taken };
+enum SolarHeater : uint8_t { Standing, Cracked, Toppled, Drained }; // Without some tubes, off its legs, without its drum.
+} // namespace wear
+
 inline constexpr int32_t ParapetHeight = 900; // Round every flat roof.
 
 // What carries a fitting, and takes it along when it falls.
@@ -65,6 +74,8 @@ struct Fitting {
     Rect box;               // Plan extent in millimetres.
     int32_t bottom = 0, top = 0; // Elevations in millimetres.
     Side facing = Side::Front;   // Away from the wall; on a roof, where its door or its collector looks.
+    uint8_t make = 0; // Who made it, in the two low bits, and how old it looks, in the next two.
+    uint8_t wear = 0;
 };
 
 // Derived from the model and its seeds on demand, like components().

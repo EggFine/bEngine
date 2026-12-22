@@ -389,7 +389,10 @@ struct Assembler {
         case Fixture::Band: stand(canopy(library, width, depth), ShellReach); break;
         case Fixture::Crest: stand(crest(library, x.style, width, height, depth), ShellReach); break;
         case Fixture::Awning: stand(awning(library, x.style, width, depth, height), ShellReach); break;
-        case Fixture::AirConditioner: stand(unit(library, x.style, width, height, depth), FacadeReach); break;
+        case Fixture::AirConditioner:
+            stand(x.style == style::Bracket ? hung(library, x.make, x.wear, width, height, depth) : unit(library, width, height, depth), FacadeReach);
+            break;
+        case Fixture::Wreck: stand(wreck(library, x.make, x.wear, width, depth, height), FacadeReach, x.source < 0 ? raised : 0); break;
         case Fixture::DryingRack: stand(rack(library, width, depth, height), InsideReach); break;
         case Fixture::Downpipe: {
             // The lowest length runs on down to the street. The box begins where the pipe does.
@@ -406,7 +409,7 @@ struct Assembler {
         case Fixture::StairHead: stand(head(library, x.style, width, depth, height), ShellReach); break;
         case Fixture::WaterTank: stand(tank(library, x.style, width, depth, height), ShellReach); break;
         case Fixture::CoolingTower: stand(coolingTower(library, width, depth, height), ShellReach); break;
-        case Fixture::SolarHeater: stand(solar(library, width, depth, height), ShellReach); break;
+        case Fixture::SolarHeater: stand(heater(library, x.make, x.wear, width, depth, height), ShellReach); break;
         default: break;
         }
     }

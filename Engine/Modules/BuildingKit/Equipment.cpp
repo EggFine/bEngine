@@ -3,66 +3,19 @@
 #include <algorithm>
 #include <cmath>
 
-// Things bolted to walls and standing on roofs: outdoor units, drying racks,
-// rain pipes, signboards, stair heads, water tanks and solar heaters.
+// Things bolted to walls and standing on roofs: drying racks, rain pipes,
+// signboards, stair heads, tanks and cooling towers.
 namespace be::building::kit {
 namespace {
 
 const glm::vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
-enum Kind : int32_t { UnitPiece = 80, LedgePiece, RackPiece, PipePiece, SignPiece, HeadPiece, TankPiece, SolarPiece, CoolingPiece };
+enum Kind : int32_t { LedgePiece = 80, RackPiece, PipePiece, SignPiece, HeadPiece, TankPiece, CoolingPiece };
 inline constexpr uint32_t Upright = Builder::Left | Builder::Right | Builder::Front | Builder::Back;
-
-// A flat round plate facing +Z.
-void disc(Builder& b, Surface s, glm::vec3 centre, float radius, int sides) {
-    const auto at = [&](int k) {
-        const float t = (float(k) + .5f) * 6.2831853f / float(sides);
-        return centre + X * (std::cos(t) * radius) + Y * (std::sin(t) * radius);
-    };
-    for (int k = 1; k + 1 < sides; k += 2) b.face(s, at(0), at(k), at(k + 1), at(std::min(k + 2, sides - 1)), X);
-}
-
-// The casing of an outdoor unit with its fan, standing `gap` off the wall.
-void casing(Builder& b, float w, float h, float gap, float depth, int level) {
-    const float z0 = gap, z1 = gap + depth, r = std::min(h * .42f, w * .3f), x = -w * .5f + w * .4f, y = h * .5f;
-    b.box(Surface::Appliance, {-w * .5f, .03f, z0}, {w * .5f, h, z1});
-    disc(b, Surface::Pane, {x, y, z1 + .003f}, r, level ? 6 : 14);
-    if (level) return;
-    // A guard of rings and spokes, a panel line and slots at the side.
-    for (int k = 0; k < 7; ++k) {
-        const float a = float(k) * 3.1415927f / 7.f;
-        const glm::vec3 reach = X * (std::cos(a) * r) + Y * (std::sin(a) * r), c{x, y, z1 + .012f};
-        b.face(Surface::Appliance, c - reach + glm::cross(Z, reach) * .02f, c - reach - glm::cross(Z, reach) * .02f, c + reach - glm::cross(Z, reach) * .02f,
-               c + reach + glm::cross(Z, reach) * .02f, glm::normalize(reach));
-    }
-    disc(b, Surface::Appliance, {x, y, z1 + .014f}, r * .28f, 8);
-    b.quad(Surface::Pane, {w * .27f, .06f, z1 + .002f}, X, Y, .006f, h - .09f);
-    for (int k = 0; k < 5; ++k) b.quad(Surface::Pane, {w * .5f + .002f, .12f + float(k) * .06f, z1 - .05f}, -Z, Y, depth - .1f, .02f);
-}
 
 } // namespace
 
-uint32_t unit(Library& library, uint8_t kind, int32_t width, int32_t height, int32_t depth) {
-    const float w = metres(width), h = metres(height), d = metres(depth), gap = .09f;
-    if (kind == style::Bracket)
-        return library.shape({UnitPiece, width, height, depth}, [&](Builder& b) {
-            b.stop({-w * .5f, 0, 0}, {w * .5f, h, d});
-            b.solid = false;
-            casing(b, w, h, gap, d - gap, 0);
-            for (const float s : {-1.f, 1.f}) { // Angle irons under the feet, with a strut back to the wall.
-                const float x = s * w * .32f;
-                b.box(Surface::Grille, {x - .02f, 0, 0}, {x + .02f, .03f, d - .02f});
-                b.box(Surface::Grille, {x - .02f, -.28f, 0}, {x + .02f, 0, .03f}, Upright | Builder::Bottom);
-                b.bar(Surface::Grille, {x, -.25f, .015f}, {x, 0, d * .8f}, .025f, .025f);
-            }
-            // The wrapped pipes, up the wall and into it.
-            b.rod(Surface::Pipe, {w * .5f + .05f, .12f, .03f}, {w * .5f + .05f, h + .12f, .03f}, .028f, 6, true);
-            b.rod(Surface::Pipe, {w * .5f - .02f, .15f, gap + .06f}, {w * .5f + .05f, .13f, .03f}, .024f, 5);
-            b.plainer(NearError);
-            casing(b, w, h, gap, d - gap, 1);
-            b.quad(Surface::Pipe, {w * .5f + .022f, .12f, .05f}, X, Y, .056f, h);
-            b.plainer(BarError);
-            b.box(Surface::Appliance, {-w * .5f, .03f, gap}, {w * .5f, h, d}, Builder::Left | Builder::Right | Builder::Front);
-        });
+uint32_t unit(Library& library, int32_t width, int32_t height, int32_t depth) {
+    const float w = metres(width), h = metres(height), d = metres(depth);
     return library.shape({LedgePiece, width, height, depth}, [&](Builder& b) {
         // A concrete ledge with a screen of slats before the unit.
         b.stop({-w * .5f, -.02f, 0}, {w * .5f, h, d});
@@ -244,43 +197,6 @@ uint32_t tank(Library& library, uint8_t kind, int32_t width, int32_t depth, int3
             b.box(Surface::Steel, {-r, foot, -r}, {r, h - .06f, r}, Upright | Builder::Top);
         } else b.box(Surface::Steel, {-w + .05f, foot, -(h - foot) * .44f}, {w - .05f, h, (h - foot) * .44f}, Upright | Builder::Top);
         b.quad(Surface::Grille, {-w, foot - .1f, d}, X, Y, w * 2, .1f);
-    });
-}
-
-uint32_t solar(Library& library, int32_t width, int32_t depth, int32_t height) {
-    return library.shape({SolarPiece, width, depth, height}, [&](Builder& b) {
-        // Glass tubes sloping down towards +Z from a drum along the top. The box is centred here.
-        const float w = metres(width) * .5f, d = metres(depth) * .5f, h = metres(height), r = .23f;
-        const glm::vec3 top{0, h - 2 * r + .05f, -d + 2 * r}, foot{0, .18f, d - .05f}, down = glm::normalize(foot - top);
-        const float run = glm::length(foot - top);
-        const glm::vec3 out = glm::normalize(glm::cross(X, -down));
-        b.stop({-w, h - 2 * r, -d}, {w, h, -d + 2 * r});
-        b.stop(top - X * w, X, down, w * 2, run, .08f);
-        b.solid = false;
-        for (int level = 0; level < 2; ++level) {
-            if (level) b.plainer(NearError);
-            b.rod(Surface::Steel, {-w, h - r, -d + r}, {w, h - r, -d + r}, r, level ? 8 : 16, true);
-            // A bright sheet lies behind the tubes and shows between them.
-            b.quad(Surface::Appliance, foot - X * (w - .08f) - out * .05f, X, -down, w * 2 - .16f, run);
-            const int tubes = level ? 6 : 18;
-            const float pitch = (w * 2 - .2f) / float(tubes), size = pitch * .62f;
-            for (int k = 0; k < tubes; ++k) {
-                const glm::vec3 x = X * (-w + .1f + (float(k) + .5f) * pitch);
-                if (level) b.quad(Surface::Collector, x - X * size * .5f + foot, X, -down, size, run);
-                else b.rod(Surface::Collector, x + foot, x + top, size * .5f, 6);
-            }
-            if (level) continue;
-            for (const float s : {-1.f, 1.f}) {
-                const glm::vec3 x = X * s * (w - .06f);
-                b.bar(Surface::Grille, x + foot - Y * .06f, x + top - Y * .06f, .03f, .03f);
-                b.box(Surface::Grille, x + glm::vec3(-.015f, 0, -d + r - .015f), x + glm::vec3(.015f, h - 2 * r, -d + r + .015f), Upright);
-                b.box(Surface::Grille, x + glm::vec3(-.015f, 0, -d + r), x + glm::vec3(.015f, .03f, d - .05f));
-            }
-        }
-        b.plainer(FarError);
-        b.box(Surface::Steel, {-w, h - 2 * r, -d}, {w, h, -d + 2 * r}, Builder::Front | Builder::Back | Builder::Top);
-        b.quad(Surface::Collector, foot - X * (w - .08f), X, -down, w * 2 - .16f, run * .62f);
-        b.quad(Surface::Appliance, foot - down * (run * .62f) - X * (w - .08f), X, -down, w * 2 - .16f, run * .38f);
     });
 }
 

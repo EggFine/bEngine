@@ -12,6 +12,7 @@ add_library(bEngineBuildingKit STATIC EXCLUDE_FROM_ALL
     Cabinets.cpp
     Comforts.cpp
     Workplaces.cpp
+    Worn.cpp
     Assemble.cpp
     Interior.cpp)
 add_library(bEngine::BuildingKit ALIAS bEngineBuildingKit)
