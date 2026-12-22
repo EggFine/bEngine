@@ -1,0 +1,36 @@
+#pragma once
+#include "Modules/Character/Motor.hpp"
+#include <array>
+#include <optional>
+// The way over something low with ground behind it: a window sill, a garden wall, a
+// railing, a counter or a table. The body passes above it as low as a crouched one.
+namespace be::character {
+struct Vault {
+    static constexpr size_t Points=7;
+    // The feet, that is the lowest point of the body: where it sets off, before the
+    // obstacle, on the way up, over both edges, on the way down and at the end.
+    std::array<glm::vec3,Points> way{};
+    std::array<float,Points> when{}; // Seconds.
+    glm::vec3 grip{};    // The middle of the near edge, where the hands go.
+    glm::vec3 beyond{};  // The same of the far edge.
+    float heading{};     // Straight over it.
+    float height{};      // Of the top above the feet at the start.
+    float drop{};        // From the top to the ground behind.
+    bool running{};      // In one go, with a hand on it. Otherwise climbed over.
+    bool falls{};        // Ends in the air, as the ground is too far down to step onto.
+
+    float seconds() const {return when.back();}
+    glm::vec3 at(float time) const;       // The feet.
+    glm::vec3 velocity(float time) const;
+    float over(float time) const;         // 0 before the near edge, 1 behind the far one.
+};
+struct VaultLimits {
+    float lowest=.42f,highest=1.28f; // Of the top above the feet, on an adult.
+    float deepest=1.05f;             // From edge to edge.
+    float drop=3.f;                  // From the top to the ground behind.
+    float slowness=1;                // Times as long as a fit person takes.
+};
+// Looks ahead of someone whose feet are at `feet` for something to go over, and
+// makes sure that a crouched body fits all the way. `speed` in m/s decides how.
+std::optional<Vault> findVault(const Motor&,glm::vec3 feet,float heading,float speed=0,float stature=1,const VaultLimits& ={});
+}

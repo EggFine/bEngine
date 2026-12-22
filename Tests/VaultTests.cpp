@@ -1,0 +1,69 @@
+#include "Modules/Character/Vault.hpp"
+#include <cmath>
+#include <cstdio>
+#include <vector>
+using namespace be::character;
+namespace {
+int failed=0;
+void check(bool success,const char* name,float value=0){
+    std::printf("%s  %s (%.4f)\n",success?"PASS":"FAIL",name,double(value));
+    failed+=!success;
+}
+const Box ground{{0,-.1f,0},{30,.1f,30}};
+Box block(glm::vec3 low,glm::vec3 high){return {(low+high)*.5f,(high-low)*.5f};}
+// A wall across the way at 1 m, .24 m thick, with a window of this width and sill.
+std::vector<Box> window(float width,float sill,float head=2.4f){
+    const float a=-1.24f,b=-1.f;
+    return {ground,block({-4,0,a},{-.5f*width,3,b}),block({.5f*width,0,a},{4,3,b}),
+            block({-.5f*width,0,a},{.5f*width,sill,b}),block({-.5f*width,head,a},{.5f*width,3,b})};
+}
+std::optional<Vault> over(const std::vector<Box>& level,float speed=0,glm::vec3 feet={0,0,-.3f},float heading=0,VaultLimits limits={}){
+    Motor m;
+    m.load(1,level);m.reset(feet,heading);
+    return findVault(m,feet,heading,speed,1,limits);
+}
+// The body is above everything between the edges and comes down behind it.
+bool sound(const Vault& v,float top){
+    float peak=-1,jump=0;
+    glm::vec3 last=v.at(0);
+    for(float t=0;t<=v.seconds();t+=1.f/120){
+        const auto at=v.at(t);
+        if(v.over(t)>.02f&&v.over(t)<.98f&&at.y<top)return false;
+        peak=std::max(peak,at.y);jump=std::max(jump,glm::distance(at,last));last=at;
+    }
+    return peak<top+.12f&&jump<.06f;
+}
+}
+int main(){
+    auto v=over(window(1.2f,.9f));
+    check(v&&sound(*v,.9f)&&std::abs(v->height-.9f)<.02f,"a window from standing",v?v->seconds():0);
+    check(v&&v->at(v->seconds()).z<-1.5f&&v->at(v->seconds()).y<.05f&&!v->falls,"to the ground behind",v?v->at(v->seconds()).z:0);
+    const auto run=over(window(1.2f,.9f),4.2f,{0,0,.3f});
+    check(run&&run->running&&sound(*run,.9f)&&v&&run->seconds()<v->seconds(),"faster at a run",run?run->seconds():0);
+    VaultLimits slow;slow.slowness=1.8f;
+    const auto stiff=over(window(1.2f,.9f),0,{0,0,-.3f},0,slow);
+    check(stiff&&v&&stiff->seconds()>1.7f*v->seconds(),"slower for the stiff",stiff?stiff->seconds():0);
+    check(bool(over(window(1.2f,.9f),0,{.42f,0,-.3f})),"beside the middle of the window");
+    check(!over(window(.45f,.9f)),"not through a narrow one");
+    check(!over(window(1.2f,.9f,1.8f)),"nor a low one");
+    check(!over(window(1.2f,1.5f)),"nor over a high sill");
+    const auto skew=over(window(2.4f,.9f),0,{0,0,-.4f},.4f);
+    check(skew&&std::abs(skew->heading)<.06f,"straight over, come at an angle",skew?skew->heading:9);
+    const auto rail=over({ground,block({-3,.98f,-1.05f},{3,1.04f,-1.f})});
+    check(rail&&sound(*rail,1.04f),"a railing with nothing under the bar",rail?rail->seconds():0);
+    const auto table=over({ground,block({-.8f,.71f,-1.8f},{.8f,.75f,-1.f})});
+    check(table&&sound(*table,.75f),"a table",table?table->beyond.z:0);
+    check(!over({ground,block({-3,0,-4},{3,.9f,-1.f})}),"no platform, which is climbed");
+    check(!over({ground,block({-3,0,-1.24f},{3,.9f,-1.f}),block({-3,0,-3},{3,3,-1.5f})}),"no wall right behind");
+    // From a floor above the street.
+    const auto high=[&](float below){
+        auto level=window(1.2f,.9f);
+        level[0]=block({-30,-.2f,-1.24f},{30,0,30});
+        level.push_back(block({-30,-below-.2f,-30},{30,-below,-1.24f}));
+        return over(level);
+    };
+    const auto down=high(1.6f);
+    check(down&&down->falls&&std::abs(down->drop-2.5f)<.03f,"a jump down to lower ground",down?down->drop:0);
+    check(!high(3.3f),"never out of the first floor");
+    return failed!=0;
+}
