@@ -526,11 +526,12 @@ void urban() {
     std::map<std::pair<int64_t, int64_t>, int> ends;
     int64_t sharedEnds = 0;
     std::unordered_map<uint64_t, int64_t> perBlock;
-    std::vector<int64_t> flatsWide;
+    std::vector<int64_t> flatsWide, towersWide;
     int64_t lakeMetres = 0, riverMetres = 0, longest = 0, shopWide = 0, emptyBlocks = 0, unexplained = 0, cutOff = 0;
     double worst = 1;
     std::array<int64_t, StreetKindCount> steepKinds{};
     int64_t steepestStreet = 0;
+    int64_t shops = 0, doors = 0, shut = 0;
     int64_t plots = 0, overlaps = 0, steepStreets = 0, streets = 0, bridges = 0, superblocks = 0, steepestPlot = 0;
     const struct { Region region; SettlementKind kind; } kinds[] = {
         {Region::NewCity, SettlementKind::City}, {Region::OldCity, SettlementKind::City}, {Region::Town, SettlementKind::Town}};
@@ -613,14 +614,25 @@ void urban() {
                         uses[size_t(p.use)] += int64_t(p.width) * p.depth;
                         check((p.frontage & Front) != 0, "A plot has no front on a street");
                         // What the building generator needs to build on it.
-                        if (p.building == BuildingType::WalkUp) check(p.width >= 180 && p.depth >= 100, "A plot is too small for walk-up flats");
-                        if (p.building == BuildingType::Shophouse) check(p.width >= 45 && p.depth >= 100, "A plot is too shallow for a shophouse");
-                        if (p.building == BuildingType::SelfBuilt) check(p.width >= 80 && p.depth >= 90, "A plot is too small for a self-built house");
+                        if (p.building == BuildingType::WalkUp) check(p.width >= 185 && p.depth >= 118, "A plot is too small for walk-up flats");
+                        if (p.building == BuildingType::Shophouse) check(p.width >= 45 && p.depth >= (p.width >= 80 ? 127 : p.width >= 64 ? 131 : 166), "A plot is too shallow for a shophouse");
+                        if (p.building == BuildingType::SelfBuilt) check(p.width >= 80 && p.depth >= 100, "A plot is too small for a self-built house");
+                        if (p.building == BuildingType::Tower) check(p.width >= 242 && p.depth >= 151, "A plot is too small for a tower");
+                        if (p.building == BuildingType::Office) check(p.width >= 267 && p.depth >= 166, "A plot is too small for offices");
+                        if (p.building == BuildingType::Shophouse) ++shops, doors += (p.frontage & ~Front) != 0;
+                        if (p.building == BuildingType::Shophouse && (p.frontage & Back)) {
+                            // Nobody has built before the back door.
+                            Plot step = p;
+                            step.gx -= int64_t(p.dirZ) * (p.depth / 2 + 8) / Unit, step.gz += int64_t(p.dirX) * (p.depth / 2 + 8) / Unit;
+                            step.width = 10, step.depth = 10;
+                            for (const Plot& q : sb.plots) shut += &q != &p && overlap(step, q);
+                        }
                         if (p.building == BuildingType::Mall) check(p.width <= 1100 && p.depth <= 800, "A mall takes too much ground");
                         check(p.block != 0, "A plot has no block number");
                         ++perBlock[p.block];
                         shopWide = std::max<int64_t>(shopWide, p.building == BuildingType::Shophouse ? p.width : 0);
                         flatsWide.push_back(p.building == BuildingType::WalkUp ? p.width : 0);
+                        if (p.building == BuildingType::Tower) towersWide.push_back(p.width);
                         // Just outside the front lies a street.
                         const int64_t fx = p.gx + int64_t(p.dirZ) * (p.depth / 2 + 15) / Unit, fz = p.gz - int64_t(p.dirX) * (p.depth / 2 + 15) / Unit;
                         bool reached = false;
@@ -676,6 +688,10 @@ void urban() {
     for (const auto& [block, n] : perBlock) together.push_back(n);
     std::printf("Walk-up plots median %.1f m wide, widest shophouse %.1f m; %zu blocks share a number between %lld plots (median); %lld empty blocks, %lld of them dry and flat\n",
                 double(median(flatsWide)) / 10, double(shopWide) / 10, perBlock.size(), (long long)median(together), (long long)emptyBlocks, (long long)unexplained);
+    std::ranges::sort(towersWide);
+    std::printf("Tower plots median %.1f m wide, p90 %.1f m\n", pct(towersWide, 50) / 10.0, pct(towersWide, 90) / 10.0);
+    std::printf("Shophouses with a second way out: %lld of %lld (%lld%%), %lld of them built up\n", (long long)doors, (long long)shops, (long long)(doors * 100 / std::max<int64_t>(shops, 1)), (long long)shut);
+    check(shut == 0, "A back door opens on to another plot");
     std::printf("Plots that reach their town's street network: %.2f%% in the worst town, %lld cut off in all\n", 100 * worst, (long long)cutOff);
     // Of a big city only the middle is looked at, so some streets that join
     // the rest further out seem cut off. With a window over the whole city
@@ -818,6 +834,7 @@ void villages() {
                         door.gx = fx, door.gz = fz, door.width = door.depth = 6;
                         check(std::ranges::any_of(v.courts, [&](const Court& c) { return overlap(door, box(c)); }), "The hall does not face its yard");
                     } else gapped += gap > 12;
+                    check(hall || (p.width >= 80 && p.depth >= 100), "A village plot is too small for a self-built house");
                     int64_t cx[4], cz[4];
                     corners(p, cx, cz);
                     for (int c = 0; c < 4; ++c) check(!g.sample(cx[c], cz[c]).water, "A village house stands in water");
@@ -939,7 +956,7 @@ void determinism() {
     check(cityPlots.value != 0 && suburbPlots.value != 0, "The plots of cities and suburbs were not looked at");
     d.add(cityPlots.value), d.add(suburbPlots.value);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0xdbf17a2efa8e1ca4ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x16515f1e5db6c375ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {

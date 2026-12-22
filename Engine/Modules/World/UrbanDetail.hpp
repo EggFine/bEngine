@@ -20,10 +20,13 @@ struct Style {
 const Style& style(Region);
 
 // What a building asks of its plot, decimetres. `least` is the shallowest plot
-// that still takes it, `gap` what lies between two; `whole` takes the whole
-// block.
-struct Size { int32_t minWidth, maxWidth, minDepth, maxDepth, least, gap; bool whole; };
+// that still takes it, `gap` what lies between two in a row and `between`
+// what lies between two rows back to back; `whole` takes the whole block.
+struct Size { int32_t minWidth, maxWidth, minDepth, maxDepth, least, gap, between; bool whole; };
 Size sizeOf(BuildingType);
+// The least depth at a width, and the least width at a depth.
+int32_t shallowest(BuildingType, int64_t width);
+int32_t narrowest(BuildingType, int64_t depth);
 
 // A village grows along its lanes; there are no blocks to fill. Decimetres.
 struct Range {

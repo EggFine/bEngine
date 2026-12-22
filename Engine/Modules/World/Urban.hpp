@@ -77,7 +77,7 @@ struct Plot {
     int64_t gx = 0, gz = 0;         // Centre.
     int32_t dirX = Unit, dirZ = 0;  // Along the front, length `Unit`.
     int32_t width = 0, depth = 0;   // Decimetres.
-    uint8_t frontage = 0;           // PlotSide bits of sides on a street.
+    uint8_t frontage = 0;           // PlotSide bits of sides on a street, a lane or, at the back, a yard with room for a door.
     LandUse use = LandUse::Residential;
     BuildingType building = BuildingType::None;
     int32_t height = 0;             // Centimetres: ground at the centre.

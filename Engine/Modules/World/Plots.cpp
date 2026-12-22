@@ -10,10 +10,9 @@ namespace {
 // What a row of this length and depth can hold: the building asked for, a
 // self-built house where that has no room, or nothing.
 BuildingType fitting(BuildingType wanted, int64_t span, int64_t depth) {
-    const Size size = sizeOf(wanted), house = sizeOf(BuildingType::SelfBuilt);
-    if (span >= size.minWidth && depth >= size.least) return wanted;
+    if (span >= narrowest(wanted, depth)) return wanted;
     const bool homes = wanted == BuildingType::WalkUp || wanted == BuildingType::Shophouse;
-    return homes && span >= house.minWidth && depth >= house.least ? BuildingType::SelfBuilt : BuildingType::None;
+    return homes && span >= narrowest(BuildingType::SelfBuilt, depth) ? BuildingType::SelfBuilt : BuildingType::None;
 }
 
 struct Side { int64_t x, z, len, ux, uz; }; // Start, length, unit direction.
@@ -117,7 +116,8 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, BuildingType 
     // side i to side i, otherwise the side before it has it.
     int64_t depth[4] = {};
     uint8_t across = 0; // Sides whose plots reach through to the street behind.
-    const bool narrow = std::min(room[0], room[1]) < 2 * size.minDepth + 40;
+    const bool narrow = std::min(room[0], room[1]) < 2 * size.minDepth + size.between;
+    int only = -1; // The one row of a narrow block.
     if (narrow) {
         // Too shallow for two rows: one row the full depth of the block, on
         // the better street of its two long sides.
@@ -125,7 +125,12 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, BuildingType 
         const int behind = front + 2;
         if (q.edge[behind] < q.edge[front] || (q.edge[behind] == q.edge[front] && sides[behind].len > sides[front].len)) front = behind;
         depth[front] = room[front] - 20;
-        across = uint8_t(1 << front);
+        only = front;
+        // Flats and offices keep to their depth, with a green behind; houses
+        // and shops reach through to a door on the street there.
+        const bool slab = building == BuildingType::WalkUp || building == BuildingType::Tower || building == BuildingType::Office;
+        if (slab && depth[front] > size.maxDepth) depth[front] = rng.range(size.minDepth, size.maxDepth);
+        else across = uint8_t(1 << front);
         // Where the ends face a street and the long sides only alleys, the
         // shophouses stand at the ends.
         if (building == BuildingType::Shophouse && q.edge[front] == StreetKind::Alley)
@@ -134,12 +139,12 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, BuildingType 
                     depth[end] = std::min<int64_t>(rng.range(size.minDepth, size.maxDepth), room[end] / 2 - 20);
     } else {
         for (int i = 0; i < 4; ++i) {
-            const Size fit = sizeOf(onSide(i));
-            depth[i] = std::min<int64_t>(rng.range(fit.minDepth, fit.maxDepth), room[i] / 2 - 20);
+            const Size fit = sizeOf(onSide(i)), other = sizeOf(onSide((i + 2) % 4));
+            depth[i] = std::min<int64_t>(rng.range(fit.minDepth, fit.maxDepth), (room[i] - std::max(fit.between, other.between)) / 2);
         }
     }
     for (int i = 0; i < 4; ++i)
-        if (depth[i] < 90) depth[i] = 0; // Too shallow for any house.
+        if (depth[i] < sizeOf(BuildingType::SelfBuilt).least) depth[i] = 0; // Too shallow for any house.
     // The busier street keeps the corner.
     bool takes[4];
     for (int i = 0; i < 4; ++i) {
@@ -151,13 +156,19 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, BuildingType 
         if (!d) continue;
         const int next = (i + 1) % 4, before = (i + 3) % 4;
         // The row starts and ends clear of the neighbouring sides, and by the
-        // depth of their rows where those have the corner.
-        const int64_t start = std::max(lead[i], ((takes[i] ? 0 : depth[before] * Unit) + d * cosAt(i)) / sinAt(i) + (takes[i] ? 0 : 10));
-        const int64_t end = sides[i].len - std::max(tail[i], ((takes[next] ? depth[next] * Unit : 0) + d * cosAt(next)) / sinAt(next) + 10);
-        const int64_t span = end - start;
-        const BuildingType kind = fitting(onSide(i), span, d);
+        // depth of their rows where those have the corner. A lane runs behind
+        // the shops at the ends of a single row.
+        const int64_t clear = i == only ? 20 : 10;
+        const int64_t start = std::max(lead[i], ((takes[i] ? 0 : depth[before] * Unit) + d * cosAt(i)) / sinAt(i) + (takes[i] ? 0 : clear));
+        const int64_t end = sides[i].len - std::max(tail[i], ((takes[next] ? depth[next] * Unit : 0) + d * cosAt(next)) / sinAt(next) + (takes[next] ? clear : 10));
+        const BuildingType kind = fitting(onSide(i), end - start, d);
         if (kind == BuildingType::None) continue;
-        const Size fit = sizeOf(kind);
+        Size fit = sizeOf(kind);
+        fit.minWidth = narrowest(kind, d), fit.maxWidth = std::max(fit.maxWidth, fit.minWidth * 5 / 4);
+        // Shophouses stand wall to wall: a passage leads through two of the
+        // rows round a yard to the back doors.
+        const int64_t passage = !narrow && kind == BuildingType::Shophouse && i % 2 == 0 && end - start >= 4 * fit.minWidth + 20 ? 20 : 0;
+        const int64_t span = end - start - passage;
         // As many plots as bring their width closest to the usual one, and
         // neither under nor over the limits while that can be helped.
         const int64_t usual = (fit.minWidth + fit.maxWidth) / 2 + fit.gap;
@@ -166,7 +177,7 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, BuildingType 
         while (n > 1 && widthFor(n) < fit.minWidth) --n;
         while (widthFor(n) > fit.maxWidth && widthFor(n + 1) >= fit.minWidth) ++n;
         const int64_t base = widthFor(n);
-        const bool through = (across >> i) & 1;
+        const bool through = (across >> i) & 1, back = kind == BuildingType::Shophouse || kind == BuildingType::SelfBuilt;
         int64_t at = start, carry = 0;
         for (int64_t k = 0; k < n; ++k) {
             // Neighbours differ a little in width; each pair keeps its sum.
@@ -174,7 +185,11 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, BuildingType 
             const int64_t swing = (k + 1 < n && k % 2 == 0 && give > 0) ? rng.range(0, int32_t(give)) : 0;
             const int64_t width = k + 1 == n ? end - at : base + swing - (k % 2 == 1 ? carry : 0);
             carry = swing;
-            const uint8_t frontage = uint8_t(Front | (through ? Back : 0) | (k == 0 && takes[i] && !lead[i] ? Left : 0) | (k == n - 1 && !takes[next] && !tail[i] ? Right : 0));
+            if (k == n / 2) at += passage;
+            // A back door needs open ground: the yard inside the block, not
+            // the side of a row that starts at this corner.
+            const bool open = back && (narrow ? i != only : at + 10 >= depth[before] && at + width <= sides[i].len - depth[next] + 10);
+            const uint8_t frontage = uint8_t(Front | (through || open ? Back : 0) | (k == 0 && takes[i] && !lead[i] ? Left : 0) | (k == n - 1 && !takes[next] && !tail[i] ? Right : 0));
             finish(rectangle(sides[i], at, width, d, frontage), kind);
             at += width + fit.gap;
         }
@@ -220,8 +235,6 @@ bool Generator::terraced(Plot& p, uint8_t sides) {
     int32_t step = stepAround(p);
     if (step <= WallLimit) return true;
     const BuildingType b = p.building;
-    const urban::Size size = urban::sizeOf(b);
-    const int32_t narrowest = size.whole ? 80 : size.minWidth, least = size.whole ? 100 : size.least;
     const Plot first = p;
     for (const uint8_t side : {Back, Left, Right}) {
         if (!(sides & side)) continue;
@@ -236,11 +249,11 @@ bool Generator::terraced(Plot& p, uint8_t sides) {
         }
         q.south = southSide(q.dirX, q.dirZ);
         // A row of shophouses only turns round to its back.
-        if (q.width < narrowest || q.depth < least || (b == BuildingType::Shophouse && turns != 2)) continue;
+        if (q.width < urban::narrowest(b, q.depth) || (b == BuildingType::Shophouse && turns != 2)) continue;
         if (const int32_t other = stepAround(q); other < step) step = other, p = q;
         if (step <= WallLimit) return true;
     }
-    while (p.depth * 4 / 5 >= least) {
+    while (p.depth * 4 / 5 >= urban::shallowest(b, p.width)) {
         const int32_t less = p.depth - p.depth * 4 / 5;
         p.depth -= less;
         // Towards the front, which stays where it is.

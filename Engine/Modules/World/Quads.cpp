@@ -97,7 +97,9 @@ int64_t linePos(uint64_t seed, uint64_t family, int64_t k, int64_t along, int64_
 // from its sides; leaves are blocks. `ox`, `oz` place the local quad.
 void gridCut(uint64_t seed, const Quad& whole, int64_t ox, int64_t oz, int64_t spacing, int64_t wobble, std::vector<Quad>& leaves,
              std::vector<std::array<int64_t, 4>>& cuts) {
-    const int64_t margin = spacing * 45 / 100;
+    // Wide spacings would find no line at all this far from both sides of a
+    // superblock.
+    const int64_t margin = std::min<int64_t>(spacing * 45 / 100, 1100);
     // North-south lines cut sides 0 (south, c0 to c1) and 2 (north, c3 to c2).
     std::vector<Quad> strips;
     Quad rest = whole;
