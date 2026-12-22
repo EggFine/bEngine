@@ -72,6 +72,9 @@ bool measure(det::Rng& rng, const Plot& plot, Deep& d) {
     d.width = plot.width;
     d.slim = d.width < DeepStair + Abreast;
     d.stair = gridRange(rng, DeepStair, std::clamp(d.width - (d.slim ? 3400 : Abreast), DeepStair, size::Run + 300));
+    // A wider stair is a longer one, so the least depths take the narrowest.
+    constexpr int32_t others = 3000 + DeepGallery + size::North + YardDepth; // Front rooms, gallery, wet row and yard.
+    while (d.stair > DeepStair && deepStair(d.stair, d.two) + others > plot.depth) d.stair -= Grid;
     d.pass = d.slim ? d.width : d.stair + gridRange(rng, size::Hall, std::clamp(d.width - d.stair - size::Bedroom, size::Hall, size::WideHall));
     // The stair climbs a shop's storey in one run between two landings.
     const int32_t least = deepStair(d.stair, d.two), middle = 4200;

@@ -195,7 +195,8 @@ namespace {
 Building lay(const Request& req, Mode mode) {
     const Plot& plot = req.plot;
     const bool tenement = mode == Mode::Tenement;
-    if (plot.width < (mode == Mode::Shophouse ? plot.depth < DeepShophouse ? ShopStairLength : ShophouseWidth : HouseWidth)) return refuse(Refusal::Narrow);
+    // Narrower shophouses are deep ones: a stair across the house has no length to turn round in there.
+    if (plot.width < (mode == Mode::Shophouse ? ShopStairLength : HouseWidth)) return refuse(Refusal::Narrow);
     if (plot.depth < (tenement ? TenementDepth : mode == Mode::House ? HouseDepth : plot.width < HouseWidth ? ShallowShophouse : ShophouseDepth)) return refuse(Refusal::Shallow);
     det::Rng village(det::child(req.estate, uint64_t(Kind::SelfBuilt)));
     det::Rng rng(det::child(req.building, 1));

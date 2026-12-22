@@ -118,6 +118,39 @@ struct Assembler {
         return p ? p->sunken : 0;
     }
 
+    // Whether a neighbour may build up to this edge of the plot. Walls stand
+    // on it with half their thickness past it, so two houses would stand in
+    // each other there: each shows and fills only the half on its own side.
+    bool shared(Side s) const { return s != building.front && !(building.request.plot.streets & bit(s)); }
+    bool onLine(bool vertical, int32_t at) const {
+        const Rect& p = building.plot;
+        return vertical ? (at == p.x0 && shared(Side::Left)) || (at == p.x1 && shared(Side::Right))
+                        : (at == p.y0 && shared(Side::Front)) || (at == p.y1 && shared(Side::Back));
+    }
+    Rect within(Rect r) const {
+        const Rect& p = building.plot;
+        if (shared(Side::Left)) r.x0 = std::max(r.x0, p.x0);
+        if (shared(Side::Right)) r.x1 = std::min(r.x1, p.x1);
+        if (shared(Side::Front)) r.y0 = std::max(r.y0, p.y0);
+        if (shared(Side::Back)) r.y1 = std::min(r.y1, p.y1);
+        return r;
+    }
+    void keepWithin(const Wall& w, WallSpec& s) const {
+        const int32_t at = w.vertical() ? w.x0 : w.y0;
+        if (onLine(w.vertical(), at)) {
+            const bool highSide = at != (w.vertical() ? building.plot.x0 : building.plot.y0); // Where the neighbour is.
+            s.faces[w.vertical() == highSide ? 0 : 1].inset = w.thickness / 2;
+        }
+        if (onLine(!w.vertical(), w.vertical() ? w.y0 : w.x0)) {
+            for (WallSpec::Face& face : s.faces) face.start = std::max(face.start, 0);
+            s.copingStart = std::min(s.copingStart, 0);
+        }
+        if (onLine(!w.vertical(), w.vertical() ? w.y1 : w.x1)) {
+            for (WallSpec::Face& face : s.faces) face.end = std::max(face.end, 0);
+            s.copingEnd = std::min(s.copingEnd, 0);
+        }
+    }
+
     Corner corner(const Floor& f, int32_t self, bool end) const {
         const Wall& w = f.walls[size_t(self)];
         const int32_t x = end ? w.x1 : w.x0, y = end ? w.y1 : w.y0;
@@ -158,7 +191,8 @@ struct Assembler {
         s.stepEnd = b.on > 0;
         return s;
     }
-    void stand(const Wall& w, const WallSpec& s, int32_t height, float reach) {
+    void stand(const Wall& w, WallSpec s, int32_t height, float reach) {
+        keepWithin(w, s);
         const Placed p = wall(library, s);
         put(p.shape, local((w.x0 + w.x1) / 2, (w.y0 + w.y1) / 2, height), quarter((w.vertical() ? 1 : 0) + (p.flipped ? 2 : 0)), reach);
     }
@@ -392,6 +426,19 @@ struct Assembler {
         fitting = -1;
     }
 
+    // Whether a neighbour's line is close by on the right of something on the
+    // wall, as seen from the street, where an outdoor unit has its pipes.
+    bool tight(const Fitting& x) const {
+        constexpr int32_t room = 350;
+        const Rect& p = building.plot;
+        switch (x.facing) {
+        case Side::Front: return shared(Side::Right) && x.box.x1 + room > p.x1;
+        case Side::Back: return shared(Side::Left) && x.box.x0 - room < p.x0;
+        case Side::Right: return shared(Side::Back) && x.box.y1 + room > p.y1;
+        default: return shared(Side::Front) && x.box.y0 - room < p.y0;
+        }
+    }
+
     // What hangs outside and stands on the roof, but for the sashes.
     void hang(const Fitting& x) {
         const bool along = x.facing == Side::Front || x.facing == Side::Back;
@@ -419,7 +466,7 @@ struct Assembler {
         case Fixture::Crest: stand(crest(library, x.style, width, height, depth), ShellReach); break;
         case Fixture::Awning: stand(awning(library, x.style, x.make, x.wear, width, depth, height), ShellReach); break;
         case Fixture::AirConditioner:
-            stand(x.style == style::Bracket ? hung(library, x.make, x.wear, width, height, depth) : unit(library, width, height, depth), FacadeReach);
+            stand(x.style == style::Bracket ? hung(library, x.make, x.wear, width, height, depth, tight(x)) : unit(library, width, height, depth), FacadeReach);
             break;
         case Fixture::Wreck: stand(wreck(library, x.make, x.wear, width, depth, height), FacadeReach, x.source < 0 ? raised : 0); break;
         case Fixture::DryingRack: stand(rack(library, width, depth, height), InsideReach); break;
@@ -560,9 +607,11 @@ struct Assembler {
                 break;
             case Part::BalconySlab: balconySlab(c); break;
             case Part::Column:
-            case Part::Beam:
-                put(block(library, c.box.width(), c.top - c.bottom, c.box.depth(), Surface::Facade), local(x, y, c.bottom), {1, 0}, ShellReach);
+            case Part::Beam: {
+                const Rect r = within(c.box);
+                put(block(library, r.width(), c.top - c.bottom, r.depth(), Surface::Facade), local((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, c.bottom), {1, 0}, ShellReach);
                 break;
+            }
             case Part::FrameColumn:
                 // Its faces lie just inside those of the walls it stands in.
                 if (options.shell) break;

@@ -41,6 +41,7 @@ struct WallSpec {
         int32_t band = INT32_MIN;   // Below this height it is made of `low`.
         Surface surface = Surface::Plaster, low = Surface::Plaster;
         int32_t glassFrom = 0, glassTo = 0; // Between these heights it is dark glass, windows or not.
+        int32_t inset = 0; // How far it stands back towards the middle of the wall, where the other half is a neighbour's.
     };
     int32_t length = 0, thickness = 0, height = 0;
     std::array<Face, 2> faces; // Seen from +Z and from -Z.
@@ -117,7 +118,7 @@ uint32_t canopy(Library&, int32_t width, int32_t depth);
 uint32_t unit(Library&, int32_t width, int32_t height, int32_t depth); // On a ledge, behind a screen.
 // One on a bracket, and a solar heater, by who made it, its age and
 // what became of it; and a unit lying where it fell.
-uint32_t hung(Library&, uint8_t make, uint8_t wear, int32_t width, int32_t height, int32_t depth);
+uint32_t hung(Library&, uint8_t make, uint8_t wear, int32_t width, int32_t height, int32_t depth, bool left = false); // Its pipes on the right, or on the left.
 uint32_t heater(Library&, uint8_t make, uint8_t wear, int32_t width, int32_t depth, int32_t height);
 uint32_t wreck(Library&, uint8_t make, uint8_t wear, int32_t width, int32_t depth, int32_t height);
 uint32_t rack(Library&, int32_t width, int32_t depth, int32_t height);

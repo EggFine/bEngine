@@ -16,7 +16,7 @@ Library::Key key(const WallSpec& w) {
                    w.facadeOnly};
     k.insert(k.end(), {w.shade, w.railLow, w.railHigh, w.post});
     for (const WallSpec::Face& f : w.faces)
-        k.insert(k.end(), {f.base, f.start, f.end, f.band, int32_t(f.surface), int32_t(f.low), f.glassFrom, f.glassTo});
+        k.insert(k.end(), {f.base, f.start, f.end, f.band, int32_t(f.surface), int32_t(f.low), f.glassFrom, f.glassTo, f.inset});
     for (const Hole& h : w.holes) k.insert(k.end(), {h.offset, h.width, h.bottom, h.top, h.closed + 2 * h.pane});
     return k;
 }
@@ -35,12 +35,16 @@ WallSpec reversed(const WallSpec& w) {
     return r;
 }
 
+// From the middle of the wall to its face on one side.
+float reach(const WallSpec& w, int side) { return metres(w.thickness) * .5f - metres(w.faces[size_t(side)].inset); }
+
 // The two faces, with every hole or, from far away, only with those that stand open.
 void faces(Builder& b, const WallSpec& w, float top, int level) {
     const bool far = level == 2;
-    const float half = metres(w.length) * .5f, t = metres(w.thickness) * .5f;
+    const float half = metres(w.length) * .5f;
     for (int side = 0; side < 2; ++side) {
         const WallSpec::Face& f = w.faces[size_t(side)];
+        const float t = reach(w, side);
         if ((w.facadeOnly || far) && f.surface != Surface::Facade) continue;
         const float s = side ? -1.f : 1.f, base = metres(f.base);
         // From the left end of the face as its viewer sees it.
@@ -102,14 +106,15 @@ void faces(Builder& b, const WallSpec& w, float top, int level) {
 }
 
 void build(Builder& b, const WallSpec& w) {
-    const float half = metres(w.length) * .5f, t = metres(w.thickness) * .5f, top = metres(w.height);
+    const float half = metres(w.length) * .5f, front = reach(w, 0), back = reach(w, 1), top = metres(w.height);
     faces(b, w, top, 0);
     // The faces of the openings, each half made of what its side of the wall is.
     for (const Hole& h : w.holes) {
         const float x0 = -half + metres(h.offset), x1 = x0 + metres(h.width), y0 = metres(h.bottom), y1 = metres(h.top);
         for (int side = 0; side < 2; ++side) {
             const WallSpec::Face& f = w.faces[size_t(side)];
-            if (w.facadeOnly && f.surface != Surface::Facade) continue;
+            const float t = side ? back : front;
+            if (t <= 0 || (w.facadeOnly && f.surface != Surface::Facade)) continue;
             const float z0 = side ? -t : 0.f, z1 = side ? 0.f : t;
             b.quad(f.surface, {x0, y0, z1}, -Z, Y, t, y1 - y0);
             b.quad(f.surface, {x1, y0, z0}, Z, Y, t, y1 - y0);
@@ -128,12 +133,13 @@ void build(Builder& b, const WallSpec& w) {
         for (const bool start : {true, false}) {
             if (!(start ? w.capStart : w.capEnd)) continue;
             if (!(start ? w.stepStart : w.stepEnd)) {
-                start ? b.quad(end, {-half, base, -t}, Z, Y, t * 2, high - base) : b.quad(end, {half, base, t}, -Z, Y, t * 2, high - base);
+                start ? b.quad(end, {-half, base, -back}, Z, Y, back + front, high - base) : b.quad(end, {half, base, front}, -Z, Y, back + front, high - base);
                 continue;
             }
             for (int side = 0; side < 2; ++side) {
                 const Surface s = w.faces[size_t(side)].surface;
-                if ((w.facadeOnly || far) && s != Surface::Facade) continue;
+                const float t = side ? back : front;
+                if (t <= 0 || ((w.facadeOnly || far) && s != Surface::Facade)) continue;
                 const float z0 = side ? -t : 0.f, z1 = side ? 0.f : t;
                 start ? b.quad(s, {-half, base, z0}, Z, Y, t, high - base) : b.quad(s, {half, base, z1}, -Z, Y, t, high - base);
             }
@@ -141,9 +147,9 @@ void build(Builder& b, const WallSpec& w) {
     };
     caps(top, false);
     if (w.coping) {
-        const float lip = .03f;
-        b.box(Surface::Concrete, {-half - metres(w.copingStart), top, -t - lip},
-              {half + metres(w.copingEnd), top + metres(CopingHeight), t + lip});
+        const float lip = .03f; // Over a face of its own.
+        b.box(Surface::Concrete, {-half - metres(w.copingStart), top, -back - (w.faces[1].inset ? 0 : lip)},
+              {half + metres(w.copingEnd), top + metres(CopingHeight), front + (w.faces[0].inset ? 0 : lip)});
     }
     if (w.faces[0].surface != Surface::Facade && w.faces[1].surface != Surface::Facade) return;
     // From far away plain sheets, as high as the wall with its coping.

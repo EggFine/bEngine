@@ -1,6 +1,7 @@
 #include "Core/Deterministic.hpp"
 #include "Modules/Building/Building.hpp"
 #include "Modules/Building/Exterior.hpp"
+#include "Modules/Building/Plan.hpp"
 #include "Modules/Building/Text.hpp"
 #include "Modules/Building/Validate.hpp"
 
@@ -150,6 +151,24 @@ Report anywhere(Kind kind, int32_t plots) {
     return all;
 }
 
+// Shophouses of every width on plots about as deep as the deep plan needs,
+// where one plan gives way to another.
+Report edges() {
+    Report all;
+    int32_t built = 0;
+    for (int32_t width = ShophouseWidth; width <= HouseWidth; width += Grid)
+        for (int32_t depth = DeepShophouse - 2 * Grid; depth <= DeepShophouse + 12 * Grid; depth += 2 * Grid) {
+            const Plot plot{width, depth, bit(Side::Front)};
+            const Building b = generate({plot, Kind::Shophouse, uint64_t(depth), uint64_t(width) * 31 + uint64_t(depth)});
+            check(b.empty() != holdsShophouse(width, depth), std::format("A shophouse on a {}x{} plot", width, depth));
+            if (b.empty()) continue;
+            ++built;
+            collect(all, validate(b), std::format("plot {}x{}", width, depth), b);
+        }
+    std::printf("Shophouses where the plans change: %d built; %d violations\n", built, all.total());
+    return all;
+}
+
 // Generates buildings of a kind on plots of many sizes until `target`
 // households are checked, and fails on any hard-rule violation.
 void sweep(Kind kind, int32_t target) {
@@ -215,7 +234,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0xb6ba51e5888732aa;
+    constexpr uint64_t expected = 0x0c024ae97077e85b;
     std::printf("Digest of 16 walk-ups, 8 self-built houses, 4 shophouses, 4 towers and 4 offices: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -642,6 +661,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string(argv[1]) == "--quick") { // A look before going on; the rest takes some ten minutes.
             for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt, Kind::Shophouse, Kind::Tower, Kind::Office})
                 if (const Report rep = anywhere(kind, 150); rep.total()) check(false, "Hard rule broken on an arbitrary plot, " + rep.first);
+            if (const Report rep = edges(); rep.total()) check(false, "Hard rule broken where the plans change, " + rep.first);
             determinism();
             orientation();
             offices();
@@ -658,6 +678,7 @@ int main(int argc, char** argv) {
             if (const Report rep = anywhere(kind, 10000); rep.total()) broken = rep.first;
         if (const Report rep = anywhere(Kind::Tower, 1500); rep.total()) broken = rep.first;
         if (const Report rep = anywhere(Kind::Office, 1500); rep.total()) broken = rep.first;
+        if (const Report rep = edges(); rep.total()) broken = rep.first;
         check(broken.empty(), "Hard rule broken on an arbitrary plot, " + broken);
         breakages();
         misfits();

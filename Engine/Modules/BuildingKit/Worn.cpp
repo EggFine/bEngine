@@ -138,11 +138,13 @@ void bracket(Builder& b, float x, float d, bool snapped, int level) {
 }
 
 // The pipes to the room: straight up, or in the loop the fitter was too lazy to cut.
-void pipes(Builder& b, const Unit& u, bool cut, int sides) {
+// They come out on the right, or with `left` on the other side.
+void pipes(Builder& b, const Unit& u, bool cut, bool left, int sides) {
     const float x = u.w * .5f + .05f;
     b.tint = u.age > 1 ? glm::vec3(.92f, .84f, .66f) : glm::vec3(1);
     const auto run = [&](std::initializer_list<glm::vec3> line) {
-        for (auto p = line.begin(); p + 1 != line.end(); ++p) b.rod(Surface::Pipe, *p, *(p + 1), .027f, sides, true);
+        const glm::vec3 side{left ? -1.f : 1.f, 1, 1};
+        for (auto p = line.begin(); p + 1 != line.end(); ++p) b.rod(Surface::Pipe, *p * side, *(p + 1) * side, .027f, sides, true);
     };
     if (cut) run({{x, u.h + .12f, .03f}, {x, .3f, .03f}, {x + .05f, .02f, .07f}, {x - .06f, -.12f, .16f}}); // It dangles.
     // Every size was hung by somebody else.
@@ -154,8 +156,8 @@ void pipes(Builder& b, const Unit& u, bool cut, int sides) {
 
 } // namespace
 
-uint32_t hung(Library& library, uint8_t make, uint8_t wear, int32_t width, int32_t height, int32_t depth) {
-    return library.shape({HungPiece, make, wear, width, height, depth}, [&](Builder& b) {
+uint32_t hung(Library& library, uint8_t make, uint8_t wear, int32_t width, int32_t height, int32_t depth, bool left) {
+    return library.shape({HungPiece, make, wear, width, height, depth, left}, [&](Builder& b) {
         const float d = metres(depth), low = metres(width) * .32f;
         const Unit u{metres(width), metres(height), .09f, d, make & 3, make >> 2 & 3, wear};
         const bool snapped = wear == wear::Sagging, gone = wear == wear::Taken;
@@ -175,7 +177,7 @@ uint32_t hung(Library& library, uint8_t make, uint8_t wear, int32_t width, int32
                 bracket(b, -low, d, snapped, level);
                 bracket(b, low, d, false, level);
             }
-            if (level < 2) pipes(b, u, gone, level ? 3 : 6);
+            if (level < 2) pipes(b, u, gone, left, level ? 3 : 6);
         }
         b.tint = glm::vec3(1);
     });

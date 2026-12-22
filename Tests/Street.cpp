@@ -1,5 +1,6 @@
 #include "Core/Deterministic.hpp"
 #include "Modules/Building/Building.hpp"
+#include "Modules/Building/Plan.hpp"
 #include "Modules/Building/Text.hpp"
 #include "Modules/Building/Validate.hpp"
 #include "Modules/World/World.hpp"
@@ -133,7 +134,7 @@ void street() {
                         const bool across = sun == bb::Side::Left || sun == bb::Side::Right;
                         const int32_t w = across ? req.plot.depth : req.plot.width, d = across ? req.plot.width : req.plot.depth;
                         // A stair unit wins over a narrow walk-up whichever way it has to face.
-                        const auto holds = [](int32_t width, int32_t depth) { return width >= 16100 && depth >= 9300; };
+                        const auto holds = [](int32_t width, int32_t depth) { return width >= bb::StairUnitWidth && depth >= bb::StairUnitDepth; };
                         const bool anyUnit = req.kind == bb::Kind::WalkUp &&
                                              (holds(req.plot.width, req.plot.depth) || holds(req.plot.depth, req.plot.width));
                         // A shophouse keeps its arcade on the main street, the plot's front.

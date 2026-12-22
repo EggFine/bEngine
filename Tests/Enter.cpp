@@ -56,6 +56,28 @@ void waysUp(const Building& b, const std::string& what) {
     check(waysIn(b, shut).empty(), what + ": a shutter keeps people from the stairs");
 }
 
+// Houses of a row stand wall to wall, so nothing may reach past the lines they
+// share: it would stand in the neighbour, and the two fronts would flicker.
+void lines(const Building& b, const std::string& what) {
+    constexpr float lip = .035f; // The sheet round a balcony overlaps its slab by this much.
+    kit::Library library;
+    const Rect& p = b.plot;
+    float past = 0;
+    int32_t worst = -1;
+    for (const kit::Instance& i : kit::assemble(library, b)) {
+        const kit::Shape& shape = library.shapes()[i.shape];
+        for (const be::Vertex& v : shape.vertices) {
+            const glm::vec3 at = i.position + kit::rotate(i.turn, v.position);
+            const auto over = [&](Side s, float by) {
+                if (s != b.front && !(b.request.plot.streets & bit(s)) && by > past) past = by, worst = i.component;
+            };
+            over(Side::Left, kit::metres(p.x0) - at.x), over(Side::Right, at.x - kit::metres(p.x1));
+            over(Side::Front, kit::metres(p.y0) + at.z), over(Side::Back, -at.z - kit::metres(p.y1));
+        }
+    }
+    check(past <= lip, std::format("{}: part {} reaches {:.3f} m past a line shared with a neighbour", what, worst, past));
+}
+
 // A leaf turned by its swing closes its own doorway: it hangs from one jamb
 // and reaches the other, or the middle if there are two.
 void doors(const Building& b, const std::string& what, Sizes& sizes) {
@@ -174,6 +196,7 @@ int main() try {
             const std::string what = std::format("{} seed {} on {} x {}", c.what, seed, r.plot.width, r.plot.depth);
             waysUp(b, what);
             doors(b, what, sizes);
+            if (c.kind == Kind::Shophouse || c.kind == Kind::SelfBuilt) lines(b, what); // The others stand free.
             views(b, what);
             compare(b, what, sizes);
             if (seed <= 4) furniture(b, what);
