@@ -107,6 +107,50 @@ void stairs(World& w){
     block(w,{-.85f,0,0},{-.7f,4,4});block(w,{.7f,0,0},{.85f,4,4});
     block(w,{-.7f,0,3.92f},{.7f,.17f*14,6});
 }
+Poses reaching(const Anatomy& a,glm::vec3 feet){
+    const auto limbs=a.limbs();
+    std::array<float,N> own{};
+    own[Human::Waist]=6;own[Human::Chest]=8;
+    own[Human::LeftArm]=own[Human::RightArm]=-72;own[Human::LeftForearm]=own[Human::RightForearm]=25;
+    own[Human::LeftThigh]=own[Human::RightThigh]=-14;own[Human::LeftCalf]=own[Human::RightCalf]=22;own[Human::LeftFoot]=own[Human::RightFoot]=-8;
+    Poses p;
+    for(size_t i=0;i<N;++i){
+        const auto q=glm::angleAxis(glm::radians(own[i]),glm::vec3(1,0,0));
+        if(!i){p[0]={feet-glm::vec3(0,.02f,0),q};continue;}
+        const auto& up=p[size_t(limbs[i].parent)];
+        const auto turn=up.rotation*q;
+        p[i]={on(up,limbs[i].at)-turn*limbs[i].at,turn};
+    }
+    return p;
+}
+// The same blows a few times over, to somebody with the arms out ahead. However
+// they go down, they end up on the ground at full length or close to it.
+void testMany(){
+    const auto body=person();
+    struct Case {const char* name;int limb;glm::vec3 blow;float ahead;}; // Which way the head has to end up, if any.
+    const Case cases[]{{"ahead",Human::Chest,{0,0,-60},-1},{"behind",Human::Chest,{0,0,60},1},{"side",Human::Chest,{50,0,-15},0},
+                       {"limp",Human::LeftCalf,{0,0,-26},0},{"skull",Human::Head,{2,0,-14},-1}};
+    for(const auto& c:cases){
+        float slept=0,fastest=0,hips=0,least=9;
+        int flat=0,right=0;
+        constexpr int times=8;
+        for(int seed=1;seed<=times;++seed){
+            const auto name=std::string(c.name)+"-"+std::to_string(seed);
+            const auto f=fall(name.c_str(),ground,reaching(*body,{0,.01f,0}),c.limb,c.blow,6,uint32_t(seed));
+            const auto head=on(f.end[Human::Head],{0,1.65f,0});
+            const float length=std::min(glm::distance(head,on(f.end[Human::LeftFoot],{.195f,.05f,.05f})),glm::distance(head,on(f.end[Human::RightFoot],{-.195f,.05f,.05f})));
+            const float high=on(f.end[Human::Pelvis],{0,.95f,0}).y;
+            slept=std::max(slept,f.slept);fastest=std::max(fastest,f.fastest);hips=std::max(hips,high);least=std::min(least,length);
+            flat+=length>1.1f&&high<.3f;right+=c.ahead==0||head.z*c.ahead>.5f;
+        }
+        std::printf("      %s: %d of %d stretched out, %d the way they were hit; at rest after %.2f s at most, hips up to %.2f m, at least %.2f m long, %.1f m/s\n",
+                    c.name,flat,times,right,slept,hips,least,fastest);
+        check(slept<5.5f,"all come to rest",slept);
+        check(fastest<9,"nothing flies",fastest);
+        check(right==times,"they go down the way they were hit",float(right));
+        check(flat>=times/2,"most lie stretched out",float(flat));
+    }
+}
 void testFalls(){
     const auto body=person();
     struct Case {const char* name;std::function<void(World&)> scene;Poses from;int limb;glm::vec3 blow;float floor;};
@@ -187,6 +231,15 @@ void testPacked(){
     Poses p;
     r.pose({},p);
     check(r.resting()&&w.stats().awake==0&&glm::distance(p[0].position,back[0].position)<1e-5f,"and lies as it did",r.still());
+    // Somebody brushing past does not make it stretch or curl up.
+    r.strike(Human::LeftCalf,{0,.3f,0},on(p[Human::LeftCalf],{.1f,.3f,0}));
+    for(int i=0;i<400;++i)w.update(frame);
+    Poses nudged;
+    r.pose({},nudged);
+    off=0;
+    for(size_t k=0;k<N;++k)off=std::max(off,glm::distance(on(p[k],body->limbs()[k].at),on(nudged[k],body->limbs()[k].at)));
+    std::printf("      nudged: moved %.3f m at most\n",off);
+    check(r.resting()&&off<.06f,"a nudge leaves it as it lies",off);
     r.strike(Human::Chest,{0,30,0},on(p[Human::Chest],{0,1.3f,0}));
     for(int i=0;i<20;++i)w.update(frame);
     check(!r.resting(),"until something hits it",0);
@@ -201,6 +254,35 @@ void testPacked(){
     check(w.take({-50,-50,-50},{50,50,50}).bodies.size()==1,"and is not taken along with the floor",0); // The floor itself.
     const auto hit=body->cast(back,on(back[Human::Head],{0,1.68f,1}),on(back[Human::Head],{0,1.68f,-1}));
     check(hit.limb==Human::Head&&std::abs(hit.fraction-.43f)<.03f,"a ray finds the head",hit.fraction);
+}
+// Three who fall over each other come to rest together, and none wakes the next.
+void testHeap(){
+    Options o;o.threads=0;
+    World w(o);
+    ground(w);
+    const auto body=person();
+    std::vector<Ragdoll> all;
+    std::vector<Poses> from;
+    for(int i=0;i<3;++i)from.push_back(standing({.1f*float(i),.01f,-.55f*float(i)}));
+    for(int i=0;i<3;++i){
+        all.emplace_back(w,body,from[size_t(i)],from[size_t(i)],float(frame));
+        all.back().strike(Human::Chest,{0,0,-50},on(from[size_t(i)][Human::Chest],{0,1.3f,0}));
+        all.back().release(.12f,Human::slump(Human::Chest,uint32_t(i+1)));
+    }
+    float last=0;
+    int woken=0;
+    bool slept[3]{};
+    for(int i=0;i<int(15/frame);++i){
+        w.update(frame);
+        for(size_t k=0;k<3;++k){
+            const bool rests=all[k].resting();
+            if(slept[k]&&!rests)++woken;
+            if(!rests)last=float(i*frame);
+            slept[k]=rests;
+        }
+    }
+    std::printf("      heap: all at rest after %.2f s, woken %d times\n",last,woken);
+    check(last<9&&w.stats().awake==0,"a heap comes to rest, and none wakes the others again",last);
 }
 void bench(){
     // Twelve fall over at once, again and again.
@@ -217,7 +299,7 @@ void bench(){
                 const auto from=standing({float(i%4)*.8f,.01f,float(i/4)*.8f},float(i));
                 all.emplace_back(w,body,from,from,float(frame));
                 all.back().strike(Human::Chest,glm::vec3(std::sin(float(i*7)),0,std::cos(float(i*7)))*45.f,on(from[2],{0,1.3f,0}));
-                all.back().release();
+                all.back().release(.12f,Human::slump(Human::Chest,uint32_t(i)));
             }
             for(int i=0;i<150;++i){w.update(frame);times.push_back(w.stats().milliseconds);awake+=w.stats().awake;}
         }
@@ -230,7 +312,7 @@ void bench(){
 int main(int argc,char** argv){
     if(argc>1&&std::string_view(argv[1])=="--bench"){bench();return 0;}
     if(argc>2&&std::string_view(argv[1])=="--trace")trace=open(argv[2]);
-    testFalls();testBlows();testPacked();
+    testFalls();testMany();testBlows();testPacked();testHeap();
     if(trace)std::fclose(trace);
     std::printf("%s\n",fails?"FAILED":"All ragdoll tests passed");
     return fails!=0;

@@ -131,8 +131,8 @@ std::shared_ptr<const Anatomy> Human::build() const {
                       radians(r.twistLow),radians(r.twistHigh),stiff*mass/75,holds*mass/75,unfolds*mass/75};
     };
     set(Pelvis,-1,rounded(pelvis),.142f,.5f*(pelvis.low+pelvis.high),up,up,x,{},0);
-    set(Waist,Pelvis,rounded(belly),.139f,waist,up,rotated(up,8,x),x,{24,14,-12,12},6,120);
-    set(Chest,Waist,rounded(ribs),.216f,chest,up,rotated(up,8,x),x,{24,14,-16,16},6,120);
+    set(Waist,Pelvis,rounded(belly),.139f,waist,up,rotated(up,8,x),x,{24,14,-12,12},6,155);
+    set(Chest,Waist,rounded(ribs),.216f,chest,up,rotated(up,8,x),x,{24,14,-16,16},6,155);
     set(Head,Chest,rounded(head),.081f,neck,up,up,x,{42,32,-55,55},1.2f,8);
     for(int side=0;side<2;++side){
         const auto& s=sides[size_t(side)];
@@ -145,9 +145,9 @@ std::shared_ptr<const Anatomy> Human::build() const {
         set(arms+1,arms,rod(s.elbow,s.wrist,forearm),.016f,s.elbow,lower,rotated(upper,70,elbow),elbow,{70,0,-55,55},.4f,4);
         set(arms+2,arms+1,rod(s.wrist,s.fingers,hand),.006f,s.wrist,palm,palm,elbow,{45,22,-8,8},.2f,1);
         const vec3 femur=glm::normalize(s.knee-s.hip),shin=glm::normalize(s.ankle-s.knee);
-        set(legs,Pelvis,rod(s.hip,s.knee,thigh),.1f,s.hip,femur,rotated(rotated(femur,-42,x),6*out,ahead),x,{62,26,-28,28},2.5f,160,30);
-        set(legs+1,legs,rod(s.knee,s.ankle,calf),.0465f,s.knee,shin,rotated(femur,68,x),x,{68,0,-6,6},1.5f,120,25);
-        set(legs+2,legs+1,rounded(s.foot),.0145f,s.ankle,shin,rotated(shin,10,x),x,{32,14,-10,10},.8f,60);
+        set(legs,Pelvis,rod(s.hip,s.knee,thigh),.1f,s.hip,femur,rotated(rotated(femur,-42,x),6*out,ahead),x,{62,26,-28,28},2.5f,210,30);
+        set(legs+1,legs,rod(s.knee,s.ankle,calf),.0465f,s.knee,shin,rotated(femur,68,x),x,{68,0,-6,6},1.5f,155,25);
+        set(legs+2,legs+1,rounded(s.foot),.0145f,s.ankle,shin,rotated(shin,10,x),x,{32,14,-10,10},.8f,80);
     }
     return std::make_shared<const Anatomy>(std::move(l));
 }
@@ -160,12 +160,12 @@ std::array<Give,Human::Count> Human::slump(int limb,uint32_t seed){
     std::array<Give,Count> out;
     const bool head=limb==Head,leg=limb>=LeftThigh;
     // Ankles that still held would keep them on their feet.
-    for(const int i:{int(Waist),int(Chest)})out[size_t(i)].hold=head?any(.05f,.2f):leg?any(.3f,.5f):any(.55f,.8f);
+    for(const int i:{int(Waist),int(Chest)})out[size_t(i)].hold=head?any(.07f,.27f):leg?any(.4f,.7f):any(.75f,1.1f);
     for(int i=Head;i<LeftThigh;++i)out[size_t(i)].hold=head?0:any(.03f,.12f);
     for(const int i:{int(LeftThigh),int(RightThigh)}){
         const bool hit=limb>=i&&limb<i+3;
-        out[size_t(i)]={hit?0.f:head?any(.05f,.18f):leg?any(.3f,.5f):any(.5f,.8f),any(.05f,.4f)};
-        out[size_t(i+1)]={hit?0.f:head?any(.05f,.18f):leg?any(.25f,.5f):any(.3f,.65f),any(.05f,.6f)};
+        out[size_t(i)]={hit?0.f:head?any(.07f,.24f):leg?any(.4f,.7f):any(.7f,1.1f),any(.05f,.4f)};
+        out[size_t(i+1)]={hit?0.f:head?any(.07f,.24f):leg?any(.35f,.7f):any(.4f,.9f),any(.05f,.6f)};
         out[size_t(i+2)].hold=0;
     }
     return out;
@@ -177,6 +177,7 @@ constexpr float Recovery=.55f,Fade=.2f; // Seconds from a blow to full strength,
 constexpr float HandOver=.12f;          // Seconds from the animation to the fall in what is drawn.
 constexpr float Down=.55f,Flat=2.8f;    // Seconds after the release between which limbs unfold.
 constexpr float Slide=1.5f;             // How fast at most, in radians a second.
+constexpr float Long=10;                // Seconds that one who starts asleep counts as having lain there.
 }
 struct Ragdoll::Impl final : Tenant {
     struct Part {
@@ -193,9 +194,11 @@ struct Ragdoll::Impl final : Tenant {
     const Anatomy::Impl& about;
     std::vector<Part> parts;
     bool loose=false,asleep=false;
+    bool roused=false;          // Woken, but nothing has moved it much yet.
     float shown=0;              // How much of the blows is drawn while it follows.
     float letting=0;            // Seconds over which it lets go.
     float age=0,calm=0,slept=0; // Seconds since released, since it nearly stopped, and since it came to rest.
+    float spent=0;              // The clock of the joints. Once it has come to rest they are limp for good, whatever wakes it.
 
     Impl(World& w,std::shared_ptr<const Anatomy> a,std::span<const Pose> now,std::span<const Pose> before,float seconds,uint64_t tag)
         :world(w),scene(Access::scene(w)),made(std::move(a)),about(*made->impl){
@@ -263,7 +266,7 @@ struct Ragdoll::Impl final : Tenant {
 
     void wake(){
         for(auto& p:parts)scene.system.GetBodyInterface().ActivateBody(p.body);
-        asleep=false;calm=slept=0;age=std::min(age,1.2f);
+        asleep=false;roused=true;slept=0;
     }
     void strike(int limb,glm::vec3 impulse,glm::vec3 at,float daze){
         need(limb>=0&&size_t(limb)<parts.size()&&finite(impulse)&&finite(at),"Invalid blow");
@@ -277,7 +280,7 @@ struct Ragdoll::Impl final : Tenant {
         for(size_t i=1;i<parts.size();++i)far[i]=std::max(far[i],far[size_t(about.limbs[i].parent)]*.6f);
         for(size_t i=0;i<parts.size();++i)parts[i].daze=std::max(parts[i].daze,far[i]);
         shown=1;
-        wake();
+        wake();calm=0;
         scene.system.GetBodyInterface().AddImpulse(parts[size_t(limb)].body,j(impulse),j(at));
     }
     void release(float seconds,std::span<const Give> give){
@@ -287,14 +290,14 @@ struct Ragdoll::Impl final : Tenant {
             parts[i].give=give[i];
             if(give[i].hold<.15f)parts[i].daze=1; // Not even the animation holds it.
         }
-        loose=true;letting=std::max(seconds,0.f);age=calm=slept=0;
+        loose=true;letting=std::max(seconds,0.f);age=calm=slept=spent=0;
         // An arm that reached through a wall would stay in it for good.
         const auto from=on(now(body(parts[0])),about.centres[0]);
         for(size_t i=1;i<parts.size();++i)
             parts[i].through=bool(world.cast(from,on(now(body(parts[i])),about.centres[i]),0,SeeObstacles));
         relayer(layer::limb);
         asleep=!body(parts[0]).IsActive();
-        if(asleep)age=std::max(letting,HandOver);
+        if(asleep){age=std::max(letting,Long);spent=Flat;}
     }
     void rest(){
         std::vector<BodyID> all;
@@ -304,11 +307,11 @@ struct Ragdoll::Impl final : Tenant {
             all.push_back(p.body);
         }
         scene.system.GetBodyInterface().DeactivateBodies(all.data(),int(all.size()));
-        asleep=true;
+        asleep=true;spent=std::max(spent,Flat);
     }
 
     void before(float h,int left) override {
-        if(loose&&std::ranges::none_of(parts,[&](const Part& p){return body(p).IsActive();})){asleep=true;slept+=h;return;}
+        if(loose&&std::ranges::none_of(parts,[&](const Part& p){return body(p).IsActive();})){asleep=true;slept+=h;spent=std::max(spent,Flat);return;}
         if(loose&&asleep)wake(); // Something ran into it.
         const float hold=!loose?1.f:letting>0?std::max(0.f,1-age/letting):0.f;
         if(hold>0)for(size_t i=0;i<parts.size();++i){
@@ -336,11 +339,11 @@ struct Ragdoll::Impl final : Tenant {
         }
         // Somebody who is shot does not fold up like a puppet. They topple, and go limp on the way. Once they
         // are down, limbs that ended up under the body slide out, or it would stay there on its knees.
-        const float slide=glm::smoothstep(Down,Down+.3f,age)*(1-glm::smoothstep(Flat-.5f,Flat,age));
-        for(size_t i=1;i<parts.size()&&age<Flat+h;++i){
+        const float slide=glm::smoothstep(Down,Down+.3f,spent)*(1-glm::smoothstep(Flat-.5f,Flat,spent));
+        for(size_t i=1;i<parts.size()&&spent<Flat+h;++i){
             auto& p=parts[i];
             const auto& l=about.limbs[i];
-            const float strength=p.give.hold>0?1-glm::smoothstep(.35f*p.give.hold,p.give.hold,age):0.f;
+            const float strength=p.give.hold>0?1-glm::smoothstep(.35f*p.give.hold,p.give.hold,spent):0.f;
             p.joint->SetMaxFrictionTorque(l.stiff+l.holds*strength);
             if(l.unfolds<=0)continue;
             const auto up=body(parts[size_t(l.parent)]).GetRotation(),own=body(p).GetRotation();
@@ -353,7 +356,7 @@ struct Ragdoll::Impl final : Tenant {
             // Z is what the joint bends about, see `join`.
             p.joint->SetTargetAngularVelocityCS({0,0,-std::copysign(Slide*glm::smoothstep(0.f,.4f,over),bent)});
         }
-        age+=h;
+        age+=h;spent+=h;
         for(size_t i=1;i<parts.size();++i)if(parts[i].through){
             auto& p=parts[i];
             auto& b=body(p);
@@ -365,7 +368,13 @@ struct Ragdoll::Impl final : Tenant {
         }
     }
     void after(float h) override {
-        if(!loose||asleep)return;
+        if(!loose)return;
+        if(asleep){
+            if(std::ranges::none_of(parts,[&](const Part& p){return body(p).IsActive();}))return;
+            // Touched by something in this very step. Unless that moves it, it sleeps on at once: two
+            // bodies that lie on each other would otherwise wake one another for ever.
+            asleep=false;roused=true;slept=0;
+        }
         // The longer it lies there, the less it takes to stop it.
         const float tired=std::clamp((age-1.8f)*2.5f,0.f,9.f);
         float fastest=0;
@@ -379,6 +388,7 @@ struct Ragdoll::Impl final : Tenant {
                 b.SetLinearVelocity(b.GetLinearVelocity()*keep);b.SetAngularVelocity(b.GetAngularVelocity()*keep);
             }
         }
+        if(roused&&fastest>.7f){roused=false;age=std::min(age,1.2f);} // Pushed for real. It has to settle anew.
         calm=fastest<(age>5?.35f:.12f)?calm+h:0;
         if(calm>.4f&&age>1.2f)rest();
     }
