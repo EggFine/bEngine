@@ -89,6 +89,20 @@ void testFraming(){
     check(changes==1,"steps at the end of it change nothing",float(changes));
     count(out,5);
     check(changes==2&&before>2.6f&&step<.055f,"goes back once outside",before);
+    // Out of the passage where the level knows what is out of doors. The view follows
+    // through the opening and has nine tenths of its distance within 0.7 s.
+    m.reset({0,0,-1.5f},3.14159265f);cam.yaw=3.14159265f;cam.hint=OrbitCamera::Hint{1.1f,.28f,0};cam.update(m,{},1.f/60,true);
+    before=low=high=glm::distance(cam.eye,head());step=0;run({},.5f);
+    float since=0,took=9;
+    for(int i=0;i<150;++i){
+        const float z=m.state().feet.z;
+        if(z>.35f)cam.hint=OrbitCamera::Hint{.open=true};
+        run({{0,.5f},3.14159265f},1.01f/60);
+        if(z>0)since+=1.f/60;
+        if(before>.9f*cam.framing.distance)took=std::min(took,since);
+    }
+    check(took<.7f&&step<.13f,"goes back as soon as somebody is out",took);
+    cam.hint.reset();
     // A post that passes between.
     start({6.6f,0,6.4f});run({{1,0}},1.6f);
     check(high-low<.1f,"looks past a post",high-low);

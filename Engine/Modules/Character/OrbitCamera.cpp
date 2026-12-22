@@ -72,7 +72,8 @@ void OrbitCamera::update(const Motor& world,glm::vec2 radians,float dt,bool cut)
 void OrbitCamera::steady(const Motor& world,glm::vec3 center,float dt,bool snap){
     const auto& p=world.state();
     const auto ease=[&](float a,float b,float k){return snap?b:b+(a-b)*std::exp(-k*dt);};
-    raised=ease(raised,((hint?hint->raise:0.f)+(within==Space::Open?0.f:framing.lift))*stature,4.f);
+    const bool told=hint&&!hint->open,sky=hint&&hint->open; // In a room, or out of doors, by what the level knows.
+    raised=ease(raised,((told?hint->raise:0.f)+(within==Space::Open?0.f:framing.lift))*stature,4.f);
     wary=ease(wary,embattled?1.f:0.f,3.f);
     if(std::abs(raised)>.001f)center=along(world,center,{0,raised,0});
     const auto near=[&](glm::vec3 a){return glm::length(glm::vec2(a.x-p.feet.x,a.z-p.feet.z))+std::abs(a.y-p.feet.y);};
@@ -93,20 +94,23 @@ void OrbitCamera::steady(const Motor& world,glm::vec3 center,float dt,bool snap)
     for(size_t k=0;k<8;++k){around+=walls[k]<Far-.2f;if(k<4)width=std::min(width,walls[k]+walls[k+4]);}
     const bool roof=ceiling<2.5f;
     // An awning over a pavement has one wall, a room has them on most sides.
-    const bool room=roof?around>=4:around>=6,outside=roof?around==0:around<=4;
     const bool passage=framing.snug>0&&width<1.95f,wide=framing.snug<=0||width>2.4f;
-    if(hint){within=Space::Room;opening=narrowing=widening=0;enclosed=tight=p.feet;}
-    else if(snap){
+    const bool room=sky?passage&&around>=6&&!roof:roof?around>=4:around>=6,outside=sky?!room&&wide:roof?around==0:around<=4;
+    if(told){within=Space::Room;opening=narrowing=widening=leaving=0;enclosed=tight=p.feet;indoors=true;}
+    else if(sky&&indoors&&!snap){
+        within=Space::Open;opening=narrowing=widening=0;enclosed=tight=p.feet;
+        indoors=false;leaving=2.5f;
+    }else if(indoors=false;snap){
         within=!room?Space::Open:passage?Space::Passage:Space::Room;
         opening=narrowing=widening=0;enclosed=tight=p.feet;
     }else if(within==Space::Open){
-        narrowing=room?narrowing+dt:0;
-        if(narrowing>.2f){within=passage?Space::Passage:Space::Room;opening=narrowing=widening=0;enclosed=tight=p.feet;}
+        narrowing=room&&leaving<=0?narrowing+dt:0;
+        if(narrowing>(sky?.35f:.2f)){within=passage?Space::Passage:Space::Room;opening=narrowing=widening=0;enclosed=tight=p.feet;}
     }else{
         // Out again only well away from where it was last narrow, so that a step or two
         // at a door changes nothing.
         if(!outside){opening=0;enclosed=p.feet;}else if(!embattled)opening+=dt;
-        if(opening>framing.wait&&(near(enclosed)>2.2f||(opening>2&&around==0&&!roof))){within=Space::Open;opening=narrowing=widening=0;}
+        if(opening>framing.wait&&(near(enclosed)>(sky?.6f:2.2f)||(opening>2&&around==0&&!roof))){within=Space::Open;opening=narrowing=widening=0;}
         else if(within==Space::Room){
             narrowing=passage?narrowing+dt:0;
             if(narrowing>.35f){within=Space::Passage;narrowing=widening=0;tight=p.feet;}
@@ -131,7 +135,7 @@ void OrbitCamera::steady(const Motor& world,glm::vec3 center,float dt,bool snap)
 
     // Over the other shoulder while this one is in a wall. The player's choice comes back.
     const bool open=within==Space::Open;
-    const float aside=(open?framing.shoulder:hint?hint->shoulder:framing.closeShoulder)+.1f*closeness;
+    const float aside=(open?framing.shoulder:told?hint->shoulder:framing.closeShoulder)+.1f*closeness;
     const glm::vec3 right{std::cos(yaw),0,std::sin(yaw)};
     const auto lane=[&](float s){return reach(world,base,right*(s*(aside+.05f)));};
     const float chosen=lane(side);
@@ -144,7 +148,7 @@ void OrbitCamera::steady(const Motor& world,glm::vec3 center,float dt,bool snap)
     }
     const float size=.4f+.6f*stature;
     const float rest=open?(framing.distance-framing.crouched*p.stance)*(1.f-.5f*closeness)+framing.rush*glm::smoothstep(3.6f,4.7f,p.speed)
-                         :((hint?hint->distance:within==Space::Passage?std::lerp(framing.snug,framing.close,wary):framing.close)+framing.fight*wary)*(1.f-.15f*closeness);
+                         :((told?hint->distance:within==Space::Passage?std::lerp(framing.snug,framing.close,wary):framing.close)+framing.fight*wary)*(1.f-.15f*closeness);
     const float goal=rest*size;
     const auto backAt=[&](float turn){
         return -glm::vec3(std::sin(yaw+turn)*std::cos(pitch),std::sin(pitch),-std::cos(yaw+turn)*std::cos(pitch));
@@ -183,7 +187,13 @@ void OrbitCamera::steady(const Motor& world,glm::vec3 center,float dt,bool snap)
     if(soon<goal-.01f&&soon<limit&&sight(world,then,then+backAt(turn)*goal,{std::cos(yaw+turn),0,std::sin(yaw+turn)})>=2)soon=goal;
     if(want>=asked-.005f)want=goal; // Another distance is asked for, and nothing held the view.
     asked=goal;
+    if(snap)leaving=0;
     if(snap){want=std::min(goal,limit);free=0;blocked=p.feet;}
+    else if(leaving>0){
+        // Through the door behind the character as soon as it lets the view pass.
+        want=std::max(std::min(limit,std::max(soon,boom)),std::min(.55f*size,goal));free=0;blocked=p.feet;
+        leaving=want>=goal-.005f&&boom>.97f*goal?0.f:leaving-dt;
+    }
     else if(std::min(limit,soon)<std::min(want,goal)-.005f&&want>std::min(.55f*size,goal)+.001f){
         // Not held any nearer than this. Closer to a wall it goes in and out with it.
         want=std::max(std::min(limit,soon),std::min(.55f*size,goal));free=0;blocked=p.feet;
@@ -201,14 +211,15 @@ void OrbitCamera::steady(const Motor& world,glm::vec3 center,float dt,bool snap)
         if(free>framing.wait*(embattled?2.f:1.f)&&(near(blocked)>.8f||free>3.f)){want=spare;free=0;}
     }
     // Quick on the way in, slow on the way out, and never a jump but to stay out of a wall.
-    const float to=std::min(want,goal),half=to<boom?(to<limit-.3f&&limit>=goal-.01f?.16f:.06f):.3f;
+    const float to=std::min(want,goal),half=to<boom?(to<limit-.3f&&limit>=goal-.01f?.16f:.06f):leaving>0?.19f:.3f;
     if(snap){boom=to;speed=0;}
     else{
         const float w=1.678f/half,e=std::exp(-w*dt),off=boom-to,pull=speed+off*w;
         const float next=to+(off+pull*dt)*e;
         speed=(speed-pull*w*dt)*e;
-        boom=std::clamp(next,boom-2.6f*dt,boom+1.6f*dt);
-        if(boom!=next)speed=std::clamp(speed,-2.6f,1.6f);
+        const float most=leaving>0?6.f:1.6f;
+        boom=std::clamp(next,boom-2.6f*dt,boom+most*dt);
+        if(boom!=next)speed=std::clamp(speed,-2.6f,most);
     }
     if(boom>limit){boom=limit;speed=std::min(speed,0.f);}
     const auto delta=anchor+backAt(0)*boom-center;

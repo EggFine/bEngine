@@ -22,7 +22,10 @@ struct OrbitCamera {
     } framing;
     // What a level knows about the space the character is in. It takes the place of
     // measuring, as a passage and the rooms off it can then share one distance.
-    struct Hint {float distance=1.1f,shoulder=.28f,raise=0;}; // `raise` lifts the view above the shoulders.
+    // `raise` lifts the view above the shoulders. `open` is out of doors, where the other
+    // numbers do not count: who comes out gets the whole distance back at once, and only
+    // an alley between walls still brings the view closer.
+    struct Hint {float distance=1.1f,shoulder=.28f,raise=0;bool open=false;};
     std::optional<Hint> hint;
     bool embattled=false; // Keeps the kind of space it began in, unless that gets narrower.
     glm::vec3 eye{};
@@ -43,6 +46,8 @@ private:
     std::array<float,8> walls{};      // Free way round the head, every eighth of a turn.
     float ceiling{};
     unsigned turnOf{};                // Which of them is measured next.
+    bool indoors=false;               // The last hint was of a room.
+    float leaving{};                  // Seconds left to go back out of doors without waiting for space.
     float opening{},narrowing{},widening{}; // Seconds the space has looked like another kind.
     glm::vec3 enclosed{},tight{};     // Where it last looked like the kind it is.
     float want=3,free{},asked=3;      // Where the boom rests, for how long there has been space for more, and what was asked for.
