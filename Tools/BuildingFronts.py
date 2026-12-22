@@ -95,7 +95,7 @@ def draw_side(b, heights, items, side, font, title):
             walls.append((deep([x0, y0, x1, y1]), a, c, e, tall, floor, i, bool(wall[9])))
     for _, a, c, e, tall, floor, i, is_open in sorted(walls, key=lambda k: k[0]):
         box(a, c, e, e + tall, fill=(205, 205, 215) if is_open else (243, 238, 226), outline=(215, 208, 192))
-        for wi, offset, width, _, _, leaf in floor["doors"]:
+        for wi, offset, width, _, _, leaf, _ in floor["doors"]:
             if wi == i and not is_open:
                 box(a + offset, a + offset + width, e, e + (DOOR if leaf else 2800), fill=(140, 105, 80))
     for i in sorted(items, key=lambda k: (k["host"] == 4, deep(k["box"]))):

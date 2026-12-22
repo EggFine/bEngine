@@ -7,9 +7,9 @@ namespace be::building {
 namespace {
 
 // Old walk-ups climb in steps of 175 mm. Going under 220 mm is a ladder.
-inline constexpr int32_t Rise = 175, OwnRise = 190, LeastTread = 220, MostTread = 280, LeastLanding = 1080, Gap = 60;
+inline constexpr int32_t Rise = 175, OwnRise = 190, LeastTread = 220, MostTread = 280, Gap = size::RunGap;
 inline constexpr int32_t BehindLeaf = 650; // Between an open door and the first step.
-inline constexpr int32_t Doubled = 2 * StairLane + Gap; // Wide enough to turn back beside itself.
+inline constexpr int32_t Doubled = 2 * size::Run + Gap; // Wide enough to turn back beside itself.
 
 // How far a door reaches from the low end of the clear well.
 struct Reach {
@@ -26,8 +26,7 @@ void doors(const Floor& f, int32_t room, const Staircase& s, std::vector<Reach>&
         const bool across = wall.vertical() != s.alongY; // On an end wall.
         const int32_t line = s.alongY ? wall.y0 : wall.x0;
         const int32_t from = across ? line : line + d.offset, to = across ? line : from + d.width;
-        // Doors from 1.2 m on have two leaves.
-        const int32_t leaf = !across || !d.leaf || d.to != room ? 0 : d.width < 1200 ? d.width : d.width / 2;
+        const int32_t leaf = !across || !d.leaf || d.to != room ? 0 : d.width < size::DoubleDoor ? d.width : d.width / 2;
         (d.from == Outside || d.to == Outside ? street : homes).push_back({from - low, to - low, leaf});
     }
 }
@@ -158,7 +157,7 @@ std::vector<Staircase> staircases(const Building& b) {
             if (under != out.end()) s.highEnd = under->highEnd;
             else if (!foot.empty()) s.highEnd = foot[0].near + foot[0].far > s.length;
         }
-        s.landing = LeastLanding, s.end = 800;
+        s.landing = std::min(s.width, size::Landing), s.end = s.landing;
         std::vector<Reach> all = homes;
         all.insert(all.end(), street.begin(), street.end());
         for (const Reach& h : all) {
@@ -178,6 +177,12 @@ std::vector<Staircase> staircases(const Building& b) {
     };
     for (Staircase& s : out) level(s);
     for (size_t i = out.size(); i-- > 0;) level(out[i]);
+    // The flights over a sunken street door climb as steeply as the first.
+    std::vector<uint8_t> over(out.size(), 0);
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (out[i].sunken) over[i] = 1;
+        if (const Staircase* n = above(b, out, out[i]); n && over[i]) over[size_t(n - out.data())] = 1;
+    }
     for (Staircase& s : out) {
         // A family's own straight stair is a little steeper.
         const int32_t rise = s.width >= Doubled ? Rise : OwnRise;
@@ -188,8 +193,9 @@ std::vector<Staircase> staircases(const Building& b) {
             s.lane = (s.width - Gap) / 2;
             s.first = s.sunken ? risers / 2 + 2 : (risers + 1) / 2;
             s.second = risers - s.first;
-            // The same going on every storey, with a metre left for the longest run's half landing.
-            s.tread = std::clamp((run - 1000) / (risers / 2 + 1) / 5 * 5, LeastTread, MostTread);
+            // The same going on every storey, with a landing left for the longest run to turn on.
+            const int32_t goes = over[size_t(&s - out.data())] ? risers / 2 + 1 : (risers + 1) / 2 - 1;
+            s.tread = std::clamp((run - size::Landing) / goes / 5 * 5, LeastTread, MostTread);
         } else {
             s.lane = s.width;
             s.first = risers;
@@ -197,8 +203,8 @@ std::vector<Staircase> staircases(const Building& b) {
         }
     }
     // A half landing higher than usual would bring people's heads up against
-    // the next one, so that one keeps its distance. From storey to storey they
-    // come back down to the middle as far as heads allow.
+    // the next one, so that one keeps its distance, and from storey to storey
+    // they come back down to the middle.
     for (const Staircase& s : out) {
         const Staircase* n = above(b, out, s);
         if (!n || !n->second) continue;

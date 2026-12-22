@@ -1,6 +1,7 @@
 #include "Modules/Building/Facade.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <utility>
 
 // What each household did to its own part of the outside. Everything stays
@@ -42,7 +43,7 @@ struct Taste {
 
 Taste taste(const Building& b, const Manner& m, const Household& h, det::Rng& rng) {
     Taste t;
-    const int32_t storey = h.floor - b.ground, last = int32_t(b.floors.size()) - 1 - h.floor;
+    const int32_t storey = h.floor - b.ground, last = b.top() - h.floor;
     const bool vacant = h.occupants.archetype == Archetype::Vacant, tower = b.kind == Kind::Tower;
     const bool old = b.kind == Kind::WalkUp;
     // Every household had its own fitters, and none of them brought a level.
@@ -116,8 +117,7 @@ struct Dresser {
             x.box = o.face.box(o.from, o.to, -b.floors[size_t(o.face.floor)].walls[size_t(o.face.wall)].thickness, 0);
             x.bottom = o.sill, x.top = o.head;
             fitter.put(x);
-            // Behind a closed balcony a window needs no bars of its own.
-            if (!t.grilles || o.balcony >= 0) continue;
+            if (b.floors[size_t(o.face.floor)].windows[size_t(o.window)].pane != Pane::Barred) continue;
             const auto bars = [&](uint8_t style, int32_t beside, int32_t near, int32_t far) {
                 Fitting g = over(o, Fixture::Grille, style);
                 g.box = o.face.box(std::max(o.from - beside, o.face.from + 20), std::min(o.to + beside, o.face.to - 20), near, far);
@@ -282,11 +282,11 @@ Manner manner(const Building& b) {
     switch (b.kind) {
     case Kind::Tower:
         m.sash = style::Sliding, m.aprons = apron < 70, m.apron = style::Glass, m.ledges = true;
-        m.heads = m.tanks = true, m.tank = style::Concrete, m.solar = b.floors.size() <= 18 && solar < 25;
+        m.heads = m.tanks = true, m.tank = style::Concrete, m.solar = b.top() < 18 && solar < 25;
         break;
     case Kind::Office:
         // Glass from the knee up goes with cooling towers on the roof.
-        m.plant = std::ranges::any_of(b.floors.back().windows, [](const Window& w) { return w.height >= 2200; });
+        m.plant = std::ranges::any_of(b.floors[size_t(b.top())].windows, [](const Window& w) { return w.height >= 2200; });
         m.sash = m.plant ? style::Curtain : style::Sliding;
         m.heads = true, m.tanks = tanks < 70, m.tank = style::Concrete, m.bands = !m.plant && bands < 50;
         break;
@@ -315,6 +315,78 @@ void dress(Fitter& fitter, const Manner& m, int32_t household) {
     d.windows();
     d.coolers();
     d.shades();
+}
+
+void settleWindows(Building& b) {
+    if (b.empty()) return;
+    const Manner m = manner(b);
+    std::vector<std::vector<Face>> walls;
+    for (int32_t k = 0; k < int32_t(b.floors.size()); ++k) walls.push_back(faces(b, k));
+    const auto behind = [&](int32_t floor, const Window& w) -> const Face* {
+        for (const Face& k : walls[size_t(floor)])
+            if (k.wall == w.wall) return &k;
+        return nullptr;
+    };
+    const auto wayOut = [](const Window& w) { return w.pane == Pane::Open || w.pane == Pane::Broken; };
+    const auto leave = [&](det::Rng& rng, bool vacant) { // Nobody opens the fixed panes of a glass front.
+        const uint32_t k = rng.below(100);
+        return k < (vacant ? 35u : 20u) ? Pane::Broken : k < (vacant ? 45u : 42u) ? (m.sash == style::Curtain ? Pane::Broken : Pane::Open) : Pane::Shut;
+    };
+    // The stairs and passages everybody shares.
+    det::Rng common(det::child(b.request.building, 0x0d7));
+    for (Floor& f : b.floors)
+        for (Window& w : f.windows) w.pane = common.chance(1, 4) ? Pane::Broken : Pane::Shut;
+    for (const Household& home : b.households) {
+        det::Rng rng(det::child(home.seed, 0x0e1)), luck(det::child(home.seed, 0x0d7));
+        const Taste t = taste(b, m, home, rng);
+        const bool vacant = home.occupants.archetype == Archetype::Vacant;
+        bool out = false;
+        std::vector<Window*> large;
+        for (const RoomRef& r : home.rooms) {
+            Floor& f = b.floors[size_t(r.floor)];
+            for (const Balcony& c : f.balconies) out = out || (c.room == r.room && !t.barred);
+            for (int32_t i = 0; r.floor == b.ground && i < int32_t(f.doors.size()); ++i) {
+                const Door& d = f.doors[size_t(i)];
+                const int32_t other = d.from == r.room ? d.to : d.to == r.room ? d.from : r.room;
+                out = out || (other != r.room && i != home.entrance && (other == Outside || f.outdoors(other)));
+            }
+            for (Window& w : f.windows) {
+                const Face* k = behind(r.floor, w);
+                if (!k || k->room != r.room) continue;
+                // Behind a balcony's own bars or panes a window needs none.
+                const Rect before = k->box(k->from + w.offset, k->from + w.offset + w.width, 0, 300);
+                const bool sheltered = std::ranges::any_of(f.balconies, [&](const Balcony& c) { return !intersect(before, c.box).empty(); });
+                w.pane = t.grilles && !sheltered ? Pane::Barred : leave(luck, vacant);
+                if (!climbable(f, w) || sheltered) continue;
+                large.push_back(&w);
+                out = out || wayOut(w);
+            }
+        }
+        if (!out && !large.empty()) large[luck.below(uint32_t(large.size()))]->pane = m.sash == style::Curtain || luck.chance(1, 2) ? Pane::Broken : Pane::Open;
+    }
+    // Two ways in on the ground, on different sides.
+    Floor& ground = b.floors[size_t(b.ground)];
+    uint32_t sides = 0;
+    const auto count = [&] { return std::popcount(sides); };
+    for (const Door& d : ground.doors)
+        if ((d.from == Outside || d.to == Outside) && d.leaf) {
+            const Wall& w = ground.walls[size_t(d.wall)];
+            sides |= bit(w.low == Outside ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back));
+        }
+    const auto open = [&](const Window& w) -> const Face* {
+        const Face* k = behind(b.ground, w);
+        return k && ground.walls[size_t(w.wall)].exterior() && climbable(ground, w) ? k : nullptr;
+    };
+    for (const Window& w : ground.windows)
+        if (const Face* k = open(w); k && wayOut(w)) sides |= bit(k->out);
+    while (count() < 2) {
+        Window* best = nullptr;
+        for (Window& w : ground.windows)
+            if (const Face* k = open(w); k && !(sides & bit(k->out)) && (!best || w.width > best->width)) best = &w;
+        if (!best) break;
+        best->pane = Pane::Broken;
+        sides |= bit(open(*best)->out);
+    }
 }
 
 std::vector<Fitting> exterior(const Building& b) {

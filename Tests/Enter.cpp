@@ -2,6 +2,7 @@
 #include "Modules/Building/Exterior.hpp"
 #include "Modules/Building/Routes.hpp"
 #include "Modules/Building/View.hpp"
+#include "Modules/BuildingKit/Furnishing.hpp"
 #include "Modules/BuildingKit/Kit.hpp"
 
 #include <algorithm>
@@ -73,7 +74,7 @@ void doors(const Building& b, const std::string& what, Sizes& sizes) {
         const float a = along(i.position), e = along(i.position + kit::rotate(shut, {wide, 0, 0}));
         const float low = kit::metres(d.offset), high = kit::metres(d.offset + d.width);
         check(std::min(a, e) > low - .001f && std::max(a, e) < high + .001f, what + ": a leaf shuts beside its doorway");
-        check(std::abs(e - a) > (high - low) * (d.width >= 1200 ? .4f : .9f), what + ": a leaf shut leaves its doorway open");
+        check(std::abs(e - a) > (high - low) * (d.width >= size::DoubleDoor ? .4f : .9f), what + ": a leaf shut leaves its doorway open");
     }
 }
 
@@ -144,6 +145,19 @@ constexpr Case Cases[] = {
     {"self-built house", Kind::SelfBuilt, {80, 150, 95, 210}, 30}, {"shophouse", Kind::Shophouse, {45, 90, 99, 240}, 30},
     {"tower", Kind::Tower, {240, 320, 200, 260}, 4}, {"office", Kind::Office, {300, 500, 200, 400}, 6}};
 
+// A shell has no furniture, so all of it comes with the rooms.
+void furniture(const Building& b, const std::string& what) {
+    kit::Library library;
+    const auto things = kit::furnish(library, b);
+    for (int32_t storey = 0; storey < int32_t(b.floors.size()); ++storey) {
+        size_t want = 0;
+        for (const kit::Instance& i : things)
+            if (i.floor == storey)
+                for (const kit::Range& r : library.shapes()[i.shape].ranges) want += r.indexCount;
+        check(kit::interior(library, b, things, storey).indices.size() == want, std::format("{}: floor {} lacks some of its furniture", what, storey));
+    }
+}
+
 } // namespace
 
 int main() try {
@@ -162,6 +176,7 @@ int main() try {
             doors(b, what, sizes);
             views(b, what);
             compare(b, what, sizes);
+            if (seed <= 4) furniture(b, what);
         }
         check(sizes.buildings > 0, std::string("No ") + c.what);
         std::printf("%s: %zu buildings; a storey %zu triangles, at most %zu, %zu KB, at most %zu KB, %zu ranges, %zu solid; the stairwells at most %zu, %zu KB; a range at most %zu, %.1f m; %zu leaves\n", c.what,

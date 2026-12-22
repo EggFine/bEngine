@@ -25,23 +25,22 @@ void Report::add(Rule r, std::string what) {
     if (first.empty()) first = std::format("{}: {}", name(r), what);
 }
 
-// After the Chinese residential code (GB 50096), loosened where old walk-ups
-// were built smaller: a living room as narrow as the strip before a stair.
+// Rooms two of the dead and a person can move round each other in.
 Least least(RoomType t) {
     switch (t) {
-    case RoomType::Living: return {2400, 10'000'000};
-    case RoomType::Bedroom: return {2100, 6'000'000};
-    case RoomType::Kitchen: return {1800, 4'000'000};
-    case RoomType::Bath: return {1200, 2'500'000};
-    case RoomType::Hall: return {1200, 0};
-    case RoomType::Dining: return {1800, 4'000'000};
-    case RoomType::Stair: return {1100, 0}; // A private straight stair in a self-built house.
+    case RoomType::Living: return {3000, 11'000'000};
+    case RoomType::Bedroom: return {2800, 8'000'000};
+    case RoomType::Kitchen: return {2000, 5'000'000};
+    case RoomType::Bath: return {1900, 4'000'000};
+    case RoomType::Hall: return {1900, 0};
+    case RoomType::Dining: return {2200, 5'000'000};
+    case RoomType::Stair: return {1700, 0}; // A private straight stair in a self-built house.
     case RoomType::Shop: return {2400, 8'000'000};
     case RoomType::Arcade: return {2400, 0};
     case RoomType::Courtyard: return {2100, 5'000'000}; // Enough sky for the rooms round it.
     case RoomType::Yard: return {1000, 0};
-    case RoomType::Lobby: return {1500, 0};
-    case RoomType::Lift: return {2100, 0};
+    case RoomType::Lobby: return {2300, 0};
+    case RoomType::Lift: return {2300, 0};
     case RoomType::Office: return {2700, 9'000'000};
     case RoomType::Meeting: return {2400, 8'000'000};
     case RoomType::Restroom: return {1800, 8'000'000};
@@ -167,7 +166,7 @@ void checkFrame(const Building& b, Report& rep) {
         for (const Rect& c : f.columns)
             if (i > 0 && std::ranges::find(b.floors[i - 1].columns, c) == b.floors[i - 1].columns.end())
                 rep.add(Rule::Bearing, std::format("floor {} column at ({},{}) stands on nothing", i, c.x0, c.y0));
-        if (!b.framed) continue;
+        if (!b.framed || (b.attic && i + 1 == b.floors.size())) continue; // The walls of a stair's head carry its roof.
         for (const Rect& o : f.outline)
             for (const bool vertical : {false, true})
                 for (const int32_t line : {vertical ? o.x0 : o.y0, vertical ? o.x1 : o.y1}) {
@@ -221,7 +220,8 @@ void checkStructure(const Building& b, Report& rep) {
             };
             if (w.open && !passage && (!w.bearing || !w.exterior() || !(arcade(w.low) || arcade(w.high))))
                 rep.add(Rule::Bearing, std::format("floor {} open wall at ({},{}) is not an arcade beam", i, w.x0, w.y0));
-            if (i > 0 && w.bearing && !supported(b.floors[i - 1], w))
+            // The head of a stair is light enough for the roof to carry.
+            if (i > 0 && !(b.attic && i + 1 == b.floors.size()) && w.bearing && !supported(b.floors[i - 1], w))
                 rep.add(Rule::Bearing, std::format("floor {} bearing wall at ({},{}) stands on nothing", i, w.x0, w.y0));
         }
     checkFrame(b, rep);

@@ -51,7 +51,7 @@ bool pipe(Fitter& fitter, const Face& front, int32_t at) {
 
 void pipes(Fitter& fitter) {
     const Building& b = fitter.building;
-    for (const Face& k : fronts(fitter, int32_t(b.floors.size()) - 1)) {
+    for (const Face& k : fronts(fitter, b.top())) {
         const int32_t length = k.to - k.from;
         const bool side = (int(k.out) - int(b.front)) % 2 != 0;
         if (length < 3000 || side) continue;
@@ -80,7 +80,7 @@ void canopies(Fitter& fitter, const Manner& m) {
             x.type = concrete ? Fixture::Canopy : Fixture::Awning;
             x.style = concrete ? 0 : uint8_t(m.seed & 1 ? style::Arched : style::Pitched);
             x.host = Host::Door, x.floor = b.ground, x.source = i, x.facing = k.out;
-            x.bottom = ground.elevation + DoorHeight + (concrete ? 150 : 100), x.top = x.bottom + (concrete ? SlabThickness : 250);
+            x.bottom = ground.elevation + size::HomeDoorHeight + (concrete ? 150 : 100), x.top = x.bottom + (concrete ? SlabThickness : 250);
             const int32_t from = k.from + d.offset, to = from + d.width;
             if (b.framed && d.width >= 2000) {
                 // Right across the entrance hall, over its glass.
@@ -184,7 +184,7 @@ void trim(Fitter& fitter, const Manner& m) {
     det::Rng rng(det::child(m.seed, 0x0e7));
     Fitting x;
     x.host = Host::Wall;
-    for (int32_t fi = b.ground + 1; m.bands && fi < int32_t(b.floors.size()); ++fi) {
+    for (int32_t fi = b.ground + 1; m.bands && fi <= b.top(); ++fi) {
         std::vector<Fitting> run;
         bool whole = true;
         for (const Face& k : foremost(b, {fitter.walls(fi).begin(), fitter.walls(fi).end()})) {
@@ -197,7 +197,7 @@ void trim(Fitter& fitter, const Manner& m) {
         for (size_t k = 0; whole && k < run.size(); ++k) fitter.put(run[k]);
     }
     if (!m.crest) return;
-    const int32_t last = int32_t(b.floors.size()) - 1;
+    const int32_t last = b.top();
     const Floor& f = b.floors[size_t(last)];
     for (const Face& k : foremost(b, fronts(fitter, last))) {
         if (k.to - k.from < 3000) continue;
@@ -213,7 +213,7 @@ void trim(Fitter& fitter, const Manner& m) {
 struct Terrace {
     Fitter& fitter;
     const Building& b = fitter.building;
-    const int32_t floor = int32_t(b.floors.size()) - 1;
+    const int32_t floor = b.top();
     const Floor& f = b.floors[size_t(floor)];
     const std::vector<Rect> open = roofs(b, floor);
     const int32_t level = f.elevation + f.height;
@@ -239,14 +239,14 @@ struct Terrace {
             const Room& r = f.rooms[size_t(i)];
             const bool lift = r.type == RoomType::Lift;
             if ((r.type != RoomType::Stair && !lift) || !m.heads) continue;
+            if (!lift && std::ranges::find(b.roofStairs, i) != b.roofStairs.end()) continue; // It is a real one.
             // A straight stair along a whole side wall comes up at its far
             // end, one that doubles back where it began.
             Rect box = r.box;
             const bool tall = box.depth() >= box.width();
-            if (std::max(box.width(), box.depth()) > 5400) {
-                const bool twin = std::min(box.width(), box.depth()) >= HouseStair;
+            const bool twin = std::min(box.width(), box.depth()) >= HouseStair;
+            if (const int32_t length = twin ? ShopStairLength : 4200; std::max(box.width(), box.depth()) > length) {
                 const bool low = (b.front == Side::Back || b.front == Side::Right) != twin;
-                const int32_t length = twin ? HouseStairLength : 3600;
                 if (tall) (low ? box.y1 : box.y0) = low ? box.y0 + length : box.y1 - length;
                 else (low ? box.x1 : box.x0) = low ? box.x0 + length : box.x1 - length;
             }

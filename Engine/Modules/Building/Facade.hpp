@@ -8,7 +8,7 @@
 // there and what checks them. Not part of the public interface.
 namespace be::building {
 
-inline constexpr int32_t SlabThickness = 120, RailingHeight = 1100, DoorHeight = 2100;
+inline constexpr int32_t SlabThickness = 120, RailingHeight = 1100;
 // How far light fittings may reach over a street from so high above it on.
 // Nothing reaches over any other edge of the plot.
 inline constexpr int32_t OverStreet = 2500, StreetReach = 300, WellOverStreet = 4000, WideStreetReach = 600;
@@ -49,6 +49,8 @@ std::vector<Face> faces(const Building&, int32_t floor);
 Face shopfront(const Building&, const Component& shutter);
 // Whether a fitting fills a hole in its wall instead of hanging outside it.
 constexpr bool inset(Fixture x) { return x == Fixture::Sash || x == Fixture::Shutter; }
+// Whether the opening is large and low enough to climb through.
+bool climbable(const Floor&, const Window&);
 // A balcony's plan outside the face of its wall.
 Rect outside(const Building&, const Balcony&, const Floor&);
 Side facing(const Building&, const Balcony&);

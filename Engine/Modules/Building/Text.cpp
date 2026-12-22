@@ -33,8 +33,8 @@ void write(std::ostream& out, const Building& b) {
                 << ' ' << w.high << ' ' << int(w.bearing) << ' ' << int(w.removed) << ' ' << int(w.open) << ' ' << int(w.party) << ' ' << int(w.fence) << '\n';
         for (const Door& d : f.doors)
             out << "door " << d.wall << ' ' << d.offset << ' ' << d.width << ' ' << d.from << ' ' << d.to << ' '
-                << int(d.leaf) << '\n';
-        for (const Window& w : f.windows) out << "window " << w.wall << ' ' << w.offset << ' ' << w.width << '\n';
+                << int(d.leaf) << ' ' << int(d.slides) << '\n';
+        for (const Window& w : f.windows) out << "window " << w.wall << ' ' << w.offset << ' ' << w.width << ' ' << int(w.pane) << '\n';
         for (const Rect& c : f.columns) out << "column " << c.x0 << ' ' << c.y0 << ' ' << c.x1 << ' ' << c.y1 << '\n';
         for (const Balcony& c : f.balconies)
             out << "balcony " << c.room << ' ' << c.door << ' ' << c.box.x0 << ' ' << c.box.y0 << ' ' << c.box.x1 << ' '
@@ -72,8 +72,8 @@ uint64_t digest(const Building& b) {
                                int32_t(w.open), int32_t(w.party), int32_t(w.fence)})
                 add(v);
         for (const Door& d : f.doors)
-            for (int64_t v : {d.wall, d.offset, d.width, d.from, d.to, int32_t(d.leaf)}) add(v);
-        for (const Window& w : f.windows) add(w.wall), add(w.offset), add(w.width), add(w.sill), add(w.height);
+            for (int64_t v : {d.wall, d.offset, d.width, d.from, d.to, int32_t(d.leaf), int32_t(d.slides)}) add(v);
+        for (const Window& w : f.windows) add(w.wall), add(w.offset), add(w.width), add(w.sill), add(w.height), add(int64_t(w.pane));
         for (const Rect& c : f.columns) rect(c);
         for (const Furniture& i : f.furniture) add(int64_t(i.type)), add(i.room), rect(i.box), add(int64_t(i.facing));
         for (const Balcony& c : f.balconies) add(c.room), add(c.door), rect(c.box);

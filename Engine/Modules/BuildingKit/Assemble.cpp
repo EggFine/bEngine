@@ -1,5 +1,7 @@
 #include "Modules/BuildingKit/Pieces.hpp"
 
+#include "Modules/Building/Space.hpp"
+
 #include <algorithm>
 #include <map>
 #include <utility>
@@ -312,7 +314,7 @@ struct Assembler {
         }
         role = street ? Role::Both : Role::Alone;
         put(doorway(library, d.width, height, w.thickness, surface), local(x, y, bottom), quarter(w.vertical() ? 1 : 0), reach);
-        if (balcony && d.width >= 1200) {
+        if (d.slides) {
             // Its panes slide together at the end nearer the wall's own.
             const glm::vec2 turn = quarter(facingZ(outer));
             const bool along = glm::dot(rotate(turn, {1, 0, 0}), w.vertical() ? glm::vec3(0, 0, -1) : glm::vec3(1, 0, 0)) > 0;
@@ -326,14 +328,15 @@ struct Assembler {
         if (drop) swing = Side((int(swing) + 2) % 4);
         // Leaves stand open. A single one hangs from the jamb nearer the end
         // of the wall, so it stands beside the wall there.
-        const bool two = d.width >= 1200;
+        const bool two = d.width >= size::DoubleDoor;
         const int32_t clear = d.width - 2 * Lining, wide = two ? clear / 2 : clear;
         bool nearStart = d.offset <= w.length() - d.offset - d.width;
         // In a stairwell it hangs from the jamb away from the steps, or it
         // would stand across the end of a run.
         const int32_t room = swing == Side::Right || swing == Side::Back ? w.high : w.low;
-        const StairPlan* stairs = room < 0 ? nullptr : from(floor, room) ? from(floor, room) : into(floor, room);
-        if (stairs && w.vertical() == stairs->alongY) nearStart = !stairs->highEnd;
+        const StairPlan *up = room < 0 ? nullptr : from(floor, room), *stairs = room < 0 || up ? up : into(floor, room);
+        if (stairs && w.vertical() == stairs->alongY) nearStart = stairs->highEnd == (!up && !stairs->second); // A straight one arrives at its far end.
+        if (!two && !stairs && room >= 0) nearStart = hungFromStart(f, c.source, room);
         if (options.shell && !openTo(f, room)) return;
         role = Role::Alone;
         for (const bool start : {true, false}) {
@@ -360,7 +363,7 @@ struct Assembler {
         const Fitting* x = on(Fixture::Sash, c.floor, c.source);
         fitting = x ? int32_t(x - fittings.data()) : -1;
         role = Role::Filled;
-        put(sash(library, x ? x->style : uint8_t(style::Sliding), v.width, c.top - c.bottom, f.walls[size_t(v.wall)].thickness, options.shell),
+        put(sash(library, x ? x->style : uint8_t(style::Sliding), v.pane, v.width, c.top - c.bottom, f.walls[size_t(v.wall)].thickness, options.shell),
             local((c.box.x0 + c.box.x1) / 2, (c.box.y0 + c.box.y1) / 2, c.bottom), quarter(facingZ(c.facing)), ShellReach);
         fitting = -1;
     }

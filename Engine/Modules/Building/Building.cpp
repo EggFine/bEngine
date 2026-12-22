@@ -41,14 +41,13 @@ Side facing(const Request& req) {
         if (p.south)
             for (Side side : bySun(p.south)) {
                 const Plot c = canonical(p, side);
-                if (c.width >= StairUnitWidth && c.depth >= 9300) return side;
+                if (c.width >= StairUnitWidth && c.depth >= StairUnitDepth) return side;
             }
-        if (p.width >= StairUnitWidth && p.depth >= 9300)
+        if (p.width >= StairUnitWidth && p.depth >= StairUnitDepth)
             return (p.streets & bit(Side::Front)) && !(p.streets & bit(Side::Back)) ? Side::Back : Side::Front;
     }
     // A shophouse keeps its arcade on the main street, the plot's front.
-    if (req.kind == Kind::Shophouse && (p.streets & bit(Side::Front)) && p.width >= ShophouseWidth && p.depth >= ShallowShophouse)
-        return Side::Front;
+    if (req.kind == Kind::Shophouse && (p.streets & bit(Side::Front)) && holdsShophouse(p.width, p.depth)) return Side::Front;
     if (req.kind == Kind::Tower) {
         // Towers stand free on estate land: living rooms to the sun, wherever that is.
         for (Side side : bySun(p.south)) {
@@ -65,11 +64,12 @@ Side facing(const Request& req) {
         }
         return Side::Front;
     }
-    const int32_t least = req.kind == Kind::SelfBuilt ? 5400 : req.kind == Kind::Shophouse ? ShophouseWidth : TenementWidth;
-    const int32_t shallowest = req.kind == Kind::WalkUp ? TenementDepth : req.kind == Kind::Shophouse ? ShallowShophouse : 9000;
+    const auto fits = [&](const Plot& c) {
+        return req.kind == Kind::Shophouse ? holdsShophouse(c.width, c.depth) : c.width >= HouseWidth && c.depth >= (req.kind == Kind::WalkUp ? TenementDepth : HouseDepth);
+    };
     for (Side side : bySun(p.south)) {
         const Plot c = canonical(p, side);
-        if ((p.streets & bit(side)) && c.width >= least && c.depth >= shallowest) return side;
+        if ((p.streets & bit(side)) && fits(c)) return side;
     }
     return Side::Front;
 }
@@ -78,10 +78,10 @@ Side facing(const Request& req) {
 PlotSize leastPlot(Kind kind) {
     switch (kind) {
     case Kind::WalkUp: return {TenementWidth, TenementDepth};
-    case Kind::Shophouse: return {ShophouseWidth, ShallowShophouse};
+    case Kind::Shophouse: return {ShophouseWidth, DeepShophouse}; // From 6.4 m of width on, less depth will do.
     case Kind::Tower: return leastTower();
     case Kind::Office: return leastOffice();
-    default: return {5400, 9000};
+    default: return {HouseWidth, HouseDepth};
     }
 }
 
@@ -100,8 +100,10 @@ Building generate(const Request& req) {
     case Kind::Office: b = generateOffice(turned); break;
     default: return refuse(Refusal::UnknownKind);
     }
+    openRoof(b, turned.plot.streets);
     b.request = req;
     orient(b, front, p);
+    settleWindows(b);
     return b;
 }
 

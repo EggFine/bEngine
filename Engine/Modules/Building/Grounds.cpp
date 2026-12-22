@@ -86,7 +86,7 @@ void openYards(Building& b, Floor& f, uint8_t streets, std::span<const int32_t> 
     };
     const auto open = [&](int32_t room, bool strict) {
         for (DoorAt at : {DoorAt::Start, DoorAt::End, DoorAt::Middle}) {
-            const int32_t door = addDoor(f, room, behind, 800, true, at);
+            const int32_t door = addDoor(f, room, behind, size::RoomDoor, true, at);
             if (door < 0) return false;
             if (!clashes(door) && (strict ? holdsNeeds(f, room, b.shafts) : yields(room))) {
                 // The yard goes with the room that leads to it.

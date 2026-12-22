@@ -118,6 +118,11 @@ void checkStoreys(const Building& b, Report& rep) {
         for (char c : g.seen[i]) any = any || c;
         if (!any) rep.add(Rule::Storey, std::format("floor {} cannot be reached by stairs", i));
     }
+    // Whoever climbs past the last storey gets out on the roof.
+    if (b.attic)
+        for (int32_t r = 0; r < int32_t(b.floors.back().rooms.size()); ++r)
+            if (!g.reached({b.top() + 1, r}) || std::ranges::none_of(b.floors.back().doors, [&](const Door& d) { return d.from == Outside && d.to == r; }))
+                rep.add(Rule::Storey, std::format("stair {} does not lead out on the roof", r));
     for (size_t h = 0; h < b.households.size(); ++h) {
         const Household& hh = b.households[h];
         if (hh.floor < 0 || hh.floor >= int32_t(b.floors.size())) continue;
@@ -131,7 +136,7 @@ void checkStoreys(const Building& b, Report& rep) {
 void checkEgress(const Building& b, Report& rep) {
     const bool offices = b.kind == Kind::Office;
     const int32_t farthest = offices ? 30000 : 15000;
-    const int32_t storeys = int32_t(b.floors.size()) - b.ground;
+    const int32_t storeys = b.top() + 1 - b.ground;
     for (size_t h = 0; h < b.households.size(); ++h) {
         const Household& hh = b.households[h];
         if (hh.floor < 0 || hh.floor >= int32_t(b.floors.size())) continue;
@@ -189,8 +194,10 @@ void checkStairs(const Building& b, Report& rep) {
             rep.add(Rule::Stairs, std::format("floor {} flight {} has {} mm {}, not {}", s.floor, s.flight, have, what, need));
         };
         if (const int32_t head = headroom(s, above(b, all, s)); head < StairHeadroom) fail("of headroom", head, StairHeadroom);
-        if (s.lane < StairLane) fail("of width", s.lane, StairLane);
-        if (s.length - s.turnAt() < HalfLanding) fail("to turn round in", s.length - s.turnAt(), HalfLanding);
+        const int32_t least = s.second ? size::Run : size::StraightRun;
+        if (s.lane < least) fail("of width", s.lane, least);
+        if (s.landing < least) fail("of landing", s.landing, least);
+        if (s.length - s.turnAt() < least) fail("to turn round in", s.length - s.turnAt(), least);
         for (const bool up : {false, true})
             if (!open(b, s, up)) rep.add(Rule::Stairs, std::format("floor {} flight {} {} no landing with a door", s.floor, s.flight, up ? "arrives at" : "begins at"));
     }

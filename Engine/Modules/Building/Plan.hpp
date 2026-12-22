@@ -2,7 +2,9 @@
 
 #include "Core/Deterministic.hpp"
 #include "Modules/Building/Building.hpp"
+#include "Modules/Building/Sizes.hpp"
 
+#include <algorithm>
 #include <span>
 #include <utility>
 
@@ -65,8 +67,8 @@ void furnish(Floor&, std::span<const Rect> shafts, std::span<const Household> ho
 // hall. Runs after doors and windows and before furniture.
 void renovate(Floor&, std::span<Household> households);
 
-// Stands an item against a wall of the room where it fits and leaves the room passable.
-bool place(Floor&, det::Rng&, int32_t room, FurnitureType, std::vector<Furniture>& placed, std::span<const Rect> shafts);
+// Stands an item against a wall of the room where it fits and leaves the room passable, with `ajar` past open doors too.
+bool place(Floor&, det::Rng&, int32_t room, FurnitureType, std::vector<Furniture>& placed, std::span<const Rect> shafts, bool ajar = false);
 // Rows of desks, or a table, stools and shelves by the use of each room of a
 // framed building: `furnish` for rooms people work in, shared ones too.
 void equip(Floor&, std::span<const Rect> shafts, std::span<const Household> households, uint64_t seed);
@@ -81,29 +83,44 @@ bool unlet(const Household&);
 // building back on the plot as it lies.
 Plot canonical(const Plot&, Side front);
 void orient(Building&, Side front, const Plot&);
+// Takes the stairs on to the roof, wherever there is room for a door.
+void openRoof(Building&, uint8_t streets);
+// Which windows are barred, open or broken: as each household left them, but
+// with a way in on two sides of the ground floor, and a second way out of
+// every home that has a window for one.
+void settleWindows(Building&);
 
-// A walk-up plot narrower than this, less its side margins, holds no stair
-// unit with flats either side; it gets a narrow walk-up with one flat a floor.
-inline constexpr int32_t StairUnitWidth = 5400 + 2700 + 6000 + 2000;
-inline constexpr int32_t TenementWidth = 5400, TenementDepth = 5700;
+// A walk-up plot smaller than this holds no stair unit with flats either
+// side; it gets a narrow walk-up with one flat a floor.
+inline constexpr int32_t UnitSides = 1000, OwnerFlat = 2 * size::Bay;
+inline constexpr int32_t StairUnitWidth = OwnerFlat + size::StairWell + 200 + 7000 + UnitSides, StairUnitDepth = size::South + 1500 + 6400;
 // A stair of two runs beside each other in a house, axis to axis, and the
-// least well it turns round in, with a shop's taller storey to climb.
-inline constexpr int32_t HouseStair = 1800, HouseStairLength = 4200;
+// well it turns round in, also with a shop's taller storey to climb.
+inline constexpr int32_t HouseStair = size::StairWell, HouseStairLength = 6100, ShopStairLength = 6400;
+// Beside the stair a house has room for a narrow kitchen and a bath.
+inline constexpr int32_t HouseWidth = HouseStair + 4100, HouseDepth = size::South + HouseStairLength;
+inline constexpr int32_t TenementWidth = HouseWidth, TenementDepth = size::South + size::North;
 // The least yard kept behind a house for its back rooms' light.
 inline constexpr int32_t YardDepth = 1200;
 Building generateTenement(const Request&);
-// A shophouse needs the arcade and three rows behind it; a shallow or narrow
-// one puts the stair across the house, between the shop and the back rooms.
-inline constexpr int32_t ShophouseWidth = 4500, ShophouseDepth = 3000 + 3600 + 2400 + 2400;
-inline constexpr int32_t ShallowShophouse = 2400 + 3300 + HouseStair + 2400;
+// A shophouse needs the arcade, the shop and a stair behind it. A narrow one
+// is deep and climbs along one side; on a shallower plot the stair stands
+// across the house, between the shop and the back rooms.
+inline constexpr int32_t ShophouseWidth = 4500, ShophouseDepth = 2400 + size::South + ShopStairLength;
+inline constexpr int32_t ShallowShophouse = 2400 + size::South + HouseStair + size::North;
+inline constexpr int32_t DeepShophouse = 16600;
+constexpr bool holdsShophouse(int32_t width, int32_t depth) {
+    if (width >= HouseWidth) return depth >= ShophouseDepth;
+    return width >= ShophouseWidth && depth >= (width >= ShopStairLength ? ShallowShophouse : DeepShophouse);
+}
 Building generateShophouse(const Request&);
 PlotSize leastTower();
 Building generateTower(const Request&);
 PlotSize leastOffice();
 Building generateOffice(const Request&);
-// A house with courtyards on a narrow deep plot, with a shop and arcade or as
-// a narrow walk-up. False when the plot is too wide or too shallow for one.
-bool generateDeep(const Request&, bool shop, Building&);
+// A shophouse with courtyards on a narrow deep plot. False when the plot is
+// too wide or too shallow for one.
+bool generateDeep(const Request&, Building&);
 
 inline Building refuse(Refusal why) {
     Building b;
@@ -134,9 +151,9 @@ void finishStorey(Building&, Floor&);
 // given the doors it has so far.
 bool holdsNeeds(Floor&, int32_t room, std::span<const Rect> shafts);
 
-// A random length in [low, high] on the grid.
+// A random length in [low, high] on the grid; the least where nothing lies between.
 inline int32_t gridRange(det::Rng& rng, int32_t low, int32_t high) {
-    return rng.range(low / Grid, high / Grid) * Grid;
+    return rng.range(low / Grid, std::max(low, high) / Grid) * Grid;
 }
 
 } // namespace be::building

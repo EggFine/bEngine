@@ -16,7 +16,7 @@ const char* name(Part p) {
 namespace {
 
 inline constexpr int32_t BeamDepth = 500, ColumnSize = 400;
-inline constexpr int32_t BrickWallHalf = 120, OpeningHeight = 2400, RailingThickness = 60, FenceHeight = 2200,
+inline constexpr int32_t BrickWallHalf = 120, RailingThickness = 60, FenceHeight = 2200,
                          PavingThickness = 60;
 
 // A piece of wall as a box: thickness across the centre line, and half a
@@ -50,14 +50,21 @@ struct Sill {
 };
 Sill sill(RoomType t) {
     switch (t) {
-    case RoomType::Bath: return {1500, 600};
-    case RoomType::Kitchen: return {1000, 1200};
-    case RoomType::Stair: return {1800, 900}; // Over the half landing, which may stand a riser or two above the middle.
-    default: return {900, 1500};
+    case RoomType::Bath: return {1600, 800};
+    case RoomType::Kitchen: return {1000, size::KitchenWindow};
+    case RoomType::Stair: return {2100, 1000}; // Over the half landing, which may stand a riser or two above the middle.
+    default: return {900, size::Window};
     }
 }
 
 } // namespace
+
+bool climbable(const Floor& f, const Window& w) {
+    const Wall& k = f.walls[size_t(w.wall)];
+    const int32_t room = k.low != Outside && !f.outdoors(k.low) ? k.low : k.high;
+    const Sill s = w.height ? Sill{w.sill, w.height} : sill(f.rooms[size_t(room)].type);
+    return w.width >= size::ClimbWidth && s.height >= size::ClimbHeight && s.sill <= size::ClimbSill;
+}
 
 std::vector<Component> components(const Building& b) {
     std::vector<Component> out;
@@ -105,7 +112,9 @@ std::vector<Component> components(const Building& b) {
                               : d.leaf ? Part::Door
                                        : (f.facade(w) ? !arcade : shopfront) ? Part::Shutter
                                                                              : Part::Opening;
-            const int32_t top = floor + (d.leaf || lift ? DoorHeight : part == Part::Shutter ? ceiling - floor - 300 : OpeningHeight);
+            // Doors inside a home are lower than those that lead into it.
+            const bool inside = d.from >= 0 && d.to >= 0 && f.rooms[size_t(d.from)].household >= 0 && f.rooms[size_t(d.from)].household == f.rooms[size_t(d.to)].household;
+            const int32_t top = floor + (d.leaf || lift ? inside || lift ? size::RoomDoorHeight : size::HomeDoorHeight : part == Part::Shutter ? ceiling - floor - 300 : size::ArchHeight);
             out.push_back({part, fi, i, span(w, d.offset, d.width), floor, top, d.to >= 0 ? towards(w, d.to) : Side::Front});
         }
         for (int32_t i = 0; i < int32_t(f.windows.size()); ++i) {

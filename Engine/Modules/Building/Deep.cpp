@@ -1,15 +1,14 @@
 #include "Modules/Building/Flats.hpp"
 #include "Modules/Building/Space.hpp"
+#include "Modules/Building/Stairs.hpp"
 
 #include <algorithm>
 
-// Deep houses on narrow plots, the "bamboo tubes" of old southern streets: a
-// front house on the street, then courtyards and back rooms one behind the
-// other, and kitchen and bath at the far end before the back yard. The stair
-// and a passage beside it run along one side; every bedroom looks onto the
-// street, a courtyard or the yard. A family climbs a straight stair and walks
-// back along the passage to the next flight; flats share one that doubles
-// back, so nobody passes through another's home.
+// Deep shophouses on narrow plots, the "bamboo tubes" of old southern streets:
+// a front house over the arcade, then courtyards and back rooms one behind the
+// other, and kitchen and bath at the far end before the back yard. A straight
+// stair runs along one side, and people walk back beside it to the next
+// flight. Every bedroom looks onto the street, a courtyard or the yard.
 //
 //   | front rooms (over the arcade) | y = 0, the street
 //   | stair | passage | middle room |
@@ -18,13 +17,17 @@
 //   | gallery                       |
 //   | kitchen | bath | spare room   |
 //   | back yard                     |
+//
+// Under seven metres there is no width for a room beside the passage. The hall
+// takes all of it then, and further back come a courtyard and a room beside a
+// passage along the other side, where even that fits.
 namespace be::building {
 namespace {
 
-inline constexpr int32_t DeepWidth = 8400; // Wider plots take rooms side by side instead.
-// A shop's storey in one run with an opening at either end, and what a street
-// door swinging in at its foot adds.
-inline constexpr int32_t StraightStair = 6000, FootDoor = 500;
+// Room for a passage with a bedroom beside it.
+inline constexpr int32_t Abreast = size::Hall + size::Bedroom;
+inline constexpr int32_t DeepStair = size::StraightRun + 300; // Axis to axis, on the grid.
+inline constexpr int32_t DeepGallery = 1900;
 
 struct Band {
     bool court = false;
@@ -38,14 +41,26 @@ struct Deep {
     int32_t gallery = 0, wet = 0, end = 0;  // Starts of the gallery and the wet row, and the back wall.
     int32_t storeys = 0, back = 0;          // The back house may be lower than the front.
     int32_t split = 0;                      // Where two front rooms part upstairs, 0 for one room.
-    bool shop = false, two = false, stairLeft = true, hallLiving = false;
-    // A straight stair starts at the arcade when it has its own door there, else from the passage behind the shop.
-    DoorAt foot() const { return two || !shop ? DoorAt::Start : DoorAt::End; }
+    bool two = false, stairLeft = true, hallLiving = false;
+    bool slim = false; // The hall takes the whole width beside the stair.
+    // The stair starts at the arcade when it has its own door there, else from the hall behind the shop.
+    DoorAt foot() const { return two ? DoorAt::Start : DoorAt::End; }
     std::vector<NorthRoom> wetRooms;
     int32_t stairEnd() const { return bands[0].y1; }
+    // The passage past the back rooms, and what lies beside it.
+    int32_t alley() const { return slim ? width - size::Hall : stair; }
+    int32_t alleyEnd() const { return slim ? width : pass; }
+    int32_t roomFrom() const { return slim ? 0 : pass; }
+    int32_t roomTo() const { return slim ? alley() : width; }
 };
 
 int32_t roundUp(int64_t v) { return int32_t((v + Grid - 1) / Grid) * Grid; }
+// The length of a straight stair between the axes of its end walls.
+int32_t deepStair(int32_t width, bool door) {
+    // Landings as deep as the flight is wide; a street door swinging in at its foot wants more.
+    const int32_t landing = width - 2 * HalfWall, foot = door ? std::max(landing, size::HomeDoor + 650) : landing;
+    return roundUp(landing + foot + (size::ShopStorey / 190 - 1) * 220 + 2 * HalfWall);
+}
 
 struct Extent {
     int32_t least, most;
@@ -53,26 +68,24 @@ struct Extent {
 
 // The rows a plot takes: the least house first, then back rooms and further
 // courtyards while they fit, and the depth left over shared out at random.
-bool measure(det::Rng& rng, const Plot& plot, bool shop, Deep& d) {
-    d.shop = shop;
+bool measure(det::Rng& rng, const Plot& plot, Deep& d) {
     d.width = plot.width;
-    d.stair = shop ? gridRange(rng, 1100, std::clamp(plot.width - 3600, 1100, 1300))
-                   : gridRange(rng, HouseStair, std::clamp(plot.width - 3600, HouseStair, 2100));
-    d.pass = d.stair + gridRange(rng, 1200, std::clamp(plot.width - d.stair - 2400, 1200, 1500));
-    const int32_t side = d.width - d.pass; // Width of the rooms beside the passage.
-    const int32_t climb = shop ? StraightStair + (d.two ? FootDoor : 0) : 0;
-    const int32_t middle = std::max({2700, roundUp(6'000'000 / side + 1), climb - 3600});
-    // A straight stair takes the length of the middle room and the courtyard.
-    std::vector<Extent> parts{shop ? Extent{3000, 4000} : Extent{3300, 4500}, {middle, 4200}, {std::max(2400, climb - middle), 3600}};
-    const Extent tail[] = {{1200, 1500}, {2400, 3300}, {YardDepth, 3000}}; // Gallery, wet row, yard.
+    d.slim = d.width < DeepStair + Abreast;
+    d.stair = gridRange(rng, DeepStair, std::clamp(d.width - (d.slim ? 3400 : Abreast), DeepStair, size::Run + 300));
+    d.pass = d.slim ? d.width : d.stair + gridRange(rng, size::Hall, std::clamp(d.width - d.stair - size::Bedroom, size::Hall, size::WideHall));
+    // The stair climbs a shop's storey in one run between two landings.
+    const int32_t least = deepStair(d.stair, d.two), middle = 4200;
+    std::vector<Extent> parts{{3000, 4000}, {middle, 5000}, {least - middle, least - middle + 600}};
+    const Extent tail[] = {{DeepGallery, size::WideHall}, {size::North, 3700}, {YardDepth, 3000}}; // Gallery, wet row, yard.
     int32_t need = 0;
     for (const Extent& p : parts) need += p.least;
     for (const Extent& p : tail) need += p.least;
     if (need > plot.depth) return false;
     std::vector<bool> courts;
-    const Extent room{3000, 3900}, court{2400, 3600};
-    if (need + room.least <= plot.depth) parts.push_back(room), courts.push_back(false), need += room.least;
-    while (!courts.empty() && need + court.least + room.least <= plot.depth && !rng.chance(1, 6)) {
+    const Extent room{size::Bay, 4200}, court{2400, 3600};
+    // The first back room has its light from the courtyard beside the stair.
+    if (!d.slim && need + room.least <= plot.depth) parts.push_back(room), courts.push_back(false), need += room.least;
+    while ((d.slim ? d.width >= Abreast : !courts.empty()) && need + court.least + room.least <= plot.depth && !rng.chance(1, 6)) {
         parts.push_back(court), parts.push_back(room);
         courts.push_back(true), courts.push_back(false);
         need += court.least + room.least;
@@ -80,7 +93,10 @@ bool measure(det::Rng& rng, const Plot& plot, bool shop, Deep& d) {
     parts.insert(parts.end(), std::begin(tail), std::end(tail));
     std::vector<int32_t> size;
     for (const Extent& p : parts) size.push_back(p.least);
-    for (int32_t left = plot.depth - need; left > 0; left -= Grid) {
+    int32_t left = plot.depth - need;
+    const size_t gallery = size.size() - 3;
+    for (; left > 0 && size[gallery] < size::Hall; left -= Grid) size[gallery] += Grid;
+    for (; left > 0; left -= Grid) {
         const size_t i = rng.below(uint32_t(size.size()));
         // What no row can use falls to the yard, the last part.
         size[size[i] < parts[i].most ? i : size.size() - 1] += Grid;
@@ -109,41 +125,36 @@ struct Layout {
 // Lays one storey with the stair on the left.
 Layout storey(Floor& f, const Deep& d, int32_t level, int32_t owner, int32_t stairOwner) {
     const bool ground = level == 0, back = level < d.back;
-    const bool home = ground || level == 1; // A living room of its own on these floors.
     Layout l;
-    if (ground && d.shop) {
-        l.arcade = addRoom(f, RoomType::Arcade, -1, {0, 0, d.width, d.front});
-        l.stair = addRoom(f, RoomType::Stair, stairOwner, {0, d.front, d.stair, d.stairEnd()});
+    if (ground) l.arcade = addRoom(f, RoomType::Arcade, -1, {0, 0, d.width, d.front});
+    l.stair = addRoom(f, RoomType::Stair, stairOwner, {0, d.front, d.stair, d.stairEnd()});
+    if (ground) {
         l.middle = addRoom(f, RoomType::Shop, owner, {d.stair, d.front, d.width, d.middle});
         l.hall = addRoom(f, RoomType::Hall, owner, {d.stair, d.middle, d.pass, d.stairEnd()});
+        if (!d.slim) l.courts.push_back(addRoom(f, RoomType::Courtyard, owner, {d.pass, d.middle, d.width, d.stairEnd()}));
+        f.outline = {{0, 0, d.width, d.end}};
     } else {
-        // Downstairs in a narrow walk-up the stair passage runs to the street.
-        const int32_t from = ground ? d.stair : 0;
-        l.stair = addRoom(f, RoomType::Stair, stairOwner, {0, ground ? 0 : d.front, d.stair, d.stairEnd()});
-        // The living room takes the 10 m2 it needs, or a little over half.
-        const int32_t main = std::max((d.width - from + 600) / 2 / Grid * Grid, roundUp(10'000'000 / d.front + 1));
-        const int32_t cut = !ground ? d.split : d.width - from - main >= 2400 ? from + main : 0;
-        const bool cluster = !ground && cut && d.hallLiving; // Front bedrooms round a living room in the middle.
-        const RoomType street = cluster || !(home || !d.shop) ? RoomType::Bedroom : RoomType::Living;
-        l.front.push_back(addRoom(f, street, owner, {from, 0, cut && (ground || cluster) ? cut : d.width, d.front}));
-        if (cut && (ground || cluster)) l.front.push_back(addRoom(f, RoomType::Bedroom, owner, {cut, 0, d.width, d.front}));
+        const bool cluster = d.split && d.hallLiving; // Front bedrooms round a living room in the middle.
+        const RoomType street = cluster || level > 1 ? RoomType::Bedroom : RoomType::Living;
+        const bool parts = d.split && (cluster || d.slim);
+        l.front.push_back(addRoom(f, street, owner, {0, 0, parts ? d.split : d.width, d.front}));
+        if (parts) l.front.push_back(addRoom(f, RoomType::Bedroom, owner, {d.split, 0, d.width, d.front}));
         l.hall = addRoom(f, RoomType::Hall, owner, {d.stair, d.front, d.pass, d.stairEnd()});
-        l.middle = addRoom(f, cluster ? RoomType::Living : RoomType::Bedroom, owner, {d.pass, d.front, d.width, d.middle});
+        if (!d.slim) l.middle = addRoom(f, cluster ? RoomType::Living : RoomType::Bedroom, owner, {d.pass, d.front, d.width, d.middle});
+        if (d.slim) f.outline = {{0, 0, d.width, d.stairEnd()}};
+        else f.outline = {{0, 0, d.width, d.middle}, {0, d.middle, d.pass, d.stairEnd()}};
     }
-    f.outline = ground ? std::vector<Rect>{{0, 0, d.width, d.end}}
-                       : std::vector<Rect>{{0, 0, d.width, d.middle}, {0, d.middle, d.pass, d.stairEnd()}};
-    if (ground) l.courts.push_back(addRoom(f, RoomType::Courtyard, owner, {d.pass, d.middle, d.width, d.stairEnd()}));
     if (!back) return l;
     // The back house: the passage goes on past store rooms, back rooms and
     // further courtyards to a gallery across the whole width.
-    if (d.gallery > d.stairEnd()) l.passage = addRoom(f, RoomType::Hall, owner, {d.stair, d.stairEnd(), d.pass, d.gallery});
+    if (d.gallery > d.stairEnd()) l.passage = addRoom(f, RoomType::Hall, owner, {d.alley(), d.stairEnd(), d.alleyEnd(), d.gallery});
     for (size_t i = 1; i < d.bands.size(); ++i) {
         const Band& b = d.bands[i];
-        l.stores.push_back(addRoom(f, RoomType::Storage, owner, {0, b.y0, d.stair, b.y1}));
-        const Rect box{d.pass, b.y0, d.width, b.y1};
-        if (!ground) f.outline.push_back({0, b.y0, b.court ? d.pass : d.width, b.y1});
+        if (!d.slim) l.stores.push_back(addRoom(f, RoomType::Storage, owner, {0, b.y0, d.stair, b.y1}));
+        const Rect box{d.roomFrom(), b.y0, d.roomTo(), b.y1};
+        if (!ground) f.outline.push_back({b.court && d.slim ? d.alley() : 0, b.y0, b.court ? d.alleyEnd() : d.width, b.y1});
         if (!b.court) {
-            const bool dining = ground && i == 1 && !d.two && d.shop;
+            const bool dining = ground && l.rooms.empty() && !d.two;
             l.rooms.push_back(addRoom(f, dining ? RoomType::Dining : RoomType::Bedroom, owner, box));
         } else if (ground) {
             l.courts.push_back(addRoom(f, RoomType::Courtyard, owner, box));
@@ -151,8 +162,7 @@ Layout storey(Floor& f, const Deep& d, int32_t level, int32_t owner, int32_t sta
     }
     l.gallery = addRoom(f, RoomType::Hall, owner, {0, d.gallery, d.width, d.wet});
     if (!ground) f.outline.push_back({0, d.gallery, d.width, d.end});
-    const bool kitchens = ground || !d.shop || (d.two && level == 1);
-    l.wet = wetRow(f, d.wetRooms, owner, {0, d.wet, d.width, d.end}, kitchens, l.shaft);
+    l.wet = wetRow(f, d.wetRooms, owner, {0, d.wet, d.width, d.end}, ground || (d.two && level == 1), l.shaft);
     return l;
 }
 
@@ -174,55 +184,45 @@ void wire(Building& b, Floor& f, const Deep& d, const Layout& l, const Plot& plo
     }
     markPlotWalls(b, f, plot.streets);
 
-    const auto door = [&](int32_t from, int32_t to, int32_t width) {
-        return addDoor(f, from, to, width, true, rng.chance(1, 2) ? DoorAt::Start : DoorAt::End);
+    const auto door = [&](int32_t from, int32_t to) {
+        return addDoor(f, from, to, size::RoomDoor, true, rng.chance(1, 2) ? DoorAt::Start : DoorAt::End);
     };
-    const int32_t narrow = std::min(900, d.pass - d.stair - 4 * Grid); // Doors at the end of the passage.
     Household& home = b.households[size_t(f.rooms[size_t(l.hall)].household)];
-    const auto landing = [&](DoorAt at) { addDoorOn(f, findWall(f, l.hall, l.stair, 1300), l.hall, l.stair, 900, false, at); };
-    if (l.arcade >= 0) {
+    const auto landing = [&](DoorAt at) { addDoorOn(f, findWall(f, l.hall, l.stair, 1700), l.hall, l.stair, 1300, false, at); };
+    if (ground) {
         openArcade(b, f, l.arcade);
         const int32_t shop = findWall(f, l.arcade, l.middle, 1300);
         home.entrance = addDoorOn(f, shop, l.arcade, l.middle, std::min(3600, d.width - d.stair - 6 * Grid), false, DoorAt::Middle);
-        if (d.two) b.households[1].entrance = addDoor(f, l.arcade, l.stair, d.stair - 4 * Grid, true, DoorAt::Middle);
-        door(l.middle, l.hall, narrow);
+        if (d.two) b.households[1].entrance = addDoor(f, l.arcade, l.stair, size::HomeDoor, true, DoorAt::Middle);
+        door(l.middle, l.hall);
         if (!d.two) landing(d.foot());
-    } else if (ground) {
-        // A narrow walk-up: the ground floor flat's own door, and the stair's.
-        const int32_t main = facadeWall(f, l.front[0], Side::Front, b.footprint);
-        home.entrance = addDoorOn(f, main, Outside, l.front[0], 1000, true, DoorAt::Start);
-        b.entrances.push_back(home.entrance);
-        b.entrances.push_back(addDoorOn(f, facadeWall(f, l.stair, Side::Front, b.footprint), Outside, l.stair, 1000, true, DoorAt::Middle));
-    } else if (f.rooms[size_t(l.stair)].household < 0) {
-        home.entrance = addDoor(f, l.stair, l.hall, 900, true, DoorAt::Start);
     } else {
-        // Up at one end, and on to the next flight at the other.
+        // Up at one end, and on to the next flight, or the roof, at the other.
         landing(d.foot() == DoorAt::Start ? DoorAt::End : DoorAt::Start);
-        if (f.level + 1 < d.storeys) landing(d.foot());
+        landing(d.foot());
+        // The front rooms open off the near end of the hall, or the second off
+        // the living room beside or behind it.
+        if (type(l.front[0]) == RoomType::Living) addArch(f, l.hall, l.front[0], size::Arch);
+        else door(l.hall, l.front[0]);
+        const bool cluster = type(l.middle) == RoomType::Living;
+        if (cluster) addArch(f, l.hall, l.middle, size::Arch);
+        else if (l.middle >= 0) door(l.hall, l.middle);
+        if (l.front.size() > 1) door(cluster ? l.middle : l.hall, l.front[1]);
     }
-    if (l.arcade < 0) {
-        // The front rooms open off the end of the passage, the second off the
-        // living room beside or behind it.
-        if (type(l.front[0]) == RoomType::Living) addArch(f, l.hall, l.front[0], 1500);
-        else door(l.hall, l.front[0], narrow);
-        if (type(l.middle) == RoomType::Living) addArch(f, l.hall, l.middle, 1500);
-        else door(l.hall, l.middle, 900);
-        if (l.front.size() > 1) door(type(l.middle) == RoomType::Living ? l.middle : l.front[0], l.front[1], 900);
-    }
-    const auto passage = [&](int32_t room, int32_t width) { // From whichever stretch of the passage runs beside it.
-        return door(findWall(f, l.hall, room, width + 4 * Grid) >= 0 ? l.hall : l.passage, room, width);
+    const auto passage = [&](int32_t room) { // From whichever stretch of the passage runs beside it.
+        return door(!d.slim && findWall(f, l.hall, room, size::RoomDoor + 4 * Grid) >= 0 ? l.hall : l.passage, room);
     };
     for (int32_t r : l.courts) {
-        const int32_t from = findWall(f, l.hall, r, 1300) >= 0 ? l.hall : l.passage;
-        addDoor(f, from, r, 900, true, DoorAt::Middle);
+        const int32_t from = !d.slim && findWall(f, l.hall, r, 1500) >= 0 ? l.hall : l.passage;
+        addDoor(f, from, r, size::RoomDoor, true, DoorAt::Middle);
     }
     for (int32_t r : l.rooms)
-        if (type(r) == RoomType::Dining) addArch(f, l.passage, r, 1500);
-        else passage(r, 900);
-    for (int32_t r : l.stores) passage(r, 800);
+        if (type(r) == RoomType::Dining) addArch(f, l.passage, r, size::Arch);
+        else passage(r);
+    for (int32_t r : l.stores) passage(r);
     for (int32_t r : l.wet)
-        if (type(r) == RoomType::Dining) addArch(f, l.gallery, r, 1500);
-        else door(l.gallery, r, doorWidth(type(r)));
+        if (type(r) == RoomType::Dining) addArch(f, l.gallery, r, size::Arch);
+        else door(l.gallery, r);
     for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
         const Wall& w = f.walls[size_t(i)];
         if (w.open && !w.exterior() && type(w.low) == RoomType::Hall) f.doors.push_back({i, 0, w.length(), w.low, w.high, false});
@@ -231,40 +231,35 @@ void wire(Building& b, Floor& f, const Deep& d, const Layout& l, const Plot& plo
 
 } // namespace
 
-bool generateDeep(const Request& req, bool shop, Building& b) {
+bool generateDeep(const Request& req, Building& b) {
     const Plot& plot = req.plot;
-    if (plot.width > DeepWidth || plot.width < (shop ? ShophouseWidth : TenementWidth)) return false;
+    if (plot.width >= HouseWidth || plot.width < ShophouseWidth) return false;
     det::Rng village(det::child(req.estate, uint64_t(Kind::Shophouse)));
     det::Rng rng(det::child(req.building, 1));
     Deep d;
-    d.two = shop && rng.chance(2, 5);
-    if (!measure(rng, plot, shop, d)) return false;
+    d.two = rng.chance(2, 5) && plot.depth >= DeepShophouse + 1000;
+    if (!measure(rng, plot, d)) return false;
     d.stairLeft = rng.chance(1, 2);
-    d.storeys = shop ? std::clamp(village.range(3, 4) + (rng.chance(1, 3) ? rng.range(-1, 1) : 0), 2, 5) : village.range(4, 6);
-    // One family lets its back house be lower; flats need a kitchen each.
-    d.back = !shop ? d.storeys : rng.range(d.two ? 2 : 1, d.storeys);
+    d.storeys = std::clamp(village.range(3, 4) + (rng.chance(1, 3) ? rng.range(-1, 1) : 0), 2, 5);
+    d.back = rng.range(d.two ? 2 : 1, d.storeys); // The back house may be lower.
     d.wetRooms = northRooms(rng, d.width, d.end - d.wet);
-    // Two front bedrooms upstairs where a living room behind them can serve both.
-    const int64_t behind = int64_t(d.width - d.pass) * (d.middle - d.front);
-    if (d.width >= 5400 && behind >= 10'000'000 && d.width - d.pass >= 2400) {
-        const int32_t least = std::max(2700, d.pass);
-        if (least <= d.width - 2400) d.split = gridRange(rng, least, d.width - 2400), d.hallLiving = true;
-    }
+    // Two front rooms upstairs, both off the hall; or with a living room behind them that serves both.
+    const int32_t least = d.slim ? std::max({size::Living, d.stair + 1500, roundUp(11'400'000 / d.front)}) : d.pass, most = d.width - size::Bedroom;
+    if (least <= most) d.split = gridRange(rng, least, most), d.hallLiving = !d.slim && d.width - d.pass >= size::Bay && rng.chance(2, 3);
 
     b = {};
     b.kind = req.kind;
     b.plot = {0, 0, plot.width, plot.depth};
     b.footprint = {0, 0, d.width, d.end};
-    const int32_t households = !shop ? d.storeys : d.two ? 2 : 1;
-    for (int32_t i = 0; i < households; ++i) b.households.push_back({shop ? 0 : i, -1, det::child(req.building, uint64_t(i)), {}});
+    const int32_t households = d.two ? 2 : 1;
+    for (int32_t i = 0; i < households; ++i) b.households.push_back({0, -1, det::child(req.building, uint64_t(i)), {}});
     int32_t below = -1;
     for (int32_t level = 0; level < d.storeys; ++level) {
         Floor& f = b.floors.emplace_back();
         f.level = level;
-        f.height = level == 0 && shop ? 3300 : 3000;
+        f.height = level == 0 ? size::ShopStorey : size::HomeStorey;
         f.elevation = level == 0 ? 0 : b.floors[size_t(level - 1)].elevation + b.floors[size_t(level - 1)].height;
-        const int32_t owner = !shop ? level : level == 0 ? 0 : households - 1;
-        Layout l = storey(f, d, level, owner, shop ? households - 1 : -1);
+        Layout l = storey(f, d, level, level == 0 ? 0 : households - 1, households - 1);
         if (!d.stairLeft) {
             for (Room& r : f.rooms) r.box = mirrored(r.box, 0, d.width);
             for (Rect& r : f.outline) r = mirrored(r, 0, d.width);

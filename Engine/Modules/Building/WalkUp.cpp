@@ -1,4 +1,5 @@
 #include "Modules/Building/Flats.hpp"
+#include "Modules/Building/Sizes.hpp"
 
 #include <algorithm>
 
@@ -34,8 +35,14 @@ struct Design {
     int32_t landing() const { return depth - stairLength; }
 };
 
-// Narrowest stair unit with three flats: 17.7 m.
-inline constexpr int32_t ThreeFlatsWidth = 6000 + 1800 + 2400 + 1500 + 6000;
+// The least flat that has a living room of its own beside a bedroom, and the
+// narrowest stair unit with three flats.
+inline constexpr int32_t SideFlat = 7000;
+inline constexpr int32_t ThreeFlatsWidth = 2 * SideFlat + size::Kitchen + size::StairWell + size::Hall;
+// A stair of the usual storey with both landings, the strip before it in two
+// flats, and in three the middle flat's south rooms and hall.
+inline constexpr int32_t StairLength = 6400, Strip = size::South + 1500, MiddleRows = 4000 + size::WideHall;
+static_assert(StairUnitDepth == Strip + StairLength);
 
 // Flat widths keep to their ranges but shrink to fit `maxWidth` on a narrow
 // plot, so a block's design adapts to its plots instead of refusing them.
@@ -44,28 +51,27 @@ Design design(det::Rng& rng, int32_t maxDepth, int32_t maxWidth) {
     det::Rng extras(rng.next());
     d.balcony = gridRange(extras, 1200, 1500);
     d.bedroomBalcony = extras.chance(1, 3);
-    // Three flats need 5.7 m in front of the stair for the middle flat's two
-    // rows, so a deeper block; side flats limit it to 11.1 m.
-    d.flats = maxDepth >= 10300 && rng.chance(2, 5) && maxWidth >= ThreeFlatsWidth + 300 ? 3 : 2;
+    // Three flats need more in front of the stair for the middle flat's two
+    // rows, so a deeper block; the rows of the side flats limit it.
+    const int32_t deep = MiddleRows + StairLength;
+    d.flats = maxDepth >= deep && rng.chance(2, 5) && maxWidth >= ThreeFlatsWidth + 300 ? 3 : 2;
     const bool three = d.flats == 3;
-    d.depth = std::min(three ? gridRange(rng, 10300, 11100) : gridRange(rng, 9300, 10800), maxDepth / Grid * Grid);
-    d.stairWidth = gridRange(rng, 2400, 2700);
-    // Two flights of a 2.8 m storey plus both landings.
-    const int32_t front = three ? 5700 : 4600;
-    d.stairLength = gridRange(rng, std::max(4600, d.depth - 6200), std::min(5200, d.depth - front));
+    d.depth = std::min(three ? gridRange(rng, deep, deep + 600) : gridRange(rng, StairUnitDepth, StairUnitDepth + 1400), maxDepth / Grid * Grid);
+    d.stairWidth = gridRange(rng, size::StairWell, size::StairWell + 200);
+    d.stairLength = gridRange(rng, std::max(StairLength, d.depth - 6800), std::min(StairLength + 400, d.depth - (three ? MiddleRows : Strip)));
     d.storeys = rng.range(5, 7);
     if (d.flats == 2) {
         d.ownerLeft = rng.chance(1, 2);
         const int32_t room = maxWidth - d.stairWidth;
-        d.owner.width = gridRange(rng, 5400, std::clamp(room - 6000, 5400, 7200));
+        d.owner.width = gridRange(rng, OwnerFlat, std::clamp(room - SideFlat, OwnerFlat, 8400));
         // A block's larger flats take three bays to the south, where the plots allow.
         const int32_t left = room - d.owner.width;
-        const bool large = rng.chance(1, 2) && left >= 8400;
-        d.other.width = large ? gridRange(rng, 8400, std::min(left, 9600)) : gridRange(rng, 6000, std::clamp(left, 6000, 7800));
+        const bool large = rng.chance(1, 2) && left >= 3 * size::Bay;
+        d.other.width = large ? gridRange(rng, 3 * size::Bay, std::min(left, 11200)) : gridRange(rng, SideFlat, std::clamp(left, SideFlat, 9200));
         rows(rng, d.owner, d.depth, d.landing(), true);
         rows(rng, d.other, d.depth, d.landing(), false);
-        d.owner.southBays = bays(rng, d.owner.width, 2, 2700);
-        d.other.southBays = bays(rng, d.other.width, large ? 3 : 2, large ? 2500 : 2700);
+        d.owner.southBays = bays(rng, d.owner.width, 2, size::Bay);
+        d.other.southBays = bays(rng, d.other.width, large ? 3 : 2, large ? size::Bedroom : size::Bay);
         d.owner.north = northRooms(rng, d.owner.width, d.depth - d.owner.hallEnd);
         d.other.north = northRooms(rng, d.other.width, d.depth - d.other.hallEnd);
         vary(rng, d.owner, false);
@@ -73,24 +79,25 @@ Design design(det::Rng& rng, int32_t maxDepth, int32_t maxWidth) {
         return d;
     }
     for (FlatDesign* side : {&d.left, &d.right}) {
-        const int32_t taken = side == &d.right ? d.left.width : 6000;
-        side->width = gridRange(rng, 6000, std::clamp(maxWidth - d.stairWidth - 3300 - taken, 6000, 7800));
+        const int32_t taken = side == &d.right ? d.left.width : SideFlat;
+        side->width = gridRange(rng, SideFlat, std::clamp(maxWidth - d.stairWidth - size::Kitchen - size::Hall - taken, SideFlat, 9200));
         rows(rng, *side, d.depth, d.landing(), false);
-        side->southBays = bays(rng, side->width, 2, 2700);
-        if (side->southBays[0] < 3300) std::swap(side->southBays[0], side->southBays[1]);
+        side->southBays = bays(rng, side->width, 2, size::Bay);
+        if (side->southBays[0] < size::Living) std::swap(side->southBays[0], side->southBays[1]);
         side->north = northRooms(rng, side->width, d.depth - side->hallEnd);
         vary(rng, *side, true);
     }
     d.kitchenLeft = rng.chance(1, 2);
     const int32_t notches = maxWidth - d.stairWidth - d.left.width - d.right.width;
-    const int32_t kitchen = gridRange(rng, 1800, std::clamp(notches - 1500, 1800, 2400));
-    const int32_t bath = gridRange(rng, 1500, std::clamp(notches - kitchen, 1500, 2100));
+    // Behind them these strips are the side flats' halls.
+    const int32_t kitchen = gridRange(rng, size::Kitchen, std::clamp(notches - size::Hall, size::Kitchen, size::WideKitchen));
+    const int32_t bath = gridRange(rng, size::Hall, std::clamp(notches - kitchen, size::Hall, size::WideHall));
     d.notchLeft = d.kitchenLeft ? kitchen : bath;
     d.notchRight = d.kitchenLeft ? bath : kitchen;
-    d.midSouth = gridRange(rng, 3400, std::min(5100, d.landing() - 2300));
-    // The living room meets the middle hall along 1.1 m; the bedroom keeps 2.4 m.
+    d.midSouth = gridRange(rng, MiddleRows - size::WideHall, std::min(size::DeepSouth, d.landing() - size::WideHall));
+    // The living room meets the middle hall along 1.5 m; the bedroom keeps its least.
     const int32_t mid = d.notchLeft + d.stairWidth + d.notchRight;
-    d.midLiving = gridRange(rng, std::max(3000, d.notchLeft + 1100), mid - 2400);
+    d.midLiving = gridRange(rng, std::max(size::Living, d.notchLeft + 1500), mid - size::Bedroom);
     return d;
 }
 
@@ -150,13 +157,13 @@ Pending threeFlats(Floor& f, Building& b, const Design& d, int32_t x0, int32_t o
 
 int32_t arch(Floor& f, int32_t a, int32_t b) {
     const int32_t wall = findWall(f, a, b, 1100);
-    const int32_t open = wall < 0 ? 900 : std::min(1500, f.walls[size_t(wall)].length() - 4 * Grid);
+    const int32_t open = wall < 0 ? 900 : std::min(size::Arch, f.walls[size_t(wall)].length() - 4 * Grid);
     return addDoor(f, a, b, open, false, DoorAt::Middle);
 }
 
 void doors(Floor& f, Building& b, det::Rng& rng, const Pending& p, const Design& d) {
     auto entrance = [&](int32_t household, int32_t room, DoorAt at) {
-        b.households[size_t(household)].entrance = addDoor(f, p.stair, room, 900, true, at);
+        b.households[size_t(household)].entrance = addDoor(f, p.stair, room, size::HomeDoor, true, at);
     };
     if (d.flats == 2) {
         entrance(p.owner.household, p.strip, DoorAt::Middle);
@@ -175,7 +182,7 @@ void doors(Floor& f, Building& b, det::Rng& rng, const Pending& p, const Design&
     connect(f, rng, p.left);
     connect(f, rng, p.right);
     arch(f, p.midHall, p.midLiving);
-    addDoor(f, p.midLiving, p.midBedroom, 900, true, rng.chance(1, 2) ? DoorAt::Start : DoorAt::End);
+    addDoor(f, p.midLiving, p.midBedroom, size::RoomDoor, true, rng.chance(1, 2) ? DoorAt::Start : DoorAt::End);
     for (int32_t wet : {p.midWetLeft, p.midWetRight})
         addDoor(f, p.midHall, wet, doorWidth(f.rooms[size_t(wet)].type), true, DoorAt::Middle);
 }
@@ -186,7 +193,7 @@ void storey(Building& b, const Design& d, const Request& req, int32_t level, int
     det::Rng rng(det::child(req.estate, 2));
     Floor& f = b.floors.emplace_back();
     f.level = level;
-    f.height = 2800;
+    f.height = size::HomeStorey;
     f.elevation = level * f.height;
     std::vector<Pending> pending;
     for (int32_t u = 0; u < units; ++u) {
@@ -216,7 +223,7 @@ void storey(Building& b, const Design& d, const Request& req, int32_t level, int
         doors(f, b, rng, p, d);
         // The unit door sits under the half landing on the back facade; upstairs
         // the same wall carries the landing window.
-        if (level == 0) b.entrances.push_back(addDoor(f, Outside, p.stair, 1200, true, DoorAt::Middle));
+        if (level == 0) b.entrances.push_back(addDoor(f, Outside, p.stair, size::UnitDoor, true, DoorAt::Middle));
         if (level > 0) b.flights.push_back({level - 1, p.stair, p.stair});
     }
     // Upstairs, living rooms step out onto a south balcony; in some estates
@@ -241,17 +248,19 @@ void storey(Building& b, const Design& d, const Request& req, int32_t level, int
 
 Building generateWalkUp(const Request& req) {
     const Plot& plot = req.plot;
-    if (plot.width < StairUnitWidth || plot.depth < 9300) return generateTenement(req);
+    if (plot.width < StairUnitWidth || plot.depth < StairUnitDepth) return generateTenement(req);
     det::Rng estate(det::child(req.estate, uint64_t(Kind::WalkUp)));
     // A metre front and back where the plot allows, less on a shallow one.
-    const Design d = design(estate, std::max(9300, plot.depth - 2000), plot.width - 2000);
-    const int32_t units = std::min(4, (plot.width - 2000) / d.width());
+    const Design d = design(estate, std::max(StairUnitDepth, plot.depth - 2000), plot.width - UnitSides);
+    const int32_t units = std::min(4, (plot.width - UnitSides) / d.width());
     if (units < 1) return refuse(Refusal::Narrow);
 
     Building b;
     b.kind = Kind::WalkUp;
     const int32_t ox = (plot.width - units * d.width()) / 2 / Grid * Grid;
-    const int32_t oy = (plot.depth - d.depth) / 2 / Grid * Grid;
+    // In the middle, or as far back as the balconies need, if that leaves a way to the doors behind.
+    const int32_t spare = plot.depth - d.depth;
+    const int32_t oy = std::max(spare / 2 / Grid * Grid, spare >= d.balcony + 600 ? d.balcony : 0);
     b.plot = {0, 0, plot.width, plot.depth};
     b.footprint = {ox, oy, ox + units * d.width(), oy + d.depth};
     for (int32_t level = 0; level < d.storeys; ++level) storey(b, d, req, level, units, ox, oy);

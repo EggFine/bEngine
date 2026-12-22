@@ -156,7 +156,7 @@ int32_t addArch(Floor& f, int32_t a, int32_t b, int32_t most) {
 
 int32_t addBalcony(Floor& f, int32_t room, Side side, const Building& b, int32_t depth) {
     const int32_t wall = facadeWall(f, room, side, b.footprint);
-    if (wall < 0 || f.walls[size_t(wall)].length() < 2400) return -1;
+    if (wall < 0 || f.walls[size_t(wall)].length() < size::BalconyDoor + 1400) return -1;
     const Wall& w = f.walls[size_t(wall)];
     Rect box;
     switch (side) {
@@ -166,15 +166,16 @@ int32_t addBalcony(Floor& f, int32_t room, Side side, const Building& b, int32_t
     case Side::Right: box = {w.x0, w.y0, w.x0 + depth, w.y1}; break;
     }
     if (intersect(box, b.plot) != box) return -1;
-    // The door swings into the room, as balcony doors do, at whichever end of
-    // the wall keeps clear of the room's other doors; the rest takes a window.
+    // The door slides, at whichever end of the wall keeps clear of the room's
+    // other doors; the rest takes a window.
     for (DoorAt at : {DoorAt::Start, DoorAt::End}) {
-        const int32_t door = addDoorOn(f, wall, Outside, room, 800, true, at);
+        const int32_t door = addDoorOn(f, wall, Outside, room, size::BalconyDoor, true, at);
         if (door < 0) return -1;
+        f.doors.back().slides = true;
         bool clash = false;
         for (int32_t i = 0; i < door; ++i) {
             const Door& d = f.doors[size_t(i)];
-            clash = clash || (d.leaf && d.to == room && !intersect(doorZone(f, d, room), doorZone(f, f.doors.back(), room)).empty());
+            clash = clash || (d.leaf && (d.to == room || d.from == room) && !intersect(doorZone(f, d, room), doorZone(f, f.doors.back(), room)).empty());
         }
         if (!clash) {
             f.balconies.push_back({room, door, box});

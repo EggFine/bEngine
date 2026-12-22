@@ -5,28 +5,29 @@
 namespace be::building {
 
 // Every size is a whole number of grid cells, so boxes and strips stay on the
-// grid however a building is turned.
+// grid however a building is turned. No strip is narrower than the way a
+// person needs, or its middle would be out of reach.
 FurnitureSpec spec(FurnitureType t) {
     switch (t) {
     case FurnitureType::Bed: return {1500, 2000};
     case FurnitureType::SingleBed: return {2000, 1000}; // Long side against the wall, as in small rooms.
     case FurnitureType::Wardrobe: return {1200, 600, Passage, true};
-    case FurnitureType::Desk: return {1000, 500, 700};
+    case FurnitureType::Desk: return {1000, 500};
     case FurnitureType::Sofa: return {1800, 900};
     case FurnitureType::TvStand: return {1400, 500};
-    case FurnitureType::Table: return {1200, 800, 700};
-    case FurnitureType::Stove: return {800, 600, 700};
-    case FurnitureType::Sink: return {800, 600, 700};
-    case FurnitureType::Fridge: return {600, 700, 700, true};
+    case FurnitureType::Table: return {1200, 800};
+    case FurnitureType::Stove: return {800, 600};
+    case FurnitureType::Sink: return {800, 600};
+    case FurnitureType::Fridge: return {600, 700, Passage, true};
     case FurnitureType::Toilet: return {400, 700};
     case FurnitureType::Basin: return {600, 500};
     case FurnitureType::Shower: return {900, 900};
     case FurnitureType::ShoeCabinet: return {900, 400};
-    case FurnitureType::Counter: return {1500, 600, 800};
-    case FurnitureType::Shelf: return {1200, 400, 700, true};
-    case FurnitureType::Workstation: return {1400, 700, 800};
-    case FurnitureType::MeetingTable: return {2400, 1200, 700};
-    case FurnitureType::Stall: return {900, 1200, 700, true};
+    case FurnitureType::Counter: return {1500, 600};
+    case FurnitureType::Shelf: return {1200, 400, Passage, true};
+    case FurnitureType::Workstation: return {1400, 700};
+    case FurnitureType::MeetingTable: return {2400, 1200};
+    case FurnitureType::Stall: return {900, 1200, Passage, true};
     case FurnitureType::Urinal: return {600, 400};
     default: return {};
     }
@@ -73,7 +74,33 @@ Rect band(const Opening& o, int32_t near, int32_t far) {
 
 Rect doorZone(const Floor& f, const Door& d, int32_t room) {
     const Opening o = opening(f, d, room);
-    return band(o, 0, d.leaf && d.to == room ? std::max(d.width, Passage) : Passage);
+    const int32_t leaf = d.width >= size::DoubleDoor ? d.width / 2 : d.width;
+    return band(o, 0, d.leaf && !d.slides && d.to == room ? std::max(leaf, Passage) : Passage);
+}
+
+namespace {
+// Where a single leaf stands open in the room: from its hinge out from the
+// wall, and to either side of the jamb by so much.
+Rect standing(const Floor& f, const Door& d, int32_t room, bool start, int32_t before, int32_t behind) {
+    Opening o = opening(f, d, room);
+    const int32_t at = start ? o.from : o.to, in = start ? 1 : -1;
+    o.from = std::min(at - in * before, at + in * behind), o.to = std::max(at - in * before, at + in * behind);
+    return band(o, 0, d.width);
+}
+} // namespace
+
+bool hungFromStart(const Floor& f, int32_t door, int32_t room) {
+    const Door& d = f.doors[size_t(door)];
+    const bool nearer = d.offset <= f.walls[size_t(d.wall)].length() - d.offset - d.width;
+    const auto blocks = [&](bool start) {
+        const Rect leaf = standing(f, d, room, start, Grid, Grid);
+        for (int32_t i = 0; i < int32_t(f.doors.size()); ++i) {
+            const Door& e = f.doors[size_t(i)];
+            if (i != door && e.wall != d.wall && (e.from == room || e.to == room) && meets(doorZone(f, e, room), leaf)) return true;
+        }
+        return false;
+    };
+    return blocks(nearer) && !blocks(!nearer) ? !nearer : nearer;
 }
 
 Rect windowBand(const Floor& f, const Window& w) {
@@ -110,7 +137,7 @@ bool fits(const Floor& f, const Furniture& item, std::span<const Furniture> othe
     return true;
 }
 
-bool passable(const Floor& f, int32_t room, std::span<const Furniture> items, std::span<const Rect> shafts) {
+bool passable(const Floor& f, int32_t room, std::span<const Furniture> items, std::span<const Rect> shafts, bool ajar) {
     // A 100 mm raster over the room and a margin past its walls, where door
     // openings let a person stand in the doorway.
     const Room& r = f.rooms[size_t(room)];
@@ -135,6 +162,16 @@ bool passable(const Floor& f, int32_t room, std::span<const Furniture> items, st
         if (d.from != room && d.to != room) continue;
         doorways.push_back(opening(f, d, room));
         mark(band(doorways.back(), -Passage / 2, Passage / 2), 1);
+    }
+    // A door too narrow to lose anything keeps its width, and one in the middle
+    // of its wall may hang from either side, as the building is turned to its
+    // street.
+    for (int32_t i = 0; ajar && i < int32_t(f.doors.size()); ++i) {
+        const Door& d = f.doors[size_t(i)];
+        if (!d.leaf || d.slides || d.to != room || d.width >= size::DoubleDoor || d.width < Passage + 2 * Grid) continue;
+        const bool start = hungFromStart(f, i, room);
+        mark(standing(f, d, room, start, 0, Grid), 0);
+        if (2 * d.offset + d.width == f.walls[size_t(d.wall)].length()) mark(standing(f, d, room, !start, 0, Grid), 0);
     }
     for (const Furniture& item : items) mark(item.box, 0);
     for (const Rect& s : shafts) mark(s, 0);

@@ -9,6 +9,7 @@ namespace {
 
 // Whether a shell lacks a range of the whole building.
 bool lacking(const Instance& i, const Range& r) {
+    if (i.furniture >= 0) return true;
     if (i.role == Role::Filled) return r.surface == Surface::Glass;
     if (i.role == Role::Both) return r.surface == Surface::Ceiling; // Under a roof.
     // A shell has the outer faces of every wall.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules/Building/Building.hpp"
+#include "Modules/Building/Sizes.hpp"
 
 #include <span>
 
@@ -12,10 +13,10 @@ inline constexpr int32_t HalfWall = 120; // Half the walls round a well.
 // A run hangs on a sloping slab, its ends and those of the landings on beams.
 inline constexpr int32_t StairWaist = 160, StairBeam = 250, StairBeamWidth = 200, StairSlab = 120;
 // The street door of a stair that doubles back opens this far below the
-// ground floor, so its head clears the half landing over it: four steps.
-inline constexpr int32_t SunkenSteps = 4, SunkenTread = 280, SunkenDepth = 600;
+// ground floor, so its head clears the half landing over it: five steps.
+inline constexpr int32_t SunkenSteps = 5, SunkenTread = 280, SunkenDepth = 750;
 // People are up to 1.8 m tall and lifted by a step before they stand on it.
-inline constexpr int32_t StairHeadroom = 2000, Shoulder = 300, StairLane = 750, HalfLanding = 700;
+inline constexpr int32_t StairHeadroom = 2000, Shoulder = 300;
 
 // Lengths are measured down the clear well from its end at the floor landing.
 struct Staircase {

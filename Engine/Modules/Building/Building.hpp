@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 33;
+inline constexpr uint32_t GeneratorVersion = 34;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -94,12 +94,18 @@ struct Door {
     int32_t offset = 0, width = 0; // Start along the wall from (x0, y0).
     int32_t from = Outside, to = Outside; // Swings into `to`.
     bool leaf = true;
+    bool slides = false; // Two panes, one behind the other, that take no floor.
 };
+
+// What a window is to someone who wants to climb through it. Open and Broken
+// ones let them, once Shut ones are smashed they do, and bars must come off first.
+enum class Pane : uint8_t { Shut, Open, Broken, Barred };
 
 struct Window {
     int32_t wall = -1;
     int32_t offset = 0, width = 0;
     int32_t sill = 0, height = 0; // Above the floor. No height: whatever suits the room.
+    Pane pane = Pane::Shut;
 };
 
 enum class FurnitureType : uint8_t {
@@ -128,7 +134,7 @@ struct Balcony {
 
 struct Floor {
     int32_t level = 0;
-    int32_t elevation = 0, height = 2800; // Finished floor level and floor-to-floor height, millimetres.
+    int32_t elevation = 0, height = 3300; // Finished floor level and floor-to-floor height, millimetres.
     // What the storey covers, as rectangles that do not overlap: the ground
     // floor with its yards, upper floors without the courtyards below them.
     std::vector<Rect> outline;
@@ -201,9 +207,12 @@ struct Building {
     std::vector<Flight> flights;
     std::vector<int32_t> entrances; // Doors on the ground floor that lead in from outside.
     int32_t ground = 0;              // Index of the ground floor; basements, once there are any, come before it.
-    std::vector<int32_t> roofStairs; // Stair rooms of the top floor that lead on to a flat roof.
+    std::vector<int32_t> roofStairs; // Stair rooms of the top storey that lead on to the roof.
+    // Whether the last floor is not a storey but only the heads of those stairs, with doors onto the roof.
+    bool attic = false;
     std::vector<Rect> shafts;       // Pipe shafts through every floor, boxed into room corners.
     bool empty() const { return floors.empty(); }
+    int32_t top() const { return int32_t(floors.size()) - 1 - attic; } // The highest storey people live or work on.
 };
 
 // The smallest plot each kind can stand on, fronting a street on its front edge.

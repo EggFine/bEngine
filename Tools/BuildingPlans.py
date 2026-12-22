@@ -164,12 +164,19 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
         g.line([p(*a), p(*c)], fill=(255, 255, 255), width=max(2, int(wall[4] * SCALE)))
         g.line([p(*a), p(*c)], fill=(40, 140, 220), width=2)
     for door in floor["doors"]:
-        wi, offset, width, frm, to, leaf = door
+        wi, offset, width, frm, to, leaf, slides = door
         wall = floor["walls"][wi]
         a, c = along(wall, offset), along(wall, offset + width)
         if wall[8] or (len(wall) > 9 and wall[9] and not wall[7]):
             continue
         g.line([p(*a), p(*c)], fill=(255, 255, 255), width=max(3, int(wall[4] * SCALE) + 1))
+        if slides:
+            # Two panes past each other.
+            m = ((a[0] + c[0]) / 2, (a[1] + c[1]) / 2)
+            off = (60, 0) if wall[0] == wall[2] else (0, 60)
+            g.line([p(a[0] - off[0], a[1] - off[1]), p(m[0] - off[0], m[1] - off[1])], fill=(150, 60, 30), width=2)
+            g.line([p(m[0] + off[0], m[1] + off[1]), p(c[0] + off[0], c[1] + off[1])], fill=(150, 60, 30), width=2)
+            continue
         if not leaf:
             continue
         # Hinge at the start of the opening; the leaf swings into `to`.

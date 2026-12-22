@@ -1,4 +1,5 @@
 #include "Modules/Building/Flats.hpp"
+#include "Modules/Building/Sizes.hpp"
 
 #include <algorithm>
 
@@ -9,26 +10,25 @@ namespace be::building {
 std::vector<NorthRoom> northRooms(det::Rng& rng, int32_t width, int32_t depth) {
     // Beside a stair there is barely room for both: the kitchen, which may take
     // the back door too, gets all but the least bath.
-    if (width < 4200) {
-        std::vector<NorthRoom> rooms{{RoomType::Kitchen, width - 1500}, {RoomType::Bath, 1500}};
+    if (width < size::Kitchen + size::Bath + 400) {
+        std::vector<NorthRoom> rooms{{RoomType::Kitchen, width - size::Bath}, {RoomType::Bath, size::Bath}};
         if (rng.chance(1, 2)) std::swap(rooms[0], rooms[1]);
         return rooms;
     }
-    int32_t kitchen = gridRange(rng, 2100, 2700), bath = gridRange(rng, 1500, 2100);
+    int32_t kitchen = gridRange(rng, size::Kitchen, size::WideKitchen), bath = gridRange(rng, size::Bath, size::WideBath);
     const int32_t rest = width - kitchen - bath;
     std::vector<NorthRoom> rooms;
-    if (rest >= 5000 && int64_t(rest / 2) * depth >= 6'000'000) { // A large flat.
+    if (rest >= 2 * size::Bedroom && int64_t(rest / 2) * depth >= size::BedroomArea) { // A large flat.
         const int32_t first = rest / 2 / Grid * Grid;
         rooms = {{RoomType::Kitchen, kitchen}, {RoomType::Bath, bath}, {RoomType::Bedroom, first}, {RoomType::Bedroom, rest - first}};
-    } else if (rest >= 2400 && int64_t(rest) * depth >= 6'000'000) {
+    } else if (rest >= size::Bedroom && int64_t(rest) * depth >= size::BedroomArea) {
         rooms = {{RoomType::Kitchen, kitchen}, {RoomType::Bath, bath}, {RoomType::Bedroom, rest}};
-    } else if (rest >= 1800) {
+    } else if (rest >= size::Dining) {
         rooms = {{RoomType::Kitchen, kitchen}, {RoomType::Bath, bath}, {RoomType::Dining, rest}};
     } else {
-        // Share out what is left; short of room, keep the 2.1 m a kitchen needs
-        // for stove and sink and the 1.5 m a bath needs for toilet and basin.
+        // Share out what is left; short of room, both keep their least.
         const int32_t half = rest / 2 / Grid * Grid;
-        const int32_t cook = rest >= 0 ? kitchen + half : std::clamp(kitchen + half, 2100, width - 1500);
+        const int32_t cook = rest >= 0 ? kitchen + half : std::clamp(kitchen + half, size::Kitchen, width - size::Bath);
         rooms = {{RoomType::Kitchen, cook}, {RoomType::Bath, width - cook}};
     }
     // Kitchen and bath share the wet wall, with the pipe shaft at its outer end.
@@ -43,7 +43,7 @@ std::vector<int32_t> bays(det::Rng& rng, int32_t width, int32_t count, int32_t l
     return cells;
 }
 
-// Row depths: north rooms 2.4 to 3.6 m, south rooms 3.3 to 5.1 m, the hall
+// Row depths: north rooms 2.9 to 5.2 m, south rooms 3.9 to 6 m, the hall
 // between. The ranges below are ordered so none is ever empty for the depths
 // and stair lengths `design` allows; Docs/Buildings.md derives them. Two flats
 // in three keep the hall about as narrow as that allows, a passage with the
@@ -51,17 +51,18 @@ std::vector<int32_t> bays(det::Rng& rng, int32_t width, int32_t count, int32_t l
 void rows(det::Rng& rng, FlatDesign& f, int32_t depth, int32_t landing, bool owner) {
     const bool slim = rng.chance(2, 3);
     if (owner) {
-        // The hall meets the strip in front of the stair along at least 1.3 m.
-        const int32_t least = std::max(3300, depth - 3600 - 2900), most = std::min(5100, landing - 1300);
+        // The hall meets the strip in front of the stair along at least 1.5 m.
+        const int32_t least = std::max(size::South, depth - size::DeepNorth - size::DeepHall), most = std::min(size::DeepSouth, landing - 1500);
         f.south = gridRange(rng, slim ? std::max(least, most - 300) : least, most);
-        const int32_t rest = depth - f.south, low = std::max(2400, rest - 2900), high = std::min(3600, rest - 1500);
-        const int32_t north = gridRange(rng, slim ? std::max(low, high - 300) : low, high);
+        const int32_t rest = depth - f.south, low = std::max(size::North, rest - size::DeepHall), high = std::min(size::DeepNorth, rest - size::Hall);
+        const int32_t north = gridRange(rng, slim ? std::max(low, high - 200) : low, high);
         f.hallEnd = depth - north;
     } else {
-        // The hall runs 1.3 m past the floor landing, where the front door opens.
-        const int32_t north = gridRange(rng, std::max(2400, depth - 7500), std::min(3600, depth - landing - 1300));
-        const int32_t least = std::max(1500, depth - north - 5100), most = std::min(2400, depth - north - 3300);
-        const int32_t hall = gridRange(rng, least, slim ? std::min(most, least + 300) : most);
+        // The hall runs past the floor landing as far as the front door needs.
+        const int32_t north = gridRange(rng, std::max(size::North, depth - size::DeepSouth - size::DeepHall),
+                                        std::min(size::DeepNorth, depth - landing - size::HomeDoor - 4 * Grid));
+        const int32_t least = std::max(size::Hall, depth - north - size::DeepSouth), most = std::min(size::DeepHall, depth - north - size::South);
+        const int32_t hall = gridRange(rng, least, slim ? std::min(most, least + 200) : most);
         f.hallEnd = depth - north;
         f.south = f.hallEnd - hall;
     }
@@ -122,7 +123,7 @@ std::vector<int32_t> wetRow(Floor& f, const std::vector<NorthRoom>& row, int32_t
         const NorthRoom& r = row[i];
         RoomType type = r.type;
         if (!kitchens && (type == RoomType::Kitchen || type == RoomType::Dining))
-            type = r.width >= 2400 && int64_t(r.width) * box.depth() >= 6'000'000 ? RoomType::Bedroom : RoomType::Storage;
+            type = r.width >= size::Bedroom && int64_t(r.width) * box.depth() >= size::BedroomArea ? RoomType::Bedroom : RoomType::Storage;
         out.push_back(addRoom(f, type, household, {x, box.y0, x + r.width, box.y1}));
         x += r.width;
         if (i + 1 < row.size() && wet(r.type) && wet(row[i + 1].type))
@@ -131,13 +132,7 @@ std::vector<int32_t> wetRow(Floor& f, const std::vector<NorthRoom>& row, int32_t
     return out;
 }
 
-int32_t doorWidth(RoomType t) {
-    switch (t) {
-    case RoomType::Bath: return 700;
-    case RoomType::Kitchen: return 800;
-    default: return 900;
-    }
-}
+int32_t doorWidth(RoomType) { return size::RoomDoor; }
 
 RoomType unlit(RoomType t) {
     return t == RoomType::Bedroom ? RoomType::Storage : t == RoomType::Living ? RoomType::Hall : t;
@@ -145,12 +140,12 @@ RoomType unlit(RoomType t) {
 
 int32_t windowWidth(RoomType t) {
     switch (t) {
-    case RoomType::Living: return 1800;
-    case RoomType::Bedroom: return 1500;
-    case RoomType::Kitchen: return 900;
-    case RoomType::Bath: return 600;
-    case RoomType::Dining: return 1200;
-    case RoomType::Stair: return 1200;
+    case RoomType::Living: return 2400;
+    case RoomType::Bedroom: return 1800;
+    case RoomType::Kitchen: return 1200;
+    case RoomType::Bath: return 700;
+    case RoomType::Dining: return 1500;
+    case RoomType::Stair: return 1500;
     default: return 0;
     }
 }
@@ -185,7 +180,7 @@ void vary(det::Rng& rng, FlatDesign& fd, bool living) {
         }
         x = 0;
         for (int32_t w : fd.southBays) {
-            if (!meets(x, w, 900)) return false;
+            if (!meets(x, w, size::RoomDoor)) return false;
             x += w;
         }
         return true;
@@ -196,8 +191,8 @@ void vary(det::Rng& rng, FlatDesign& fd, bool living) {
             if (serves(at, dining)) spots.push_back(at);
         return spots.empty() ? 0 : spots[rng.below(uint32_t(spots.size()))];
     };
-    if (deep >= 2300 && !northDining) fd.eat = choose(2800, std::min(fd.width - 2400, 4500), true);
-    if (fd.eat == 0) fd.eat = -choose(1200, 2000, false);
+    if (deep >= size::Hall && !northDining && rng.chance(2, 3)) fd.eat = choose(3300, std::min(fd.width - size::Bedroom, 5000), true);
+    if (fd.eat == 0) fd.eat = -choose(1600, 2300, false);
 }
 
 namespace {
@@ -213,10 +208,10 @@ int32_t across(const Floor& f, const Flat& flat, int32_t room, int32_t least) {
 } // namespace
 
 void connect(Floor& f, det::Rng& rng, const Flat& flat) {
-    if (flat.store >= 0) addDoor(f, flat.hall, flat.store, 800, true, DoorAt::Middle);
+    if (flat.store >= 0) addDoor(f, flat.hall, flat.store, size::RoomDoor, true, DoorAt::Middle);
     if (flat.dining >= 0) {
         const int32_t wall = findWall(f, flat.hall, flat.dining, 1100);
-        const int32_t open = wall < 0 ? 900 : std::min(1800, f.walls[size_t(wall)].length() - 4 * Grid);
+        const int32_t open = wall < 0 ? 900 : std::min(size::Arch, f.walls[size_t(wall)].length() - 4 * Grid);
         addDoor(f, flat.hall, flat.dining, open, false, DoorAt::Middle);
     }
     for (const auto* list : {&flat.south, &flat.north})
@@ -227,7 +222,7 @@ void connect(Floor& f, det::Rng& rng, const Flat& flat) {
                 const int32_t from = across(f, flat, room, 1100);
                 if (from < 0) continue;
                 const int32_t wall = findWall(f, from, room, 1100);
-                addDoor(f, from, room, std::min(1500, f.walls[size_t(wall)].length() - 4 * Grid), false, DoorAt::Middle);
+                addDoor(f, from, room, std::min(size::Arch, f.walls[size_t(wall)].length() - 4 * Grid), false, DoorAt::Middle);
                 continue;
             }
             // A bedroom beside the living room may open off it, as in many flats.

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
+#include <optional>
 
 // What closes windows and balconies: sashes, burglar bars, glazing, fronts
 // and the sheets that keep the rain off. Every shape stands on the bottom of
@@ -59,7 +60,7 @@ void strips(Builder& b, const Sheet& s, float pitch, float size) {
 }
 
 // Panes in a frame, from `corner` along `right`. Lights above `transom`, if there are any.
-void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, Surface glass, int level) {
+void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, std::optional<Surface> glass, int level) {
     const auto strip = [&](float x, float y, float w, float h, float lift) {
         const glm::vec3 a = s.corner + s.right * x + Y * y + s.out * -.025f, c = a + s.right * w + Y * h + s.out * (.05f + lift);
         if (level) b.quad(Surface::WindowFrame, s.corner + s.right * x + Y * y + s.out * .025f, s.right, Y, w, h);
@@ -69,7 +70,7 @@ void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, 
         // One pane as large as all of them before one sheet of frame.
         const float side = frame * float(panes + 1) * .5f, sill = frame * (transom > 0 ? 1.4f : 1.f);
         b.quad(Surface::WindowFrame, s.corner, s.right, Y, s.width, s.height);
-        b.quad(glass, s.corner + s.right * side + Y * sill + s.out * .025f, s.right, Y, s.width - 2 * side, s.height - 2 * sill);
+        if (glass) b.quad(*glass, s.corner + s.right * side + Y * sill + s.out * .025f, s.right, Y, s.width - 2 * side, s.height - 2 * sill);
         return;
     }
     strip(0, 0, s.width, frame, 0);
@@ -78,7 +79,7 @@ void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, 
     strip(s.width - frame, frame, frame, s.height - 2 * frame, 0);
     if (transom > 0) strip(frame, transom, s.width - 2 * frame, frame * .8f, 0);
     for (int k = 1; k < panes; ++k) strip(s.width * float(k) / float(panes) - frame * .45f, frame, frame * .9f, s.height - 2 * frame, .004f);
-    b.quad(glass, s.corner + s.right * frame + Y * frame, s.right, Y, s.width - 2 * frame, s.height - 2 * frame);
+    if (glass) b.quad(*glass, s.corner + s.right * frame + Y * frame, s.right, Y, s.width - 2 * frame, s.height - 2 * frame);
 }
 
 // The three free sides of a balcony, seen from outside.
@@ -92,8 +93,12 @@ std::array<Sheet, 3> sides(float w, float d, float h, float inset) {
 float shake(uint64_t seed, int k) { return float(det::Rng(det::child(seed, uint64_t(k))).below(1000)) / 999.f; }
 } // namespace
 
-uint32_t sash(Library& library, uint8_t kind, int32_t width, int32_t height, int32_t wall, bool opaque) {
-    return library.shape({SashPiece, kind, width, height, wall, opaque}, [&](Builder& b) {
+// A window somebody can climb through keeps its shape in a shell, which fills
+// it. Then its leaves stand open into the room, or the frame is empty but for
+// some glass in the corners.
+uint32_t sash(Library& library, uint8_t kind, Pane pane, int32_t width, int32_t height, int32_t wall, bool opaque) {
+    if (pane == Pane::Barred) pane = Pane::Shut; // The bars are a piece of their own.
+    return library.shape({SashPiece, kind, width, height, wall, opaque, int32_t(pane)}, [&](Builder& b) {
         const float w = metres(width), h = metres(height), t = metres(wall) * .5f;
         const Surface glass = opaque ? Surface::Pane : Surface::Glass;
         const bool casement = kind == style::Casement, fixed = kind == style::Curtain;
@@ -104,18 +109,37 @@ uint32_t sash(Library& library, uint8_t kind, int32_t width, int32_t height, int
         const float transom = fixed ? std::min(1.1f, h * .5f) : h >= 1.2f && kind != style::Replaced ? h - .4f : 0;
         const Sheet s{{-w * .5f, 0, 0}, X, Z, w, h};
         b.solid = false;
-        glazing(b, s, panes, frame, transom, glass, 0);
-        if (casement && h >= 1.2f) // The bar across each casement.
+        const auto close = [&](int level) {
+            if (pane == Pane::Shut) return glazing(b, s, panes, frame, transom, glass, level);
+            // The frame alone, with its lights above if they are left.
+            glazing(b, s, 1, frame, transom, std::nullopt, level);
+            if (opaque) b.quad(glass, s.corner + X * frame + Y * frame, X, Y, w - 2 * frame, h - 2 * frame);
+            const float opening = (transom > 0 ? transom : h - frame) - frame, half = w * .5f - frame;
+            if (pane == Pane::Open) {
+                if (transom > 0 && !opaque) b.quad(glass, s.corner + X * frame + Y * (transom + frame * .8f), X, Y, w - 2 * frame, h - transom - frame * 1.8f);
+                for (const float side : {-1.f, 1.f})
+                    glazing(b, {{side * (half - .03f), frame, -.03f}, -Z, X * -side, half, opening}, 1, frame, 0, glass, level);
+            } else if (!opaque && !level) {
+                // Jagged ends along the frame.
+                for (int k = 0; k < 2 * panes; ++k) {
+                    const float x = -half + 2 * half * (float(k) + .3f) / float(2 * panes), size = .07f + .05f * float((k * 7 + width / 100) % 3);
+                    b.quad(glass, {x, frame, 0}, X, glm::normalize(Y + X * (k % 2 ? .9f : -.7f)), size * .8f, size);
+                    b.quad(glass, {x, h - frame - size, 0}, X, glm::normalize(Y + X * (k % 2 ? -.5f : .8f)), size * .6f, size);
+                }
+            }
+        };
+        close(0);
+        if (casement && h >= 1.2f && pane == Pane::Shut) // The bar across each casement.
             b.box(Surface::WindowFrame, {-w * .5f + frame, transom * .5f, -.02f}, {w * .5f - frame, transom * .5f + .025f, .02f}, Level);
         // A sill that throws the rain clear of the wall, but not under a door.
         const auto sill = [&](uint32_t faces) { if (h < 2) b.box(Surface::Concrete, {-w * .5f - .06f, -.07f, t}, {w * .5f + .06f, 0, t + .06f}, faces); };
         sill(Builder::All & ~uint32_t(Builder::Back));
         b.solid = true;
         b.drawn = false;
-        b.box(Surface::Glass, {-w * .5f, 0, -.03f}, {w * .5f, h, .03f}, Builder::Front | Builder::Back);
+        if (pane == Pane::Shut || opaque) b.box(Surface::Glass, {-w * .5f, 0, -.03f}, {w * .5f, h, .03f}, Builder::Front | Builder::Back);
         b.drawn = true;
         b.plainer(NearError);
-        glazing(b, s, panes, frame, transom, glass, 1);
+        close(1);
         sill(Builder::Front | Builder::Top);
         // The wall has lost its hole by then, so the window lies on its face.
         b.plainer(FarError);

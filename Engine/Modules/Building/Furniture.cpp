@@ -28,11 +28,11 @@ struct Wish {
 std::vector<Wish> wishes(RoomType t) {
     using F = FurnitureType;
     switch (t) {
-    case RoomType::Bedroom: return {{F::Bed, F::SingleBed, 8}, {F::Wardrobe, F::Wardrobe, 7}, {F::Desk, F::Desk, 4}};
-    case RoomType::Living: return {{F::Sofa, F::Sofa, 8}, {F::TvStand, F::TvStand, 6}, {F::Table, F::Table, 3}};
-    case RoomType::Kitchen: return {{F::Stove, F::Stove, 8}, {F::Sink, F::Sink, 8}, {F::Fridge, F::Fridge, 6}};
+    case RoomType::Bedroom: return {{F::Bed, F::SingleBed, 8}, {F::Wardrobe, F::Wardrobe, 7}, {F::Desk, F::Desk, 5}, {F::Shelf, F::Shelf, 3}, {F::Wardrobe, F::Wardrobe, 2}};
+    case RoomType::Living: return {{F::Sofa, F::Sofa, 8}, {F::TvStand, F::TvStand, 7}, {F::Table, F::Table, 5}, {F::Shelf, F::Shelf, 4}, {F::Sofa, F::Sofa, 2}};
+    case RoomType::Kitchen: return {{F::Stove, F::Stove, 8}, {F::Sink, F::Sink, 8}, {F::Fridge, F::Fridge, 6}, {F::Counter, F::Counter, 4}, {F::Table, F::Table, 2}};
     case RoomType::Bath: return {{F::Toilet, F::Toilet, 8}, {F::Basin, F::Basin, 8}, {F::Shower, F::Shower, 5}};
-    case RoomType::Dining: return {{F::Table, F::Table, 8}};
+    case RoomType::Dining: return {{F::Table, F::Table, 8}, {F::Shelf, F::Shelf, 4}};
     case RoomType::Hall: return {{F::Table, F::Table, 4}, {F::ShoeCabinet, F::ShoeCabinet, 5}};
     case RoomType::Shop: return {{F::Counter, F::Counter, 8}, {F::Shelf, F::Shelf, 7}, {F::Shelf, F::Shelf, 5}};
     case RoomType::Storage: return {{F::Shelf, F::Shelf, 6}};
@@ -69,7 +69,7 @@ Furniture against(int32_t room, FurnitureType type, Rect c, Side s, int32_t alon
 // Tries every wall of the room in a random order, corners first, and keeps the
 // first spot that fits and leaves the room passable.
 bool place(Floor& f, det::Rng& rng, int32_t room, FurnitureType type, std::vector<Furniture>& placed,
-           std::span<const Rect> shafts) {
+           std::span<const Rect> shafts, bool ajar) {
     const Rect c = clearBox(f.rooms[size_t(room)]);
     std::array<Side, 4> sides{Side::Front, Side::Right, Side::Back, Side::Left};
     for (size_t i = sides.size(); i > 1; --i) std::swap(sides[i - 1], sides[rng.below(uint32_t(i))]);
@@ -88,7 +88,7 @@ bool place(Floor& f, det::Rng& rng, int32_t room, FurnitureType type, std::vecto
             Furniture item = against(room, type, c, s, along);
             if (!fits(f, item, placed, shafts)) continue;
             placed.push_back(item);
-            if (passable(f, room, placed, shafts)) return true;
+            if (passable(f, room, placed, shafts, ajar)) return true;
             placed.pop_back();
         }
     }
@@ -101,9 +101,11 @@ namespace {
 int32_t arrange(Floor& f, int32_t r, uint64_t seed, std::span<const Rect> shafts, std::vector<Furniture>& best) {
     // A first piece can stand where it leaves no room for a second one a
     // small room also needs, so later attempts place them the other way round.
+    // The last ones only leave a way once the doors are shut.
     int32_t bestMissing = INT32_MAX;
     const std::vector<Wish> list = wishes(f.rooms[size_t(r)].type);
-    for (uint64_t attempt = 0; attempt < 12 && bestMissing > 0; ++attempt) {
+    for (uint64_t attempt = 0; attempt < 24 && bestMissing > 0; ++attempt) {
+        const bool ajar = attempt < 12;
         det::Rng rng(det::child(seed, uint64_t(r) + (attempt << 32)));
         std::vector<Wish> order = list;
         if (attempt % 2 && order.size() > 1 && order[1].chance == 8) std::swap(order[0], order[1]);
@@ -111,8 +113,8 @@ int32_t arrange(Floor& f, int32_t r, uint64_t seed, std::span<const Rect> shafts
         int32_t missing = 0;
         for (const Wish& w : order) {
             if (!rng.chance(w.chance, 8)) continue;
-            const bool ok = place(f, rng, r, w.type, placed, shafts) ||
-                            (w.fallback != w.type && place(f, rng, r, w.fallback, placed, shafts));
+            const bool ok = place(f, rng, r, w.type, placed, shafts, ajar) ||
+                            (w.fallback != w.type && place(f, rng, r, w.fallback, placed, shafts, ajar));
             missing += !ok && w.chance == 8;
         }
         if (missing < bestMissing) bestMissing = missing, best = std::move(placed);

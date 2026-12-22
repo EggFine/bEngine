@@ -1,4 +1,5 @@
 #include "Modules/Building/Flats.hpp"
+#include "Modules/Building/Sizes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -28,7 +29,10 @@
 namespace be::building {
 namespace {
 
-inline constexpr int32_t FrameWall = 240, StairWidth = 3000, LiftDepth = 2300, LeastBay = 7200, LeastRow = 6000;
+inline constexpr int32_t FrameWall = 240, StairWidth = size::StairWell, LiftWidth = 2300, LiftDepth = 2500, LeastRow = 6000;
+// A bay takes a stair with two lifts beside it, and the row behind, or the
+// core, is as deep as a stair needs under the high ground floor.
+inline constexpr int32_t LeastBay = StairWidth + 2 * LiftWidth, StairRow = 7300, LeastCore = 7500;
 
 struct Design {
     bool block = false;
@@ -45,8 +49,8 @@ struct Design {
     int32_t width() const { return xs.back(); }
 };
 
-inline constexpr int32_t SlabWidth = 3 * LeastBay, SlabDepth = 2 * LeastRow + 2100;
-inline constexpr int32_t BlockWidth = 2 * LeastRow + 2 * 1500 + 2 * StairWidth + 3 * 2300, BlockDepth = 2 * LeastRow + 2 * 1800 + 6000;
+inline constexpr int32_t SlabWidth = 3 * LeastBay, SlabDepth = LeastRow + size::Hall + StairRow;
+inline constexpr int32_t BlockWidth = 2 * LeastRow + 2 * size::Hall + 2 * StairWidth + 3 * LiftWidth, BlockDepth = 2 * LeastRow + 2 * size::Hall + LeastCore;
 
 Design design(det::Rng& rng, int32_t width, int32_t depth) {
     Design d;
@@ -60,16 +64,16 @@ Design design(det::Rng& rng, int32_t width, int32_t depth) {
     d.shops = rng.chance(1, 2);
     if (d.block) {
         int32_t across = width - BlockWidth, along = depth - BlockDepth;
-        d.storeys = rng.range(10, 20), d.ground = gridRange(rng, 4200, 4500), d.storey = gridRange(rng, 3500, 3800);
+        d.storeys = rng.range(10, 20), d.ground = gridRange(rng, 4600, 5000), d.storey = gridRange(rng, 4000, 4300);
         d.column = 800;
-        d.lifts = across >= 2300 && rng.chance(1, 2) ? 4 : 3;
-        across -= (d.lifts - 3) * 2300;
-        d.lift = grow(across, 2300, 2500, d.lifts);
-        d.aisle = grow(across, 1500, 1800, 2);
+        d.lifts = across >= LiftWidth && rng.chance(1, 2) ? 4 : 3;
+        across -= (d.lifts - 3) * LiftWidth;
+        d.lift = grow(across, LiftWidth, 2500, d.lifts);
+        d.aisle = grow(across, size::Hall, size::WideHall, 2);
         d.side = grow(across, LeastRow, 8000, 2);
-        d.corridor = grow(along, 1800, 2200, 2);
+        d.corridor = grow(along, size::Hall, size::WideHall, 2);
         d.front = grow(along, LeastRow, 8000, 2);
-        const int32_t core = grow(along, 6000, 7000);
+        const int32_t core = grow(along, LeastCore, 8000);
         d.back = d.front + 2 * d.corridor + core, d.depth = d.back + d.front;
         // Three bays before the core, so that the way in lies between two columns.
         const int32_t middle = 2 * d.aisle + 2 * StairWidth + d.lifts * d.lift;
@@ -80,14 +84,14 @@ Design design(det::Rng& rng, int32_t width, int32_t depth) {
         d.pane = INT_MAX, d.sill = gridRange(rng, 200, 800), d.glass = d.storey - 500 - d.sill;
         return d;
     }
-    d.storeys = rng.range(6, 11), d.ground = gridRange(rng, 3900, 4200), d.storey = gridRange(rng, 3300, 3600);
+    d.storeys = rng.range(6, 11), d.ground = gridRange(rng, 4200, 4500), d.storey = gridRange(rng, 3800, 4100);
     d.column = 600;
-    const int32_t bays = std::min(width / LeastBay, 7), bay = gridRange(rng, LeastBay, std::min(8400, width / bays));
+    const int32_t bays = std::min(width / LeastBay, 7), bay = gridRange(rng, LeastBay, std::min(9000, width / bays));
     for (int32_t k = 0; k <= bays; ++k) d.xs.push_back(k * bay);
     int32_t along = depth - SlabDepth;
     d.front = grow(along, LeastRow, 7500);
-    d.back = d.front + grow(along, 2100, 2400);
-    d.depth = d.back + grow(along, LeastRow, 7200);
+    d.back = d.front + grow(along, size::Hall, size::WideHall);
+    d.depth = d.back + grow(along, StairRow, 7900);
     // The second stair at one end, the first well towards the other.
     d.core = rng.range(1, std::max(1, (bays - 1) / 2));
     d.toilets = d.core + 1 < bays - 1 && rng.chance(1, 2) ? d.core + 1 : d.core - 1;
@@ -95,7 +99,7 @@ Design design(det::Rng& rng, int32_t width, int32_t depth) {
     if (rng.chance(1, 2)) d.core = bays - 1 - d.core, d.toilets = bays - 1 - d.toilets, d.escape = 0;
     // Two windows to a bay in the older ones, a strip of glass in the others.
     d.pane = rng.chance(1, 2) ? gridRange(rng, 1800, 2700) : INT_MAX;
-    d.sill = 900, d.glass = gridRange(rng, 1700, 1900);
+    d.sill = 900, d.glass = gridRange(rng, 2000, 2300);
     return d;
 }
 
@@ -227,7 +231,7 @@ struct Planner {
                 // The way in takes the middle: a hall at the front, a passage at the back.
                 const bool grand = street && !d.shops && rng.chance(1, 2);
                 const int32_t from = d.xs[grand ? 1 : 2], to = d.xs[grand ? 4 : 3];
-                const int32_t wide = street ? to - from : 2400, at = from + (to - from - wide) / 2 / Grid * Grid;
+                const int32_t wide = street ? to - from : size::WideHall, at = from + (to - from - wide) / 2 / Grid * Grid;
                 (street ? s.hall : s.passage) = shared(RoomType::Lobby, {at, y0, at + wide, y1});
                 cuts.insert(cuts.end(), {at, -(at + wide)});
                 if (grand) corridor = s.hall; // It reaches as far as the corridor, so the corners open onto it.
@@ -259,31 +263,31 @@ struct Planner {
             }
             const DoorAt at = rng.chance(1, 2) ? DoorAt::Start : rng.chance(1, 2) ? DoorAt::Middle : DoorAt::End;
             in = addDoor(f, k.corridor, k.office, 1500, true, at);
-            if (in < 0) in = addDoor(f, k.corridor, k.office, 900, true, DoorAt::Middle);
-            for (const int32_t r : k.rooms) addDoor(f, k.office, r, 900, true, rng.chance(1, 2) ? DoorAt::Start : DoorAt::End);
+            if (in < 0) in = addDoor(f, k.corridor, k.office, size::HomeDoor, true, DoorAt::Middle);
+            for (const int32_t r : k.rooms) addDoor(f, k.office, r, size::RoomDoor, true, rng.chance(1, 2) ? DoorAt::Start : DoorAt::End);
         }
         const int32_t main = s.corridors[0], rear = d.block ? s.corridors[1] : main;
         if (d.block) {
             for (const int32_t end : {s.corridors[2], s.corridors[3]})
-                for (const int32_t c : {main, rear}) addArch(f, c, end, 1200);
-            addDoor(f, main, s.stairs[0], 1200, true, DoorAt::Middle);
-            addDoor(f, main, s.stairs[1], 1200, true, DoorAt::Middle);
+                for (const int32_t c : {main, rear}) addArch(f, c, end, size::Arch);
+            addDoor(f, main, s.stairs[0], size::UnitDoor, true, DoorAt::Middle);
+            addDoor(f, main, s.stairs[1], size::UnitDoor, true, DoorAt::Middle);
         } else {
             addArch(f, main, s.landing, 3000);
-            for (const int32_t k : s.stairs) addDoor(f, main, k, 1200, true, DoorAt::Middle);
+            for (const int32_t k : s.stairs) addDoor(f, main, k, size::UnitDoor, true, DoorAt::Middle);
         }
-        for (const int32_t k : s.lifts) addDoor(f, d.block ? main : s.landing, k, 1000, false, DoorAt::Middle);
-        for (const int32_t k : s.toilets) addDoor(f, rear, k, 900, true, DoorAt::Middle);
+        for (const int32_t k : s.lifts) addDoor(f, d.block ? main : s.landing, k, 1100, false, DoorAt::Middle);
+        for (const int32_t k : s.toilets) addDoor(f, rear, k, size::RoomDoor, true, DoorAt::Middle);
         if (s.hall >= 0) {
             addArch(f, s.hall, main, 3000);
             b.entrances.push_back(addDoorOn(f, facadeWall(f, s.hall, Side::Front, b.footprint), Outside, s.hall, 2400, true, DoorAt::Middle));
         }
         if (s.passage >= 0) {
-            addArch(f, s.passage, rear, 1500);
+            addArch(f, s.passage, rear, size::Arch);
             b.entrances.push_back(addDoorOn(f, facadeWall(f, s.passage, Side::Back, b.footprint), Outside, s.passage, 1500, true, DoorAt::Middle));
         }
         if (!d.block && level == 0) // Out at the end of the corridor, by the second stair.
-            b.entrances.push_back(addDoorOn(f, facadeWall(f, main, d.escape == 0 ? Side::Left : Side::Right, b.footprint), Outside, main, 1000, true, DoorAt::Middle));
+            b.entrances.push_back(addDoorOn(f, facadeWall(f, main, d.escape == 0 ? Side::Left : Side::Right, b.footprint), Outside, main, size::UnitDoor, true, DoorAt::Middle));
     }
 };
 

@@ -1,4 +1,5 @@
 #include "Modules/Building/Flats.hpp"
+#include "Modules/Building/Sizes.hpp"
 
 #include <algorithm>
 
@@ -18,7 +19,10 @@
 namespace be::building {
 namespace {
 
-inline constexpr int32_t ShearWall = 200, StairWidth = 2600, LiftSize = 2300, LiftDoor = 1000;
+inline constexpr int32_t ShearWall = 200, StairWidth = size::StairWell, LiftSize = 2500, LiftDoor = 1100;
+// The core is as deep as a stair needs to turn round; with two stairs the
+// lifts stand at the back of it, behind their lobby.
+inline constexpr int32_t CoreDepth = 6400, LiftLobby = 3600;
 
 struct Design {
     int32_t storeys = 0, flats = 0; // Flats counts the middle ones, one or two.
@@ -35,11 +39,14 @@ struct Design {
     int32_t depth() const { return std::max(end, coreEnd); }
 };
 
-// The least unit has one middle flat: 6.6 m end flats either side of a 7.4 m core.
-inline constexpr int32_t EndFlat = 6600, SmallCore = StairWidth + 2400 + 2400, LargeCore = 2 * StairWidth + 2 * LiftSize;
+// The least unit has one middle flat between two end flats and before a core
+// with one stair. A narrow plot still takes two middle flats, and so its
+// kitchens are a little less than elsewhere.
+inline constexpr int32_t TowerKitchen = 2300, EndFlat = size::Bedroom + TowerKitchen + size::Hall, MiddleFlat = size::Kitchen + size::Hall + size::Bath;
+inline constexpr int32_t SmallCore = StairWidth + size::WideHall + LiftSize, LargeCore = 2 * StairWidth + 2 * LiftSize;
 
 bool design(det::Rng& rng, int32_t maxWidth, int32_t maxDepth, Design& d) {
-    const int32_t two = 2 * EndFlat + std::max(LargeCore, 2 * 5700), one = 2 * EndFlat + SmallCore;
+    const int32_t two = 2 * EndFlat + std::max(LargeCore, 2 * MiddleFlat), one = 2 * EndFlat + SmallCore;
     if (maxWidth < one) return false;
     d.flats = maxWidth >= two && rng.chance(3, 4) ? 2 : 1;
     d.secondStair = d.flats == 2;
@@ -52,37 +59,38 @@ bool design(det::Rng& rng, int32_t maxWidth, int32_t maxDepth, Design& d) {
         slack -= size - least;
         return size;
     };
-    d.south = grow(3900, 4500);
-    d.hallEnd = d.south + grow(2400, 2700);
-    d.corridor = d.hallEnd + grow(1500, 1800);
-    d.end = d.corridor + gridRange(rng, 2100, 2700);
-    d.coreEnd = d.corridor + 2200 + (d.secondStair ? 2500 : 2600);
+    d.south = grow(size::South, 5000);
+    d.hallEnd = d.south + grow(size::Hall, 2800);
+    d.corridor = d.hallEnd + grow(size::Hall, size::WideHall);
+    d.end = d.corridor + gridRange(rng, size::Bath, size::WideBath);
+    d.coreEnd = d.corridor + CoreDepth;
     // Middle flats first, then the end flats share what is left.
     int32_t room = maxWidth - 2 * EndFlat;
-    d.middle = d.flats == 2 ? gridRange(rng, 5700, std::clamp(room / 2, 5700, 7200)) : gridRange(rng, SmallCore, std::clamp(room, SmallCore, 8700));
+    d.middle = d.flats == 2 ? gridRange(rng, MiddleFlat, std::clamp(room / 2, MiddleFlat, 8200)) : gridRange(rng, SmallCore, std::clamp(room, SmallCore, 9900));
     room = maxWidth - d.centre();
-    const int32_t each = gridRange(rng, EndFlat, std::clamp(room / 2, EndFlat, 8700));
-    d.foyer = gridRange(rng, 1800, 2100);
+    const int32_t each = gridRange(rng, EndFlat, std::clamp(room / 2, EndFlat, 9600));
+    d.foyer = gridRange(rng, size::Hall, std::min(size::WideHall, each - size::Bedroom - TowerKitchen));
     for (FlatDesign& s : d.side) {
         s.width = each;
         s.south = d.south, s.hallEnd = d.hallEnd;
-        s.southBays = bays(rng, s.width, 2, 2700);
+        s.southBays = bays(rng, s.width, 2, size::Bay);
         // North of the hall: a bedroom at the gable, the kitchen beside the foyer.
         const int32_t north = s.width - d.foyer;
-        const int32_t kitchen = gridRange(rng, 2100, std::clamp(north - 2700, 2100, 2700));
+        const int32_t kitchen = gridRange(rng, TowerKitchen, std::clamp(north - size::Bedroom, TowerKitchen, 3000));
         s.north = {{RoomType::Bedroom, north - kitchen}, {RoomType::Kitchen, kitchen}};
         vary(rng, s, true);
     }
     // A narrow core takes the whole middle zone; otherwise a notch wide
     // enough to give light is left at one side or both.
     const int32_t least = d.secondStair ? LargeCore : SmallCore, spare = d.centre() - least;
-    if (spare >= 2400 && d.secondStair) d.core = d.centre() - spare / 2 / Grid * Grid * 2, d.coreAt = spare / 2 / Grid * Grid;
-    else if (spare >= 1200) d.core = least, d.coreAt = rng.chance(1, 2) ? 0 : spare;
+    if (spare >= 2800 && d.secondStair) d.core = d.centre() - spare / 2 / Grid * Grid * 2, d.coreAt = spare / 2 / Grid * Grid;
+    else if (spare >= 1400) d.core = least, d.coreAt = rng.chance(1, 2) ? 0 : spare;
     else d.core = d.centre();
-    d.kitchen = gridRange(rng, 1800, std::min(2100, d.middle - 2700 - 1100));
-    d.bath = gridRange(rng, 1500, 1800);
-    // The living room meets the hall between kitchen and bath along 1.1 m.
-    d.living = gridRange(rng, std::max(3000, d.kitchen + 1100), std::clamp(d.middle - 2700, 3000, 4800));
+    d.bath = gridRange(rng, size::Bath, std::min(size::WideBath, d.middle - size::Kitchen - size::Hall));
+    d.kitchen = gridRange(rng, size::Kitchen, std::min(3000, d.middle - d.bath - size::Hall));
+    // The living room meets the hall between kitchen and bath along 1.5 m.
+    const int32_t beyond = std::max(size::Living, d.kitchen + 1500);
+    d.living = gridRange(rng, beyond, std::clamp(d.middle - size::Bedroom, beyond, 5400));
     d.balcony = gridRange(rng, 1200, 1500);
     return true;
 }
@@ -150,15 +158,15 @@ Unit lay(Floor& f, Building& b, const Design& d, int32_t x0, int32_t oy, int32_t
     const int32_t c0 = mx0 + d.coreAt, c1 = c0 + d.core, back = row(d.coreEnd);
     const auto shared = [&](RoomType t, Rect box) { return addRoom(f, t, -1, box); };
     if (d.secondStair) {
-        const int32_t s0 = c0 + StairWidth, s1 = c1 - StairWidth, door = row(d.corridor) + 2200;
+        const int32_t s0 = c0 + StairWidth, s1 = c1 - StairWidth, door = row(d.corridor) + LiftLobby;
         u.stairs = {shared(RoomType::Stair, {c0, row(d.corridor), s0, back}), shared(RoomType::Stair, {s1, row(d.corridor), c1, back})};
         u.lobby = shared(RoomType::Lobby, {s0, row(d.corridor), s1, door});
         // Two lifts side by side; what width is left is the plant room.
-        const int32_t rest = s1 - s0 - 2 * LiftSize, lift = LiftSize + (rest < 1200 ? rest / 2 / Grid * Grid : 0);
-        u.lifts = {shared(RoomType::Lift, {s0, door, s0 + lift, back}), shared(RoomType::Lift, {s0 + lift, door, rest < 1200 ? s1 : s0 + 2 * lift, back})};
-        if (rest >= 1200) shared(RoomType::Storage, {s0 + 2 * lift, door, s1, back});
+        const int32_t rest = s1 - s0 - 2 * LiftSize, lift = LiftSize + (rest < 1600 ? rest / 2 / Grid * Grid : 0);
+        u.lifts = {shared(RoomType::Lift, {s0, door, s0 + lift, back}), shared(RoomType::Lift, {s0 + lift, door, rest < 1600 ? s1 : s0 + 2 * lift, back})};
+        if (rest >= 1600) shared(RoomType::Storage, {s0 + 2 * lift, door, s1, back});
     } else {
-        const int32_t s0 = c0 + StairWidth, s1 = c1 - 2400, half = row(d.corridor) + (d.coreEnd - d.corridor) / 2 / Grid * Grid;
+        const int32_t s0 = c0 + StairWidth, s1 = c1 - LiftSize, half = row(d.corridor) + (d.coreEnd - d.corridor) / 2 / Grid * Grid;
         u.stairs = {shared(RoomType::Stair, {c0, row(d.corridor), s0, back})};
         u.lobby = shared(RoomType::Lobby, {s0, row(d.corridor), s1, back});
         u.lifts = {shared(RoomType::Lift, {s1, row(d.corridor), c1, half}), shared(RoomType::Lift, {s1, half, c1, back})};
@@ -172,39 +180,38 @@ Unit lay(Floor& f, Building& b, const Design& d, int32_t x0, int32_t oy, int32_t
 
 void doors(Building& b, Floor& f, const Unit& u, det::Rng& rng) {
     const auto enter = [&](int32_t household, int32_t room, DoorAt at) {
-        b.households[size_t(household)].entrance = addDoor(f, u.corridor, room, 900, true, at);
+        b.households[size_t(household)].entrance = addDoor(f, u.corridor, room, size::HomeDoor, true, at);
     };
     for (const Unit::End& e : u.ends) {
         enter(e.flat.household, e.foyer, DoorAt::Middle);
-        addArch(f, e.flat.hall, e.foyer, 1500);
-        addDoor(f, e.foyer, e.bath, 700, true, DoorAt::Start);
+        addArch(f, e.flat.hall, e.foyer, size::Arch);
+        addDoor(f, e.foyer, e.bath, size::RoomDoor, true, DoorAt::Start);
         connect(f, rng, e.flat);
     }
     for (const Unit::Middle& m : u.middles) {
         enter(m.household, m.hall, DoorAt::Middle);
-        addArch(f, m.hall, m.living, 1500);
-        addDoor(f, m.living, m.bedroom, 900, true, rng.chance(1, 2) ? DoorAt::Start : DoorAt::End);
-        addDoor(f, m.hall, m.kitchen, 800, true, DoorAt::Middle);
-        addDoor(f, m.hall, m.bath, 700, true, DoorAt::Middle);
+        addArch(f, m.hall, m.living, size::Arch);
+        addDoor(f, m.living, m.bedroom, size::RoomDoor, true, rng.chance(1, 2) ? DoorAt::Start : DoorAt::End);
+        addDoor(f, m.hall, m.kitchen, size::RoomDoor, true, DoorAt::Middle);
+        addDoor(f, m.hall, m.bath, size::RoomDoor, true, DoorAt::Middle);
     }
     // Fire doors between the corridor, the lobby before the lifts and the stairs.
-    addDoor(f, u.corridor, u.lobby, 1200, true, DoorAt::Middle);
-    // A lobby as deep as the stair is long keeps its door by the corridor,
-    // where the landing is; further along it would open onto the steps.
-    for (int32_t s : u.stairs) addDoor(f, u.lobby, s, 1000, true, u.stairs.size() > 1 ? DoorAt::Middle : DoorAt::Start);
+    addDoor(f, u.corridor, u.lobby, size::UnitDoor, true, DoorAt::Middle);
+    // By the corridor, where the landing is; further along they would open onto the steps.
+    for (int32_t s : u.stairs) addDoor(f, u.lobby, s, size::HomeDoor, true, DoorAt::Start);
     for (int32_t l : u.lifts) addDoor(f, u.lobby, l, LiftDoor, false, DoorAt::Middle);
     for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r)
-        if (f.rooms[size_t(r)].type == RoomType::Storage && f.rooms[size_t(r)].household < 0 && findWall(f, u.lobby, r, 1200) >= 0)
-            addDoor(f, u.lobby, r, 800, true, DoorAt::Middle);
+        if (f.rooms[size_t(r)].type == RoomType::Storage && f.rooms[size_t(r)].household < 0 && findWall(f, u.lobby, r, 1500) >= 0)
+            addDoor(f, u.lobby, r, size::RoomDoor, true, DoorAt::Middle);
     if (u.hall >= 0) {
-        addArch(f, u.hall, u.corridor, 2400);
-        b.entrances.push_back(addDoorOn(f, facadeWall(f, u.hall, Side::Front, b.footprint), Outside, u.hall, 1800, true, DoorAt::Middle));
+        addArch(f, u.hall, u.corridor, 3000);
+        b.entrances.push_back(addDoorOn(f, facadeWall(f, u.hall, Side::Front, b.footprint), Outside, u.hall, 2400, true, DoorAt::Middle));
     }
 }
 
 } // namespace
 
-PlotSize leastTower() { return {2 * EndFlat + SmallCore, 3900 + 2400 + 1500 + 2200 + 2600}; }
+PlotSize leastTower() { return {2 * EndFlat + SmallCore, size::South + 2 * size::Hall + CoreDepth}; }
 
 Building generateTower(const Request& req) {
     const Plot& plot = req.plot;
@@ -227,7 +234,7 @@ Building generateTower(const Request& req) {
     for (int32_t level = 0; level < d.storeys; ++level) {
         Floor& f = b.floors.emplace_back();
         f.level = level;
-        f.height = level == 0 ? 3600 : 2900;
+        f.height = level == 0 ? size::ShopStorey : size::HomeStorey;
         f.elevation = level == 0 ? 0 : b.floors[size_t(level - 1)].elevation + b.floors[size_t(level - 1)].height;
         const size_t first = b.households.size();
         std::vector<Unit> now;
@@ -259,9 +266,9 @@ Building generateTower(const Request& req) {
         if (level > 0)
             for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r)
                 if (f.rooms[size_t(r)].type == RoomType::Living && f.rooms[size_t(r)].box.y0 == oy) addBalcony(f, r, Side::Front, b, d.balcony);
-        for (const Unit& u : now) addWindow(f, u.corridor, 1200); // Onto a notch, where there is one.
+        for (const Unit& u : now) addWindow(f, u.corridor, 1500); // Onto a notch, where there is one.
         if (now[0].hall >= 0)
-            for (const Unit& u : now) addWindow(f, u.hall, 2400);
+            for (const Unit& u : now) addWindow(f, u.hall, 3000);
         if (level + 1 == d.storeys)
             for (const Unit& u : now) b.roofStairs.insert(b.roofStairs.end(), u.stairs.begin(), u.stairs.end());
         finishStorey(b, f);
