@@ -40,7 +40,7 @@ install(FILES "${sdl3_SOURCE_DIR}/LICENSE.txt" DESTINATION Licenses RENAME SDL3.
 install(FILES "${spdlog_SOURCE_DIR}/LICENSE" DESTINATION Licenses RENAME spdlog.txt)
 install(FILES "${spdlog_SOURCE_DIR}/include/spdlog/fmt/bundled/fmt.license.rst"
         DESTINATION Licenses RENAME fmt.txt)
-if(NOT BENGINE_3D AND NOT BENGINE_CHARACTER)
+if(NOT BENGINE_3D AND NOT BENGINE_PHYSICS)
     return()
 endif()
 

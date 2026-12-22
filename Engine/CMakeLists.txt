@@ -32,6 +32,9 @@ add_subdirectory(Modules/World)
 
 add_subdirectory(Modules/Motion)
 
+if(BENGINE_PHYSICS)
+    add_subdirectory(Modules/Physics)
+endif()
 if(BENGINE_CHARACTER)
     add_subdirectory(Modules/Character)
 endif()
