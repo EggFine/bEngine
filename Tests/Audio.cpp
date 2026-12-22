@@ -1,6 +1,8 @@
 #include "Audio/Impact.hpp"
 #include "Audio/Mixer.hpp"
+#include "Audio/Music.hpp"
 #include "Audio/Shot.hpp"
+#include "Audio/Voice.hpp"
 #include "Audio/Weather.hpp"
 
 #include <algorithm>
@@ -604,7 +606,7 @@ float bright(const Clip& c) {
     return edge(x, 0, c.seconds()) / rms(x);
 }
 constexpr const Material* AllMaterials[]{
-    &materials::Concrete, &materials::Asphalt, &materials::Tile, &materials::Brick, &materials::Wood, &materials::Bamboo,
+    &materials::Concrete, &materials::Asphalt, &materials::Tile, &materials::Terrazzo, &materials::Brick, &materials::Wood, &materials::Bamboo,
     &materials::Steel, &materials::SheetIron, &materials::Aluminium, &materials::Glass, &materials::Ceramic,
     &materials::Plastic, &materials::Rubber, &materials::Flesh, &materials::Cloth, &materials::Earth, &materials::Gravel,
     &materials::Grass, &materials::Leaves, &materials::Mud, &materials::Water};
@@ -721,6 +723,69 @@ void shots() {
     check(db(rms(x, .028f, .034f) / first) < -20, "And over at once: the rest is the place around it");
     check(render(Shot{}).samples == c.samples && render(Shot{.seed = 2}).samples != c.samples, "The seed decides which one it is");
 }
+// The pitch between two bounds at which a clip repeats itself best.
+float repeats(const Clip& c, float from, float seconds, float low, float high) {
+    const auto at = [&](size_t i) { return double(c.samples[i * c.channels]); };
+    const auto first = size_t(from * float(c.rate)), count = size_t(seconds * float(c.rate));
+    double best = -1;
+    float found = 0;
+    for (auto lag = size_t(float(c.rate) / high); lag <= size_t(float(c.rate) / low); ++lag) {
+        double same = 0, a = 1, b = 1;
+        for (size_t i = first; i < first + count && i + lag < c.frames(); ++i) same += at(i) * at(i + lag), a += at(i) * at(i), b += at(i + lag) * at(i + lag);
+        if (same / std::sqrt(a * b) > best) best = same / std::sqrt(a * b), found = float(c.rate) / float(lag);
+    }
+    return found;
+}
+void voices() {
+    for (const float hz : {82.f, 130.f, 210.f}) {
+        const auto c = render(Voice{.seconds = 1.5f, .pitch = hz, .rise = 0, .fall = 0, .breath = .1f, .rough = 0, .wet = 0});
+        const float heard = repeats(c, .4f, .4f, hz * .7f, hz * 1.4f);
+        std::printf("  a throat at %.0f Hz is heard at %.0f\n", double(hz), double(heard));
+        check(std::abs(heard / hz - 1) < .08f, "A voice keeps its pitch");
+    }
+    float dull = 0, sharp = 0, grown = 0, small = 0, offset = 0, ms = 0;
+    for (uint32_t seed = 1; seed <= 20; ++seed) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto groan = render(Voice{.force = .2f, .seed = seed});
+        ms += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count() / 20;
+        const auto roar = render(Voice{.force = 1, .seed = seed}), child = render(Voice{.force = .2f, .size = .7f, .seed = seed});
+        // The rates are the same, so slopes compare.
+        dull += centroid(groan) / 20, sharp += centroid(roar) / 20, grown += centroid(groan) / 20, small += centroid(child) / 20;
+        double sum = 0;
+        for (const auto v : roar.samples) sum += v;
+        offset = std::max(offset, float(std::abs(sum / double(roar.samples.size()) / 32768)));
+        check(groan.samples != render(Voice{.force = .2f, .seed = seed + 100}).samples, "No two groans are alike");
+    }
+    std::printf("  a roar is %.2f times as bright as a groan, a small throat %.2f times; %.1f ms for two seconds, offset %.4f\n", double(sharp / dull), double(small / grown), double(ms), double(offset));
+    check(sharp > dull * 1.05f && small > grown * 1.1f && offset < .004f, "Force and size shape a voice");
+    check(loudness(Voice{.force = 1}) > loudness(Voice{.force = .2f}) + 20, "A roar carries");
+}
+void music() {
+    const auto hz = [](float key) { return 440 * std::exp2((key - 69) / 12); };
+    for (const auto* s : {&strings::Guitar, &strings::Qin, &strings::Pipa})
+        for (const float key : {45.f, 57.f, 69.f}) {
+            const auto c = render(Passage{.notes = {{.key = key, .on = s, .seconds = 3}}, .seconds = 3, .wet = 0});
+            check(std::abs(repeats(c, .3f, .2f, hz(key - 3), hz(key + 3)) / hz(key) - 1) < .02f, "A string is in tune");
+        }
+    const auto level = [](const Clip& c, float from, float to) {
+        double power = 0;
+        for (auto i = size_t(from * float(c.rate)) * 2; i < size_t(to * float(c.rate)) * 2; ++i) power += double(c.samples[i]) * c.samples[i];
+        return float(std::sqrt(power / (double(to - from) * c.rate * 2)));
+    };
+    const Passage open{.notes = {{.key = 50, .seconds = 5}}, .seconds = 6, .wet = 0};
+    auto held = open, muted = open, slid = open, room = open;
+    held.notes[0].until = .5f, muted.notes[0].mute = 1, slid.notes[0].drop = 5, slid.notes[0].dropFrom = .5f, room.wet = .5f;
+    const auto a = render(open), b = render(held), c = render(muted), d = render(slid), e = render(room);
+    std::printf("  a second and a half in: open %.0f, damped %.0f, muted %.0f; the room adds %.1f dB\n", double(level(a, 1.5f, 2)), double(level(b, 1.5f, 2)),
+                double(level(c, 1.5f, 2)), double(db(level(e, .5f, 3) / level(a, .5f, 3))));
+    check(level(b, 1.5f, 2) < level(a, 1.5f, 2) * .2f && level(c, 1.5f, 2) < level(a, 1.5f, 2) * .1f, "A hand stops a string");
+    check(std::abs(repeats(d, 2, .3f, hz(42), hz(52)) / hz(45) - 1) < .03f, "A slide arrives where it is written");
+    check(a.samples == render(open).samples, "The same seed plays the same");
+    std::stop_source stop;
+    stop.request_stop();
+    check(render(open, stop.get_token()).samples.empty(), "It can be called off");
+}
+
 Heard hear(const Sky& sky, float seconds, uint32_t seed = 1) {
     Weather w(seed);
     w.set(sky);
@@ -860,7 +925,7 @@ int main(int argc, char** argv) {
     for (const auto& [name, run] : std::initializer_list<std::pair<const char*, void (*)()>>{
              {"clips", clips}, {"plain", plain}, {"directions", directions}, {"movement", movement}, {"crowds", crowds},
              {"made", made}, {"surroundings", surroundings}, {"loudness", loudness}, {"files", files}, {"threads", threads}, {"cost", cost}, {"impacts", impacts}, {"footsteps", footsteps},
-             {"walks", walks}, {"shots", shots}, {"weathers", weathers}}) {
+             {"walks", walks}, {"shots", shots}, {"voices", voices}, {"music", music}, {"weathers", weathers}}) {
         std::printf("%s\n", name);
         run();
     }

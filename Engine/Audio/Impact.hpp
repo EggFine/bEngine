@@ -26,6 +26,7 @@ namespace materials {
 inline constexpr Material Concrete{"concrete", 2300, 28, .03f, .15f, .35f, 4600};
 inline constexpr Material Asphalt{"asphalt", 2300, 6, .12f, .08f, .55f, 3600};
 inline constexpr Material Tile{"tile", 2300, 60, .009f, .01f, .06f, 6500};
+inline constexpr Material Terrazzo{"terrazzo", 2400, 45, .015f, .09f, .10f, 5600};
 inline constexpr Material Brick{"brick", 1800, 14, .025f, .11f, .4f, 3800};
 inline constexpr Material Wood{"wood", 620, 10, .035f, .022f, .08f, 3000};
 inline constexpr Material Bamboo{"bamboo", 700, 17, .018f, .008f, .05f, 3800};
