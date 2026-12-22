@@ -21,10 +21,10 @@ struct Instance {
     float radius, drawDistance;
     uint32_t geometry, variant;
     float error[3];
-    uint32_t flags;
+    uint32_t flags, stamp;
 };
-static_assert(sizeof(Instance)==32);
-enum InstanceFlag : uint32_t { Bounded=1, SkipShadow=2, SolidOnly=4 };
+static_assert(sizeof(Instance)==36);
+enum InstanceFlag : uint32_t { Bounded=1, SkipShadow=2, SolidOnly=4, Leaving=8 };
 // Matches Geometry in Instances.slang: per level the index range and its clusters.
 struct GpuGeometry { std::array<glm::uvec4,4> levels; };
 static_assert(sizeof(GpuGeometry)==64);
@@ -36,9 +36,12 @@ constexpr float Margin=.42f;
 constexpr vk::DeviceSize VertexReach=vk::DeviceSize(4)<<30, IndexReach=vk::DeviceSize(2)<<30;
 
 // Only placed parts have world bounds that hold every frame; the margin
-// matches the CPU frustum test's allowance for wind and jitter.
+// matches the CPU frustum test's allowance for wind and jitter. The flags
+// are those of DrawRecord in Material.slang.
 DrawRecord recordOf(const DrawRange& p) {
-    return {p.originHeight,p.placement,p.material,p.drawDistance>0?1u:0u,glm::vec4(p.center,p.radius+.38f)};
+    uint32_t flags=0;
+    if (p.drawDistance>0) flags=1u|(p.grows?2u:0u)|uint32_t(std::min(p.drawDistance*4.f,float((1<<24)-1)))<<8;
+    return {p.originHeight,p.placement,p.material,flags,glm::vec4(p.center,p.radius+.38f)};
 }
 bool casts(const DrawRange& p, uint32_t m) {
     return !p.skipShadow && !(m&PartStore::Unlit) && (m&PartStore::AlphaBits)!=uint32_t(AlphaMode::Blend);
@@ -148,7 +151,7 @@ PartStore::PartStore(Context& ctx, const Mesh& mesh, std::vector<uint32_t> mater
         // Small next to the geometry: growing them by a copy costs little.
         records=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(DrawRecord));
         instances=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(Instance));
-        levels=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(uint32_t));
+        levels=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(glm::uvec2));
         visible=std::make_unique<DeviceTable>(ctx_,storage,capacity*sizeof(uint32_t));
         geometries=std::make_unique<DeviceTable>(ctx_,storage,256*sizeof(GpuGeometry));
         clusterTable=std::make_unique<DeviceTable>(ctx_,storage,4096*sizeof(Cluster));
@@ -280,6 +283,7 @@ void PartStore::segment(uint32_t first, uint32_t count, uint32_t chunk, std::vec
 void PartStore::growSlots(size_t slots) {
     const size_t before=live_.size();
     if (slots<=before) return;
+    if (slots>MaxSlots) throw std::length_error("Too many parts");
     parts_.resize(slots);
     live_.resize(slots,0);
     levels_.resize(slots,0);
@@ -288,7 +292,7 @@ void PartStore::growSlots(size_t slots) {
     if (records) {
         records->reserve(slots*sizeof(DrawRecord));
         instances->reserve(slots*sizeof(Instance));
-        levels->reserve(slots*sizeof(uint32_t));
+        levels->reserve(slots*sizeof(glm::uvec2));
         visible->reserve(slots*sizeof(uint32_t));
     }
 }
@@ -315,22 +319,27 @@ void PartStore::growClusters(size_t count) {
     clusterCapacity_=count;
 }
 
-void PartStore::writeGpu(uint32_t first, std::span<const DrawRange> parts) {
+void PartStore::writeInstances(uint32_t first, uint32_t count, uint32_t also, uint32_t stamp) {
+    if (!instances || !count) return;
+    std::vector<Instance> culled;
+    culled.reserve(count);
+    for (uint32_t k=first;k<first+count;++k) {
+        const auto& p=parts_[k];
+        const uint32_t flags=(p.drawDistance>0?Bounded:0u)|(p.skipShadow?SkipShadow:0u)|(p.solidOnly?SolidOnly:0u)|also;
+        culled.push_back({p.radius,p.drawDistance,geometry_[k],p.variant,
+                          {p.lods[0].error,p.lods[1].error,p.lods[2].error},flags,stamp});
+    }
+    instances->write(first*sizeof(Instance),culled.data(),culled.size()*sizeof(Instance));
+}
+
+void PartStore::writeGpu(uint32_t first, std::span<const DrawRange> parts, uint32_t stamp) {
     if (!records || parts.empty()) return;
     std::vector<DrawRecord> drawn;
-    std::vector<Instance> culled;
     drawn.reserve(parts.size());
-    culled.reserve(parts.size());
-    for (size_t k=0;k<parts.size();++k) {
-        const auto& p=parts[k];
-        drawn.push_back(recordOf(p));
-        uint32_t flags=(p.drawDistance>0?Bounded:0u)|(p.skipShadow?SkipShadow:0u)|(p.solidOnly?SolidOnly:0u);
-        culled.push_back({p.radius,p.drawDistance,geometry_[first+k],p.variant,
-                          {p.lods[0].error,p.lods[1].error,p.lods[2].error},flags});
-    }
+    for (const auto& p : parts) drawn.push_back(recordOf(p));
     records->write(first*sizeof(DrawRecord),drawn.data(),drawn.size()*sizeof(DrawRecord));
-    instances->write(first*sizeof(Instance),culled.data(),culled.size()*sizeof(Instance));
-    levels->fill(first*sizeof(uint32_t),parts.size()*sizeof(uint32_t),0);
+    writeInstances(first,uint32_t(parts.size()),0,stamp);
+    levels->fill(first*sizeof(glm::uvec2),parts.size()*sizeof(glm::uvec2),0);
     // New parts count as visible, so the first phase draws them where they are in view.
     visible->fill(first*sizeof(uint32_t),parts.size()*sizeof(uint32_t),1);
 }
@@ -372,7 +381,7 @@ void PartStore::removeGeometry(uint32_t id, uint64_t frame) {
     if (it->second.uses) throw std::logic_error("Geometry is still drawn by streamed parts");
     it->second.removed=true;
     byIndex_.erase(it->second.indexFirst);
-    retired_.push_back({frame,0,0,id});
+    if (!it->second.lingering) retired_.push_back({frame,0,0,id}); // Else with the last part that fades out.
 }
 
 void PartStore::freeGeometry(uint32_t id) {
@@ -416,7 +425,7 @@ uint32_t PartStore::ownerOf(const DrawRange& p) const {
     return it->second;
 }
 
-uint32_t PartStore::add(std::span<const DrawRange> parts, uint32_t own) {
+uint32_t PartStore::add(std::span<const DrawRange> parts, uint32_t own, uint32_t stamp) {
     if (!streaming_) throw std::logic_error("Renderer has no room for streamed parts");
     std::vector<uint32_t> owners;
     owners.reserve(parts.size());
@@ -444,7 +453,7 @@ uint32_t PartStore::add(std::span<const DrawRange> parts, uint32_t own) {
         geometry_[slot]=geometryOf(p,vertexOf,positionOf,owners[k]);
         if (p.drawDistance>0) clusterBudget_+=largest(shapes_[geometry_[slot]].spans);
     }
-    writeGpu(chunk.first,parts);
+    writeGpu(chunk.first,parts,stamp);
     segment(chunk.first,chunk.count,id,chunk.segments);
     streamed_+=chunk.count;
     chunks_.emplace(id,std::move(chunk));
@@ -469,7 +478,11 @@ std::pair<uint32_t,uint32_t> PartStore::remove(uint32_t id, uint64_t frame) {
     for (uint32_t s=c.first;s<c.first+c.count;++s) {
         live_[s]=0;
         if (parts_[s].drawDistance>0) clusterBudget_-=largest(shapes_[geometry_[s]].spans);
-        if (owner_[s]) --owned_.at(owner_[s]).uses;
+        if (owner_[s]) {
+            auto& g=owned_.at(owner_[s]);
+            if (!c.leaving) --g.uses;
+            else if (!--g.lingering && g.removed) retired_.push_back({frame,0,0,owner_[s]});
+        }
         --materialUses_[parts_[s].material];
     }
     for (const auto s : c.segments) {
@@ -478,12 +491,33 @@ std::pair<uint32_t,uint32_t> PartStore::remove(uint32_t id, uint64_t frame) {
         std::erase(order_,s);
     }
     if (c.count) retired_.push_back({frame,c.first,c.count,0});
-    streamed_-=c.count;
+    if (!c.leaving) streamed_-=c.count;
     const std::pair<uint32_t,uint32_t> slots{c.first,c.count};
     const auto own=c.geometry;
     chunks_.erase(it);
     if (own) removeGeometry(own,frame);
     return slots;
+}
+
+void PartStore::leave(uint32_t id, uint32_t stamp) {
+    if (!hasChunk(id)) throw std::invalid_argument("Unknown chunk");
+    auto& c=chunks_.at(id);
+    c.leaving=true;
+    for (uint32_t s=c.first;s<c.first+c.count;++s) {
+        live_[s]=0;
+        if (owner_[s]) { auto& g=owned_.at(owner_[s]); --g.uses; ++g.lingering; }
+    }
+    streamed_-=c.count;
+    writeInstances(c.first,c.count,Leaving,stamp);
+    leavers_.push_back({stamp,id});
+}
+
+void PartStore::finish(uint32_t now, uint64_t frame) {
+    std::erase_if(leavers_,[&](const Leaver& l){
+        if (now-l.stamp<Fade) return false;
+        remove(l.chunk,frame);
+        return true;
+    });
 }
 
 std::pair<uint32_t,uint32_t> PartStore::slotsOf(uint32_t chunk) const {

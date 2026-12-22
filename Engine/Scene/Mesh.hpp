@@ -92,6 +92,10 @@ struct DrawRange {
     float drawDistance{};
     bool skipShadow{};
     uint32_t variant{}; // Zero is shared. Otherwise draw if any matching layer is active.
+    // Placed geometry that shrinks to nothing towards the end of its draw
+    // distance and grows where it is added, instead of dissolving: for grass
+    // and other small plants. The project shader scales its vertices by growth().
+    bool grows{};
 };
 
 struct Mesh {

@@ -77,8 +77,10 @@ public:
 
     // Lays out the plan's elements and command regions, then records the
     // generation. Outside a render pass, after the part store's flush. The
-    // commands are ready for indirect draws and culling afterwards.
-    void record(vk::CommandBuffer, uint32_t frame, Plan&, const PartStore&);
+    // commands are ready for indirect draws and culling afterwards. `now` and
+    // `last` are the times of this frame and the one before, in milliseconds,
+    // for changes that take a while.
+    void record(vk::CommandBuffer, uint32_t frame, Plan&, const PartStore&, uint32_t now, uint32_t last);
     [[nodiscard]] vk::Buffer commands(uint32_t frame) const { return frames_[frame].commands->handle(); }
     [[nodiscard]] vk::Buffer draws(uint32_t frame) const { return frames_[frame].draws->handle(); }
     // Once the frame's fence has signalled.

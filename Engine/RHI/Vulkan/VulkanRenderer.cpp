@@ -160,6 +160,19 @@ struct Renderer::Impl {
     uint32_t streamCapacity{};
     std::array<uint32_t,2> reservedGeometry{}; // Vertices and indices for uploads.
     uint64_t frameCount{};
+    // Time for changes of what is drawn, in milliseconds. A frame counts for
+    // 50 at most, so a change shows its steps however slow the frames are.
+    double clock=1000;
+    uint32_t now=1000, last=1000;
+    std::chrono::steady_clock::time_point ticked{};
+    void advance(){
+        const auto at=std::chrono::steady_clock::now();
+        clock+=std::clamp(std::chrono::duration<double,std::milli>(at-ticked).count(),1.,50.);
+        ticked=at;
+        last=now;
+        now=uint32_t(uint64_t(clock));
+        store->finish(now,frameCount);
+    }
     vk::DeviceSize textureUploadBytes{};
     // Updates to the part store reach the GPU at the start of a frame, through this frame's staging.
     std::array<std::unique_ptr<vulkan::Buffer>,vulkan::FramesInFlight> uploads;
@@ -226,10 +239,10 @@ struct Renderer::Impl {
         for(const auto& p:parts)
             if(!materials->materialLive(p.material))throw std::invalid_argument("Chunk material outside the scene");
     }
-    uint32_t addChunk(std::span<const DrawRange> parts){
+    uint32_t addChunk(std::span<const DrawRange> parts,bool fade){
         if(!materials||!store->streaming())throw std::logic_error("Renderer has no room for streamed parts");
         checkMaterials(parts);
-        const auto id=store->add(parts);
+        const auto id=store->add(parts,0,fade?now:0);
         sceneChanged(id);
         return id;
     }
@@ -238,7 +251,7 @@ struct Renderer::Impl {
         const auto at=store->addGeometry(g.vertices,g.indices,g.lodIndices);
         return {at.id,at.firstIndex,at.lodFirstIndex};
     }
-    uint32_t addChunk(const GeometryUpload& g,std::span<const DrawRange> parts){
+    uint32_t addChunk(const GeometryUpload& g,std::span<const DrawRange> parts,bool fade){
         if(!materials||!store->streaming())throw std::logic_error("Renderer has no room for streamed parts");
         checkMaterials(parts);
         const auto at=addGeometry(g);
@@ -246,7 +259,7 @@ struct Renderer::Impl {
         placed.reserve(parts.size());
         for(const auto& p:parts)placed.push_back(at.place(p));
         uint32_t id;
-        try{ id=store->add(placed,at.id); }
+        try{ id=store->add(placed,at.id,fade?now:0); }
         catch(...){ store->removeGeometry(at.id,frameCount); throw; }
         sceneChanged(id);
         return id;
@@ -265,9 +278,10 @@ struct Renderer::Impl {
         if(gpu.materialLive(id)&&store->materialUses(id))throw std::logic_error("Material still drawn by a chunk");
         gpu.removeMaterial(id,frameCount);
     }
-    void removeChunk(uint32_t id){
+    void removeChunk(uint32_t id,bool fade){
         if(!store->hasChunk(id))throw std::invalid_argument("Unknown chunk");
-        store->remove(id,frameCount);
+        if(fade)store->leave(id,now);
+        else store->remove(id,frameCount);
         sunStale=true;
     }
     std::array<Frame, vulkan::FramesInFlight> frames;
@@ -721,8 +735,10 @@ struct Renderer::Impl {
     }
     // Only light-space X/Y is tested: geometry outside the camera's view can
     // still cast onto a visible receiver from far up the light ray.
-    static bool overWindow(const DrawRange& part,const glm::mat4& light,float radius){
+    static bool overWindow(const DrawRange& part,const glm::mat4& light,float radius,glm::vec3 eye){
         if(part.drawDistance<=0)return true;
+        // What is too far away to be drawn casts no shadow either.
+        if(glm::length(part.center-eye)>part.drawDistance+part.radius+.38f)return false;
         const glm::vec2 at=light*glm::vec4(part.center,1);
         const float limit=1.f+(part.radius+.42f)/radius;
         return std::abs(at.x)<=limit&&std::abs(at.y)<=limit;
@@ -744,7 +760,7 @@ struct Renderer::Impl {
                 for(size_t i=s.first;i<s.first+s.count;++i){
                     const auto& part=store->part(i);
                     if(!store->live(i)||!caster(part,view)||(casters.mask!=AnyCasters&&animatedPart(part)))continue;
-                    if(overWindow(part,target.matrix,map.radius))addCaster(i,limits(map));
+                    if(overWindow(part,target.matrix,map.radius,view.eye))addCaster(i,limits(map));
                 }
             });
             flush(cmd);
@@ -826,7 +842,7 @@ struct Renderer::Impl {
                 if(!(s.flags&vulkan::PartStore::AnimatedCasters)||!overWindow(s,m.closeMatrix))continue;
                 for(size_t i=s.first;i<s.first+s.count;++i){
                     const auto& part=store->part(i);
-                    if(!store->live(i)||!animatedPart(part)||!caster(part,view)||!overWindow(part,m.closeMatrix,m.nearRadius))continue;
+                    if(!store->live(i)||!animatedPart(part)||!caster(part,view)||!overWindow(part,m.closeMatrix,m.nearRadius,view.eye))continue;
                     if(reach&&part.drawDistance>0&&!shadowReaches(part,travel))continue;
                     addCaster(i,nearLimits());
                 }
@@ -959,6 +975,7 @@ struct Renderer::Impl {
         g.kind=Culling::Shadow;
         g.flags=tests|(radius>0?uint32_t(Culling::Window):0u);
         g.variant=view.variant;
+        g.eye=glm::vec4(view.eye,0);
         g.light=light;
         g.window={radius>0?1.f/radius:0.f,limits,0};
         return plan.group(g);
@@ -1039,8 +1056,9 @@ struct Renderer::Impl {
         // Use output height even with DLSS.
         g.lod=lodParameters(view,int(swap->size.height),view.lodPixelError,view.cameraCut);
         const auto id=plan.group(g);
+        // Somewhat beyond their reach, for parts that still fade out there.
         segments(id,[&](const Segment& s){
-            return (s.flags&vulkan::PartStore::Unbounded)||(distanceTo(s,view.eye)<=s.reach&&!frustum.outside(s.low,s.high));
+            return (s.flags&vulkan::PartStore::Unbounded)||(distanceTo(s,view.eye)<=s.reach+8&&!frustum.outside(s.low,s.high));
         });
         outs.main=plan.output(id,0,Culling::SlotOrder,occlude,RoleMain,FrameTimings::Scene);
         // The prepass nearest first; blended surfaces farthest first, coverage before blend.
@@ -1113,7 +1131,7 @@ struct Renderer::Impl {
                 planShadows(view,work);
                 if(pipeline->mirror)planMirrors(view);
                 planMain(view,prepass,occlude);
-                culling->record(cmd,current,plan,*store);
+                culling->record(cmd,current,plan,*store,now,last);
                 releaseCpuCommands();
 
             } else reserveCommands();
@@ -1473,6 +1491,7 @@ struct Renderer::Impl {
         frame.wait(*ctx.device);
         collect();
         ++frameCount;
+        advance();
         store->recycle(frameCount);
         overflowed=false;
         if (ctx.presentation.generationRequested()) {
@@ -1552,9 +1571,9 @@ void Renderer::displayChanged(){impl_->rebuild=true;}
 void Renderer::reloadShaders(const std::filesystem::path& directory) { impl_->reloadShaders(directory); }
 void Renderer::reloadScene(const Mesh& mesh) { impl_->reloadScene(mesh); }
 void Renderer::reloadAtlas(const std::filesystem::path& image) { impl_->reloadAtlas(image); }
-uint32_t Renderer::addChunk(std::span<const DrawRange> parts) { return impl_->addChunk(parts); }
-uint32_t Renderer::addChunk(const GeometryUpload& geometry, std::span<const DrawRange> parts) { return impl_->addChunk(geometry,parts); }
-void Renderer::removeChunk(uint32_t chunk) { impl_->removeChunk(chunk); }
+uint32_t Renderer::addChunk(std::span<const DrawRange> parts, bool fade) { return impl_->addChunk(parts,fade); }
+uint32_t Renderer::addChunk(const GeometryUpload& geometry, std::span<const DrawRange> parts, bool fade) { return impl_->addChunk(geometry,parts,fade); }
+void Renderer::removeChunk(uint32_t chunk, bool fade) { impl_->removeChunk(chunk,fade); }
 GeometryPlace Renderer::addGeometry(const GeometryUpload& geometry) { return impl_->addGeometry(geometry); }
 void Renderer::removeGeometry(uint32_t id) { impl_->store->removeGeometry(id,impl_->frameCount); }
 size_t Renderer::uploadedGeometry() const { return impl_->store->geometryCount(); }

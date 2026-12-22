@@ -152,11 +152,21 @@ public:
     // Call between frames. reloadScene removes every chunk. Not yet streamed:
     // ray query scenes and irradiance. Set Mesh::farShadowRadius for a
     // distant shadow map that follows the camera.
-    uint32_t addChunk(std::span<const DrawRange> parts);
+    // With `fade` a chunk comes into view over 0.4 seconds, or goes out of it,
+    // pixel by pixel; parts that grow (DrawRange::grows) change size instead.
+    // Of chunks added and removed between the same two frames the ones show
+    // exactly the pixels the others give up, so one can take another's place
+    // unnoticed. A removed chunk is gone for the caller at once all the same:
+    // geometry it drew may be removed, but its materials not until it has
+    // faded. Out of view, at a camera cut and where the CPU records the draws
+    // the change is immediate.
+    // Without any of this the main camera's parts dissolve from one level of
+    // detail to the next, and in and out at their draw distance.
+    uint32_t addChunk(std::span<const DrawRange> parts, bool fade = false);
     // A chunk with geometry of its own, which its parts index as uploaded.
     // The geometry goes with the chunk.
-    uint32_t addChunk(const GeometryUpload&, std::span<const DrawRange> parts);
-    void removeChunk(uint32_t chunk);
+    uint32_t addChunk(const GeometryUpload&, std::span<const DrawRange> parts, bool fade = false);
+    void removeChunk(uint32_t chunk, bool fade = false);
     // Geometry uploaded while the scene runs, for parts of any chunk: place
     // them with the result. It reaches the GPU at the start of the next
     // frame, like chunk changes, and grows the renderer's vertex and index

@@ -56,8 +56,8 @@ private:
 // and summaries, so a pass tests segments on the CPU and leaves the parts
 // of the ones it keeps to the GPU.
 //
-// The GPU copy holds per slot a draw record, culling data, the LOD level
-// chosen last frame and last frame's visibility; per geometry the index
+// The GPU copy holds per slot a draw record, culling data, what the main
+// camera draws of it and last frame's visibility; per geometry the index
 // ranges of each level and their clusters. Instances of one geometry share
 // it. The store also holds the vertices and indices every part draws from:
 // the scene mesh's first, then geometry uploaded while the scene runs, in
@@ -67,6 +67,8 @@ class PartStore final {
 public:
     static constexpr uint32_t SegmentParts=256;
     static constexpr uint32_t ClusterTriangles=128;
+    static constexpr uint32_t MaxSlots=1u<<22;  // Draws carry more than the slot in their first instance.
+    static constexpr uint32_t Fade=400;         // Milliseconds a change of what is drawn takes, as in Instances.slang.
     struct Cluster { glm::vec4 sphere; uint32_t firstIndex, indexCount, pad0, pad1; };
     static_assert(sizeof(Cluster)==32);
     struct Span { uint32_t first{}, count{}; };
@@ -116,12 +118,18 @@ public:
     void removeGeometry(uint32_t id, uint64_t frame);
     [[nodiscard]] size_t geometryCount() const { return owned_.size(); } // Uploaded and not yet reused.
     // A new chunk's id. Its parts may draw from the scene mesh or from
-    // uploaded geometry; `own` names geometry removed with the chunk.
-    uint32_t add(std::span<const DrawRange> parts, uint32_t own = 0);
+    // uploaded geometry; `own` names geometry removed with the chunk. With a
+    // `stamp`, the time in milliseconds, it fades in from then on.
+    uint32_t add(std::span<const DrawRange> parts, uint32_t own = 0, uint32_t stamp = 0);
     // Returns the chunk's slots, live until now. They are reused once no frame in flight reads them.
     std::pair<uint32_t,uint32_t> remove(uint32_t chunk, uint64_t frame);
+    // Lets a chunk fade out from `stamp` on. To the CPU it is gone at once,
+    // and geometry it draws may be removed. The GPU draws it for a while, and
+    // then finish() removes it.
+    void leave(uint32_t chunk, uint32_t stamp);
+    void finish(uint32_t now, uint64_t frame);
     [[nodiscard]] std::pair<uint32_t,uint32_t> slotsOf(uint32_t chunk) const;
-    [[nodiscard]] bool hasChunk(uint32_t chunk) const { return chunks_.contains(chunk); }
+    [[nodiscard]] bool hasChunk(uint32_t chunk) const { const auto it=chunks_.find(chunk); return it!=chunks_.end()&&!it->second.leaving; }
     [[nodiscard]] size_t streamedParts() const { return streamed_; }
     [[nodiscard]] size_t chunkCount() const { return chunks_.size(); }
     void recycle(uint64_t frame);
@@ -148,11 +156,11 @@ private:
     struct ShapeHash { size_t operator()(const Shape&) const; };
     struct Geometry { std::array<Span,4> spans{}; };
     // Uploaded geometry: its vertices, its indices and LOD indices in one
-    // block, the live parts that draw it, and the shapes and clusters made
-    // for ranges inside it, which go with it.
+    // block, the live parts that draw it and those that fade out, and the
+    // shapes and clusters made for ranges inside it, which go with it.
     struct Owned {
         uint32_t vertexFirst{}, vertexCount{}, indexFirst{}, indexCount{}, lodFirst{};
-        uint32_t uses{};
+        uint32_t uses{}, lingering{};
         bool removed{};
         std::vector<Shape> shapes;
         std::vector<uint64_t> ranges;
@@ -165,7 +173,8 @@ private:
     void growVertices(size_t count);
     void growIndices(size_t count);
     void growClusters(size_t count);
-    void writeGpu(uint32_t first, std::span<const DrawRange>);
+    void writeGpu(uint32_t first, std::span<const DrawRange>, uint32_t stamp = 0);
+    void writeInstances(uint32_t first, uint32_t count, uint32_t flags, uint32_t stamp);
     void freeGeometry(uint32_t id);
 
     Context& ctx_;
@@ -193,7 +202,9 @@ private:
     uint32_t nextGeometry_=1;
     struct Retired { uint64_t frame; uint32_t first, count, geometry; }; // Slots, or a geometry when it is not zero.
     std::vector<Retired> retired_;
-    struct Chunk { uint32_t first, count, geometry; std::vector<uint32_t> segments; };
+    struct Chunk { uint32_t first, count, geometry; std::vector<uint32_t> segments; bool leaving{}; };
+    struct Leaver { uint32_t stamp, chunk; };
+    std::vector<Leaver> leavers_;
     std::unordered_map<uint32_t,Chunk> chunks_;
     uint32_t nextChunk_=1;
     size_t streamed_{};

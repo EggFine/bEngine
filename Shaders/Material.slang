@@ -80,7 +80,9 @@ struct DrawRecord
     float4 originHeight; // glTF node origin and vertical span. Negative span marks placed geometry.
     float2 placement;    // Placed geometry: scale*(cos yaw, sin yaw).
     uint material;
-    uint flags;          // Bit 0: sphere bounds the part, so occlusion culling may skip it.
+    // Bit 0: sphere bounds the part, so occlusion culling may skip it. Bit 1: it
+    // grows, see growth(). From bit 8: its draw distance in quarters of a metre.
+    uint flags;
     float4 sphere;       // World centre and radius, with a margin for wind and jitter.
 };
 [[vk::binding(0,1)]] StructuredBuffer<DrawRecord> drawRecords;
@@ -92,12 +94,17 @@ struct DrawRecord
 
 // Every entry point that draws scene parts calls useDraw first: vertex shaders
 // with SV_VulkanInstanceID, fragment shaders with the flat index they were given.
+// The lower 22 bits name the part. The rest is zero unless what is drawn of it
+// is changing: bits 0 to 5 are what the version that comes has of the pixels, in
+// 64ths, bit 6 marks the version that goes, bit 7 a change from or to nothing.
 static uint drawIndex;
+static uint drawChange;
 static uint surfaceIndex;
 void useDraw(uint id)
 {
-    drawIndex=id;
-    surfaceIndex=drawRecords[id].material;
+    drawIndex=id&0x3fffff;
+    drawChange=id>>22;
+    surfaceIndex=drawRecords[drawIndex].material;
 }
 #define part drawRecords[drawIndex]
 #define material surfaces[surfaceIndex]
@@ -106,6 +113,40 @@ void useDraw(uint id)
 #define normalMap sceneTextures[NonUniformResourceIndex(material.maps.z)]
 #define aoMap sceneTextures[NonUniformResourceIndex(material.maps.w)]
 #define emissionMap sceneTextures[NonUniformResourceIndex(material.moreMaps.x)]
+
+// Parts that grow do so instead of dissolving where nothing takes their place.
+bool grows() { return (part.flags&2)!=0; }
+
+// Fragment shaders of the scene and of its depth prepass call this with the
+// pixel's position. While a part changes, the version that comes and the one
+// that goes share out the pixels: each has exactly those the other discards.
+// The pattern stands still, except where the camera's jitter tells that frames
+// are accumulated: then it changes with them and averages out.
+void dissolve(float2 pixel)
+{
+    if (drawChange==0 || ((drawChange&128)!=0 && grows())) return;
+    const float2 at=floor(pixel)+floor(lighting.motion.xy*float2(97,61));
+    const float n=frac(52.9829189*frac(dot(at,float2(.06711056,.00583715))));
+    const bool comes=n<float(drawChange&63)/64;
+    if (comes==((drawChange&64)!=0)) discard;
+}
+
+// How much of a part that grows there is, from 0 to 1, for the scale of its
+// vertices about its origin: it shrinks to nothing towards the end of its draw
+// distance, and grows from nothing where it is added in view.
+float growth(float3 eye)
+{
+    const uint flags=part.flags;
+    if ((flags&2)==0) return 1;
+    const float reach=float(flags>>8)*.25;
+    float share=saturate((reach-distance(eye,part.originHeight.xyz))/(.35*reach));
+    if ((drawChange&128)!=0)
+    {
+        const float come=float(drawChange&63)/64;
+        share*=(drawChange&64)!=0?1-come:come;
+    }
+    return share*(2-share);
+}
 
 float2 texCoords(float4 st, uint slot)
 {

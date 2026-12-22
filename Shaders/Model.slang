@@ -196,6 +196,7 @@ float3 lightSurface(Varying input, float3 base, float3 n, float3 eye, float faci
 void depthMain(Varying i, bool front : SV_IsFrontFace)
 {
     useDraw(i.draw);
+    dissolve(i.clip.xy);
     if (!front && material.flags.y == 0) discard;
     if (material.flags.w==1 && (baseMap.Sample(texCoords(i.tex,0))*material.base*i.color).a<material.emissionCutoff.w) discard;
 }
@@ -204,6 +205,7 @@ void depthMain(Varying i, bool front : SV_IsFrontFace)
 float4 fragmentMain(Varying i, bool front : SV_IsFrontFace) : SV_Target
 {
     useDraw(i.draw);
+    dissolve(i.clip.xy);
     if (!front && material.flags.y == 0) discard;
     float4 base = baseMap.Sample(texCoords(i.tex,0))*material.base*i.color;
     if (material.flags.w==1 && base.a<material.emissionCutoff.w) discard;

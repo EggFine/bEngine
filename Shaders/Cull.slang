@@ -19,7 +19,7 @@ struct DrawRecord
     float4 originHeight;
     float2 placement;
     uint material;
-    uint flags;  // Bit 0: the sphere bounds the part, so it may be culled.
+    uint flags;  // Bit 0: the sphere bounds the part, so it may be culled. Others as in Material.slang.
     float4 sphere;
 };
 [[vk::binding(0,0)]] RWStructuredBuffer<Command> commands;
@@ -123,7 +123,7 @@ void cullMain(uint3 id : SV_DispatchThreadID)
     const uint count = cull.drawn != ~0u ? draws[cull.drawn].x : cull.count;
     if (id.x >= count) return;
     const uint index = cull.first + id.x;
-    const uint p = commands[index].firstInstance;
+    const uint p = commands[index].firstInstance & 0x3fffff; // How far a change is lies above, see useDraw in Material.slang.
     const DrawRecord r = records[p];
     const bool cullable = (r.flags & 1u) != 0;
     uint draw = 1;

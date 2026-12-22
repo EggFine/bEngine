@@ -13,10 +13,11 @@ using Use = vk::BufferUsageFlagBits;
 
 struct Dispatch {
     uint32_t candidates, groups, outputs, blocks;
-    uint32_t sortedCount, sortedLargest, pad0, pad1;
+    uint32_t sortedCount, sortedLargest, now, last;
     std::array<uint32_t,SceneCulling::MaxSorted> sortedOutputs;
+    uint32_t frame, pad0, pad1, pad2;
 };
-static_assert(sizeof(Dispatch)==64);
+static_assert(sizeof(Dispatch)==80);
 
 constexpr uint32_t MaxGroups=16, BlockSize=1024, StatWords=SceneCulling::MaxOutputs*8+8;
 // The plan buffer: groups, outputs, then ranges, each at an offset every
@@ -107,7 +108,7 @@ SceneCulling::SceneCulling(Context& ctx, const std::filesystem::path& shaders) :
     }
 }
 
-void SceneCulling::record(vk::CommandBuffer cmd, uint32_t f, Plan& plan, const PartStore& store) {
+void SceneCulling::record(vk::CommandBuffer cmd, uint32_t f, Plan& plan, const PartStore& store, uint32_t now, uint32_t last) {
     auto& frame=frames_[f];
     frame.recorded=false;
     ++generation_;
@@ -194,6 +195,9 @@ void SceneCulling::record(vk::CommandBuffer cmd, uint32_t f, Plan& plan, const P
     push.blocks=blocks;
     push.sortedCount=sortedCount;
     push.sortedLargest=sortedLargest;
+    push.now=now;
+    push.last=last;
+    push.frame=uint32_t(generation_+1); // Never the first: a new part has not been seen in the frame before.
 
     // Scratch was last used by the previous frame's generation, commands by
     // this frame's previous draws, which its fence has seen finish.
