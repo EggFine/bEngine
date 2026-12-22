@@ -13,6 +13,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -455,6 +456,86 @@ bool overlap(const Plot& a, const Plot& b) {
     return true;
 }
 
+// How far two plots reach into each other, in metres, or below zero how far
+// apart they are at least: by their exact centres, or by the whole decimetres.
+double depthOf(const Plot& a, const Plot& b, bool exact = true) {
+    const double x = exact ? a.east(b.gx) - b.east(b.gx) : double(a.gx - b.gx) / 10, z = exact ? a.north(b.gz) - b.north(b.gz) : double(a.gz - b.gz) / 10;
+    double least = 1e9;
+    for (const Plot* p : {&a, &b})
+        for (int axis = 0; axis < 2; ++axis) {
+            const double ux = double(axis ? -p->dirZ : p->dirX) / Unit, uz = double(axis ? p->dirX : p->dirZ) / Unit;
+            const auto half = [&](const Plot& q) {
+                return (q.width * std::abs(q.dirX * ux + q.dirZ * uz) + q.depth * std::abs(q.dirX * uz - q.dirZ * ux)) / (20.0 * Unit);
+            };
+            least = std::min(least, half(a) + half(b) - std::abs(x * ux + z * uz));
+        }
+    return least;
+}
+constexpr double PlotSlack = 0.01; // Metres.
+std::vector<const Settlement*> placesOf(Generator& g, Region region, SettlementKind kind, size_t count);
+
+// Every plot against all others near it, whichever block, superblock, town or
+// village it belongs to. Shophouses of a row stand wall to wall.
+void rows() {
+    struct Window { const char* name; uint64_t seed; int64_t gx, gz, reach; };
+    std::vector<Window> windows;
+    {
+        Generator g(Seed);
+        for (const auto& [name, region, kind] : {std::tuple{"new city", Region::NewCity, SettlementKind::City}, {"old city", Region::OldCity, SettlementKind::City}, {"town", Region::Town, SettlementKind::Town}})
+            for (const Settlement* s : placesOf(g, region, kind, 1)) windows.push_back({name, Seed, s->gx, s->gz, 15000});
+    }
+    // Where houses were seen to flicker.
+    windows.push_back({"old city of seed 1", 1, -8180, 43390, 25000}), windows.push_back({"start of seed 1", 1, 0, 0, 30000});
+    int64_t deep = 0, apart = 0;
+    for (const Window& w : windows) {
+        Generator g(w.seed);
+        std::vector<const Plot*> all;
+        const auto take = [&](const Superblock& s) {
+            for (const Plot& p : s.plots) all.push_back(&p);
+        };
+        for (int64_t j = be::world::floorDiv(w.gz - w.reach, SuperblockSize); j <= be::world::floorDiv(w.gz + w.reach, SuperblockSize); ++j)
+            for (int64_t i = be::world::floorDiv(w.gx - w.reach, SuperblockSize); i <= be::world::floorDiv(w.gx + w.reach, SuperblockSize); ++i) take(g.superblock(i, j));
+        for (const Superblock* v : g.villagesNear(w.gx - w.reach, w.gz - w.reach, w.gx + w.reach, w.gz + w.reach)) take(*v);
+        std::unordered_map<uint64_t, std::vector<uint32_t>> grid;
+        for (uint32_t k = 0; k < all.size(); ++k) {
+            const Plot& p = *all[k];
+            const int64_t m = (p.width + p.depth) / 2 + 5;
+            for (int64_t z = be::world::floorDiv(p.gz - m, 1000); z <= be::world::floorDiv(p.gz + m, 1000); ++z)
+                for (int64_t x = be::world::floorDiv(p.gx - m, 1000); x <= be::world::floorDiv(p.gx + m, 1000); ++x) grid[cellKey(x, z)].push_back(k);
+        }
+        std::unordered_set<uint64_t> seen;
+        int64_t before = 0, after = 0, walls = 0, beyond = 0;
+        double worstBefore = 0, worstAfter = 0, gap = 0;
+        const Plot* where = nullptr;
+        for (const auto& [cell, held] : grid)
+            for (size_t a = 0; a < held.size(); ++a)
+                for (size_t b = a + 1; b < held.size(); ++b) {
+                    if (!seen.insert(uint64_t(held[a]) << 32 | held[b]).second) continue;
+                    const Plot &p = *all[held[a]], &q = *all[held[b]];
+                    const double rough = depthOf(p, q, false), exact = depthOf(p, q);
+                    before += rough > 0.005, after += exact > PlotSlack;
+                    worstBefore = std::max(worstBefore, rough);
+                    if (exact > worstAfter) worstAfter = exact, where = &p;
+                    // Side by side in one row.
+                    if (p.building != BuildingType::Shophouse || q.building != p.building || p.dirX * int64_t(q.dirZ) != p.dirZ * int64_t(q.dirX)) continue;
+                    const double x = p.east(q.gx) - q.east(q.gx), z = p.north(q.gz) - q.north(q.gz);
+                    // `dir` as it is, a hair shorter than one: so are the houses.
+                    const double square = (double(p.dirX) * p.dirX + double(p.dirZ) * p.dirZ) / Unit / Unit;
+                    const double along = std::abs(x * p.dirX + z * p.dirZ) / Unit - square * (p.width + q.width) / 20, across = std::abs(z * p.dirX - x * p.dirZ) / Unit - square * (p.depth + q.depth) / 20;
+                    if (std::abs(along) > 0.3 || across > -1) continue;
+                    ++walls, beyond += std::abs(along) > 0.001, gap = std::max(gap, std::abs(along));
+                }
+        std::printf("Plots of the %s, %lld m square: %zu; by whole decimetres %lld pairs reach into each other, by %.1f cm at most; by their exact centres %lld, by %.3f cm at most", w.name, (long long)w.reach / 5, all.size(),
+                    (long long)before, worstBefore * 100, (long long)after, worstAfter * 100);
+        if (after) std::printf(" at %lld %lld", (long long)where->gx, (long long)where->gz);
+        std::printf("; %lld shophouses side by side, at most %.3f mm from wall to wall\n", (long long)walls, gap * 1000);
+        check(walls > 20 || w.name == windows[0].name, "Too few shophouses side by side to tell");
+        deep += after, apart += beyond;
+    }
+    check(deep == 0, "Plots reach into each other");
+    check(apart == 0, "Shophouses of a row do not stand wall to wall");
+}
+
 std::vector<const Settlement*> placesOf(Generator& g, Region region, SettlementKind kind, size_t count) {
     std::vector<const Settlement*> out;
     for (int64_t r = 0; r < 40 && out.size() < count; ++r)
@@ -657,7 +738,7 @@ void urban() {
                         for (size_t b = a + 1; b < sb.plots.size(); ++b) {
                             const Plot& q = sb.plots[b];
                             const int64_t reach = (p.width + p.depth + q.width + q.depth) / 2;
-                            if (std::abs(p.gx - q.gx) < reach && std::abs(p.gz - q.gz) < reach) overlaps += overlap(p, q);
+                            if (std::abs(p.gx - q.gx) < reach && std::abs(p.gz - q.gz) < reach) overlaps += depthOf(p, q) > PlotSlack;
                         }
                     }
                 }
@@ -843,7 +924,7 @@ void villages() {
                     int64_t cx[4], cz[4];
                     corners(p, cx, cz);
                     for (int c = 0; c < 4; ++c) check(!g.sample(cx[c], cz[c]).water, "A village house stands in water");
-                    for (size_t b = a + 1; b < v.plots.size(); ++b) overlaps += overlap(p, v.plots[b]);
+                    for (size_t b = a + 1; b < v.plots.size(); ++b) overlaps += depthOf(p, v.plots[b]) > PlotSlack;
                     for (const Court& c : v.courts) overlaps += overlap(p, box(c));
                     for (const Pond& c : v.ponds) overlaps += overlap(p, box(c));
                     // Which way it faces, up to a quarter turn, in steps of five degrees.
@@ -945,6 +1026,7 @@ void determinism() {
                 d.add(uint64_t(p.gx) ^ uint64_t(p.building) << 58);
                 d.add(uint64_t(p.gz) ^ uint64_t(p.width) << 40 ^ uint64_t(p.frontage) << 60);
                 d.add(uint64_t(uint32_t(p.dirX)) << 32 | uint32_t(p.depth));
+                d.add(uint64_t(uint32_t(p.partX)) << 32 | uint32_t(p.partZ));
                 d.add(p.block);
             }
     for (int64_t z = -1; z <= 1; ++z)
@@ -986,7 +1068,7 @@ void determinism() {
     check(cityPlots.value != 0 && suburbPlots.value != 0, "The plots of cities and suburbs were not looked at");
     d.add(cityPlots.value), d.add(suburbPlots.value);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x16515f1e5db6c375ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0xc2b53e6a986766d3ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
@@ -1401,6 +1483,7 @@ int main(int argc, char** argv) {
         timed("links", links);
         timed("junctions", junctions);
         timed("roads_of", roadsOf);
+        timed("rows", rows);
         timed("urban", urban);
         timed("suburbs", suburbs);
         timed("villages", villages);

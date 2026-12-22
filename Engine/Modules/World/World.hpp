@@ -20,7 +20,7 @@ namespace be::world {
 
 // Raised whenever the same seed would lay out other ground, plots, streets or
 // roads. Saved worlds store changes against those and depend on it.
-inline constexpr uint32_t GeneratorVersion = 26;
+inline constexpr uint32_t GeneratorVersion = 27;
 uint32_t generatorVersion();
 // Raised whenever other things would stand along the streets, or places would
 // be called otherwise: Streetscape.hpp and Names.hpp. Saves do not depend on it

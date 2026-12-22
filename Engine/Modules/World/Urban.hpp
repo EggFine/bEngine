@@ -69,12 +69,20 @@ constexpr PlotSide southSide(int32_t dirX, int32_t dirZ) {
 }
 static_assert(southSide(Unit, 0) == Front && southSide(-Unit, 0) == Back && southSide(0, -Unit) == Right);
 
+// Parts of a decimetre in which the centre of a plot is told exactly.
+inline constexpr int64_t PlotParts = 2 * Unit;
+
 // A rectangle in world decimetres. The front faces along `-normal`, where
 // normal = (-dirZ, dirX); width runs along (dirX, dirZ) and depth inwards.
 // The building with everything on it, balconies and the arcade of a
 // shophouse included, stays inside the rectangle.
+//
+// Houses of a row stand wall to wall, but on a slant (gx, gz) is up to two
+// decimetres off. Whatever is drawn or solid goes by `east` and `north`, and
+// by `dir` as it is, not made a unit vector: then neighbours meet exactly.
 struct Plot {
-    int64_t gx = 0, gz = 0;         // Centre.
+    int64_t gx = 0, gz = 0;         // Centre, in whole decimetres.
+    int32_t partX = 0, partZ = 0;   // From there to the exact centre, `PlotParts` to the decimetre.
     int32_t dirX = Unit, dirZ = 0;  // Along the front, length `Unit`.
     int32_t width = 0, depth = 0;   // Decimetres.
     uint8_t frontage = 0;           // PlotSide bits of sides on a street, a lane or, at the back, a yard with room for a door.
@@ -89,6 +97,9 @@ struct Plot {
     // estate lanes divide it, and different elsewhere. Seeds what buildings
     // of an estate have in common. One value for a whole village.
     uint64_t block = 0;
+    // Metres to the exact centre from a point in world decimetres.
+    double east(int64_t x) const { return (double(gx - x) + double(partX) / double(PlotParts)) / 10; }
+    double north(int64_t z) const { return (double(gz - z) + double(partZ) / double(PlotParts)) / 10; }
     friend bool operator==(const Plot&, const Plot&) = default;
 };
 

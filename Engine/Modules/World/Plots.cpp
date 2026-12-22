@@ -33,6 +33,8 @@ Plot rectangle(const Side& s, int64_t from, int64_t width, int64_t depth, uint8_
     // Inwards is to the left of the side's direction.
     p.gx = s.x + s.ux * along / Unit - s.uz * in / Unit;
     p.gz = s.z + s.uz * along / Unit + s.ux * in / Unit;
+    p.partX = int32_t((s.x - p.gx) * PlotParts + s.ux * (2 * from + width) - s.uz * depth);
+    p.partZ = int32_t((s.z - p.gz) * PlotParts + s.uz * (2 * from + width) + s.ux * depth);
     p.dirX = int32_t(s.ux), p.dirZ = int32_t(s.uz);
     p.width = int32_t(width), p.depth = int32_t(depth);
     p.frontage = frontage;
@@ -257,7 +259,9 @@ bool Generator::terraced(Plot& p, uint8_t sides) {
         const int32_t less = p.depth - p.depth * 4 / 5;
         p.depth -= less;
         // Towards the front, which stays where it is.
-        p.gx += int64_t(p.dirZ) * less / 2 / Unit, p.gz -= int64_t(p.dirX) * less / 2 / Unit;
+        const int64_t dx = int64_t(p.dirZ) * less / 2 / Unit, dz = -(int64_t(p.dirX) * less / 2 / Unit);
+        p.gx += dx, p.gz += dz;
+        p.partX += int32_t(int64_t(p.dirZ) * less - dx * PlotParts), p.partZ -= int32_t(int64_t(p.dirX) * less + dz * PlotParts);
         p.frontage &= uint8_t(~Back);
         if (stepAround(p) <= WallLimit) return true;
     }

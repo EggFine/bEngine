@@ -288,17 +288,16 @@ void walls(Generator& g) {
             const glm::dvec3 a = glm::min(f[0], glm::min(f[1], f[2])), b = glm::max(f[0], glm::max(f[1], f[2]));
             if (b.x > low.x - 0.1 && a.x < high.x + 0.1 && b.z > low.y - 0.1 && a.z < high.y + 0.1) faces.push_back(f);
         }
-        // The plots around. Houses in a row stand wall to wall, and as plots
-        // lie on whole decimetres one may reach a little into the next: the
-        // step between the two is where the higher one ends.
+        // The plots around. Houses in a row stand wall to wall. Where one
+        // reached into the next, the step would be where the higher one ends.
         std::vector<std::array<glm::dvec2, 4>> others;
         for (int n = 0; n < 9; ++n)
             for (const Plot* near : g.plots(ChunkPos{t.tile.x + n % 3 - 1, t.tile.z + n / 3 - 1})) {
                 const Plot& p = *near;
                 if (p.use == LandUse::Green) continue;
-                const glm::dvec2 c(double(p.gx - int64_t(t.tile.x) * ChunkSize) / 10, double(p.gz - int64_t(t.tile.z) * ChunkSize) / 10);
+                const glm::dvec2 c(p.east(int64_t(t.tile.x) * ChunkSize), p.north(int64_t(t.tile.z) * ChunkSize));
                 const glm::dvec2 u = glm::dvec2(p.dirX, p.dirZ) / double(Unit) * (p.width / 20.0), v = glm::dvec2(-p.dirZ, p.dirX) / double(Unit) * (p.depth / 20.0);
-                if (glm::length(c - (ring[0] + ring[2]) * 0.5) > 0.2) others.push_back({c - u - v, c + u - v, c + u + v, c - u + v});
+                if (glm::length(c - (ring[0] + ring[2]) * 0.5) > 0.02) others.push_back({c - u - v, c + u - v, c + u + v, c - u + v});
             }
         for (size_t e = 0; e < 4; ++e) {
             const glm::dvec2 a = ring[e], b = ring[(e + 1) % 4];
@@ -354,7 +353,7 @@ void walls(Generator& g) {
     std::printf("Walls: %lld points around plots and %lld around ponds, %lld open; plots reach at most %.2f m into the next\n", (long long)plots, (long long)(points - plots), (long long)open, most);
     check(plots > 500 && points > plots + 500, "Too few steps to tell");
     check(open == 0, "A wall has a hole in it");
-    check(most < 0.12, "Plots overlap by more than their rounding");
+    check(most < 0.02, "A plot reaches into the next");
 }
 
 // Every tunnel has a mouth at both ends: the road runs level into it and the

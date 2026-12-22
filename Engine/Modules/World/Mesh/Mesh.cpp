@@ -84,8 +84,7 @@ std::shared_ptr<const Patch> Mesher::ground(ChunkPos c) {
         a.surface = Surface::Pad, a.pad = true, a.level = plotLevel(plot);
         areas.push_back(std::move(a));
     }
-    // Plots lie on whole decimetres, so one in a row may reach a few
-    // centimetres into the next. The higher one shows there and counts.
+    // Plots of a row share an edge. On it the higher one counts.
     std::ranges::stable_sort(areas, std::ranges::greater{}, &Area::level);
     // The beds and banks of ponds lie under everything a road brings.
     std::vector<Area> beds;
@@ -173,7 +172,7 @@ std::vector<Placement> Mesher::plots(ChunkPos c) {
         at.turn = glm::normalize(glm::vec2(float(p->dirX), float(p->dirZ)));
         at.yaw = std::atan2(at.turn.y, at.turn.x);
         at.ground = float(plotLevel(*p));
-        at.centre = {float(p->gx - ox) / 10.0f, at.ground, -float(p->gz - oz) / 10.0f};
+        at.centre = {float(p->east(ox)), at.ground, -float(p->north(oz))};
         // From the centre back along the front and out to the street.
         const float w = float(p->width) / 20.0f, d = float(p->depth) / 20.0f;
         at.corner = at.centre + glm::vec3(-at.turn.x * w + at.turn.y * d, 0, at.turn.y * w + at.turn.x * d);

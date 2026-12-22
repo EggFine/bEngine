@@ -158,7 +158,7 @@ void addRivers(Generator& world, const Box& box, int level, Features& out, std::
 } // namespace
 
 Polygon outline(const Plot& p, int64_t ox, int64_t oz) {
-    const glm::dvec2 centre(double(p.gx - ox) / 10, double(p.gz - oz) / 10), along = glm::normalize(glm::dvec2(p.dirX, p.dirZ));
+    const glm::dvec2 centre(p.east(ox), p.north(oz)), along = glm::dvec2(p.dirX, p.dirZ) / double(Unit);
     const glm::dvec2 w = along * (double(p.width) / 20), d = left(along) * (double(p.depth) / 20);
     return {centre - w - d, centre + w - d, centre + w + d, centre - w + d};
 }
