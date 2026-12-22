@@ -25,6 +25,11 @@ public:
     void bar(Surface, glm::vec3 a, glm::vec3 b, float width, float height);
     // A round bar along the line from a to b, with as many sides; `ends` closes it.
     void rod(Surface, glm::vec3 a, glm::vec3 b, float radius, int sides, bool ends = false);
+    // A box with its edges rounded off, shaded as if they were round. Cushions and enamel.
+    void pad(Surface, glm::vec3 low, glm::vec3 high, float round);
+    // Turned on an upright axis through `at` and stretched along X and Z. The
+    // profile gives radii and heights; going up it shows its outside.
+    void lathe(Surface, glm::vec3 at, std::span<const glm::vec2> profile, int sides, glm::vec2 oval = {1, 1});
     // Whether what follows is drawn, and whether it is solid.
     bool drawn = true, solid = true;
     glm::vec3 tint{1}; // Times the colour of its material.
@@ -36,6 +41,8 @@ public:
     [[nodiscard]] Shape finish() const;
 
 private:
+    // As `face`, with a normal for every corner. Two equal last corners make a triangle. Never solid.
+    void soft(Surface, const std::array<glm::vec3, 4>& corners, const std::array<glm::vec3, 4>& normals, glm::vec3 right);
     struct Group {
         std::vector<Vertex> vertices;
         std::vector<uint32_t> indices;

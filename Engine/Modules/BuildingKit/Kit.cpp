@@ -8,7 +8,8 @@ const char* name(Surface s) {
     static constexpr const char* names[Surfaces] = {
         "facade",       "plinth", "concrete",  "plaster",    "tile",    "stair_wall", "ceiling", "roof",    "floor_main",
         "floor_wet",    "floor_stair", "window_frame", "glass", "door_wood", "door_steel", "shutter", "railing", "handrail", "pane",
-        "grille",       "appliance", "awning", "pipe", "signboard", "steel", "collector"};
+        "grille",       "appliance", "awning", "pipe", "signboard", "steel", "collector",
+        "timber",       "board", "cloth", "ceramic"};
     return int(s) < Surfaces ? names[int(s)] : "?";
 }
 

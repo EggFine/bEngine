@@ -33,6 +33,8 @@ enum class Surface : uint8_t {
     Pane, // An opaque window, for buildings seen from outside only.
     // What hangs outside and stands on roofs.
     Grille, Appliance, Awning, Pipe, Signboard, Steel, Collector,
+    // Furniture brings its own colours, on wood grain or on plain white.
+    Timber, Board, Cloth, Ceramic,
     Count
 };
 inline constexpr int Surfaces = int(Surface::Count);
@@ -103,6 +105,7 @@ struct Instance {
     // position, from where it stands to shut, in radians and the same way as
     // `turn`. Zero for everything that stays put.
     float swing = 0;
+    int32_t furniture = -1, part = 0; // Index into the floor's furniture, and which of its parts.
 };
 
 // Which part of a building to assemble. Storeys can be assembled apart, so a

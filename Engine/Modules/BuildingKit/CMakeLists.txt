@@ -8,6 +8,10 @@ add_library(bEngineBuildingKit STATIC EXCLUDE_FROM_ALL
     Openings.cpp
     Equipment.cpp
     Stairs.cpp
+    Furnishing.cpp
+    Cabinets.cpp
+    Comforts.cpp
+    Workplaces.cpp
     Assemble.cpp
     Interior.cpp)
 add_library(bEngine::BuildingKit ALIAS bEngineBuildingKit)
