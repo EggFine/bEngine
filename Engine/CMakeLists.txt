@@ -29,6 +29,7 @@ bengine_target(bEngineInventory)
 # Generated content: each module lists its own sources.
 add_subdirectory(Modules/Building)
 add_subdirectory(Modules/World)
+add_subdirectory(Modules/Ledger)
 
 add_subdirectory(Modules/Motion)
 
