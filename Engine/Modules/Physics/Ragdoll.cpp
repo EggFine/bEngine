@@ -1,0 +1,434 @@
+#include "Modules/Physics/Ragdoll.hpp"
+#include "Modules/Physics/Scene.hpp"
+#include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/CollisionDispatch.h>
+#include <Jolt/Physics/Collision/GroupFilter.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace be::physics {
+namespace {
+using JPH::BodyID;
+void need(bool good,const char* what){if(!good)throw std::invalid_argument(what);}
+bool finite(glm::vec3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);}
+struct Kin final : JPH::GroupFilter {
+    std::vector<uint32_t> through; // By limb, those it passes through.
+    bool CanCollide(const JPH::CollisionGroup& a,const JPH::CollisionGroup& b) const override {
+        if(a.GetGroupID()!=b.GetGroupID())return true;
+        return a.GetSubGroupID()<through.size()&&b.GetSubGroupID()<32&&!(through[a.GetSubGroupID()]>>b.GetSubGroupID()&1);
+    }
+};
+// The shortest way to turn, as an axis times an angle.
+glm::vec3 turning(glm::quat q){
+    if(q.w<0)q=-q;
+    const glm::vec3 v{q.x,q.y,q.z};
+    const float s=glm::length(v);
+    return s<1e-6f?2.f*v:v*(2*std::atan2(s,q.w)/s);
+}
+glm::quat turned(glm::vec3 by){
+    const float a=glm::length(by);
+    return a<1e-6f?glm::normalize(glm::quat(1,.5f*by.x,.5f*by.y,.5f*by.z)):glm::angleAxis(a,by/a);
+}
+Pose between(const Pose& a,const Pose& b,float t){return {glm::mix(a.position,b.position,t),glm::slerp(a.rotation,b.rotation,t)};}
+glm::vec3 on(const Pose& p,glm::vec3 v){return p.position+p.rotation*v;}
+}
+struct Anatomy::Impl {
+    std::vector<Limb> limbs;
+    std::vector<glm::vec3> centres; // Of mass.
+    JPH::Ref<Kin> kin=new Kin;
+    float mass{};
+};
+Anatomy::Anatomy(std::vector<Limb> limbs){
+    startJolt();
+    need(!limbs.empty()&&limbs.size()<=32,"A figure has 1 to 32 limbs");
+    auto made=std::make_unique<Impl>();
+    for(size_t i=0;i<limbs.size();++i){
+        auto& l=limbs[i];
+        need(bool(l.shape)&&l.mass>0&&(i?l.parent>=0&&l.parent<int(i):l.parent<0),"Invalid limb");
+        need(finite(l.at)&&glm::length(l.along)>1e-4f&&glm::length(l.middle)>1e-4f&&l.bend>=0&&l.spread>=0&&l.twistLow<=l.twistHigh&&l.stiff>=0,
+             "Invalid joint of a limb");
+        l.along=glm::normalize(l.along);l.middle=glm::normalize(l.middle);
+        l.across-=l.along*glm::dot(l.along,l.across);
+        need(glm::length(l.across)>1e-4f,"A limb cannot bend about itself");
+        l.across=glm::normalize(l.across);
+        made->centres.push_back(g(Access::shape(l.shape)->GetCenterOfMass()));
+        made->mass+=l.mass;
+    }
+    // Limbs that touch as described would push each other apart for ever.
+    auto& through=made->kin->through;
+    through.assign(limbs.size(),0);
+    JPH::CollideShapeSettings near;
+    near.mMaxSeparationDistance=.015f;
+    for(size_t a=0;a<limbs.size();++a){
+        through[a]|=1u<<a;
+        for(size_t b=a+1;b<limbs.size();++b){
+            bool pass=limbs[b].parent==int(a);
+            if(!pass){
+                JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hit;
+                JPH::CollisionDispatch::sCollideShapeVsShape(Access::shape(limbs[a].shape),Access::shape(limbs[b].shape),
+                    JPH::Vec3::sReplicate(1),JPH::Vec3::sReplicate(1),JPH::Mat44::sTranslation(j(made->centres[a])),
+                    JPH::Mat44::sTranslation(j(made->centres[b])),{},{},near,hit);
+                pass=hit.HadHit();
+            }
+            if(pass){through[a]|=1u<<b;through[b]|=1u<<a;}
+        }
+    }
+    made->limbs=std::move(limbs);
+    impl=std::move(made);
+}
+Anatomy::~Anatomy()=default;
+std::span<const Limb> Anatomy::limbs() const {return impl->limbs;}
+float Anatomy::mass() const {return impl->mass;}
+Anatomy::Hit Anatomy::cast(std::span<const Pose> poses,glm::vec3 from,glm::vec3 to) const {
+    need(poses.size()>=impl->limbs.size(),"Too few poses");
+    Hit out;
+    for(size_t i=0;i<impl->limbs.size();++i){
+        const auto back=glm::conjugate(poses[i].rotation);
+        const JPH::RayCast ray{j(back*(from-poses[i].position)-impl->centres[i]),j(back*(to-from))};
+        JPH::RayCastResult hit;
+        if(Access::shape(impl->limbs[i].shape)->CastRay(ray,{},hit)&&hit.mFraction<out.fraction)out={int(i),hit.mFraction};
+    }
+    return out;
+}
+
+// People. Shares of the mass after de Leva, 1996. Angles are what a body
+// allows without any will of its own, in degrees.
+std::shared_ptr<const Anatomy> Human::build() const {
+    using glm::vec3;using glm::radians;
+    const auto rounded=[](const Block& b){
+        const vec3 m=.5f*(b.low+b.high),h=.5f*(b.high-b.low);
+        std::vector<vec3> points;
+        for(const auto ring:{glm::vec2(-1,.74f),glm::vec2(0,1),glm::vec2(1,.74f)})for(int i=0;i<8;++i){
+            const float a=(float(i)+.5f)*.78539816f,c=std::cos(a),s=std::sin(a);
+            // Between an ellipse and a box.
+            points.push_back(m+h*vec3(ring.y*std::copysign(std::pow(std::abs(c),.75f),c),ring.x,
+                                      ring.y*std::copysign(std::pow(std::abs(s),.75f),s)));
+        }
+        return Shape::hull(points,24);
+    };
+    const auto rod=[](vec3 a,vec3 b,float r){
+        const vec3 way=b-a;
+        const float l=glm::length(way);
+        need(l>1e-3f&&r>0,"Invalid measures of a person");
+        const vec3 turn=glm::cross(vec3(0,1,0),way/l);
+        const float s=glm::length(turn),c=way.y/l;
+        const auto q=s<1e-5f?glm::angleAxis(c<0?3.1415927f:0.f,vec3(1,0,0)):glm::angleAxis(std::atan2(s,c),turn/s);
+        return Shape::capsule(r,std::max(.01f,.5f*l-.35f*r)).at(.5f*(a+b),q);
+    };
+    const auto rotated=[](vec3 v,float degrees,vec3 axis){return glm::angleAxis(radians(degrees),glm::normalize(axis))*v;};
+    const vec3 x{1,0,0},up{0,1,0},ahead{0,0,1};
+    std::vector<Limb> l(Count);
+    struct Range {float bend,spread,twistLow,twistHigh;};
+    const auto set=[&](int i,int parent,Shape shape,float share,vec3 at,vec3 along,vec3 middle,vec3 across,Range r,float stiff){
+        l[size_t(i)]={std::move(shape),mass*share,parent,at,along,middle,across,radians(r.bend),radians(r.spread),
+                      radians(r.twistLow),radians(r.twistHigh),stiff*mass/75};
+    };
+    set(Pelvis,-1,rounded(pelvis),.142f,.5f*(pelvis.low+pelvis.high),up,up,x,{},0);
+    set(Waist,Pelvis,rounded(belly),.139f,waist,up,rotated(up,8,x),x,{24,14,-12,12},6);
+    set(Chest,Waist,rounded(ribs),.216f,chest,up,rotated(up,8,x),x,{24,14,-16,16},6);
+    set(Head,Chest,rounded(head),.081f,neck,up,up,x,{42,32,-55,55},1.2f);
+    for(int side=0;side<2;++side){
+        const auto& s=sides[size_t(side)];
+        const float out=side?-1.f:1.f;
+        const int arms=side?RightArm:LeftArm,legs=side?RightThigh:LeftThigh;
+        const vec3 upper=glm::normalize(s.elbow-s.shoulder),lower=glm::normalize(s.wrist-s.elbow),palm=glm::normalize(s.fingers-s.wrist);
+        const vec3 bent=glm::cross(upper,lower);
+        const vec3 elbow=glm::normalize(glm::length(bent)>.05f?bent:glm::cross(upper,ahead)); // The way it bends.
+        set(arms,Chest,rod(s.shoulder,s.elbow,arm),.028f,s.shoulder,upper,vec3(.62f*out,-.42f,.62f),elbow,{84,84,-65,65},1.f);
+        set(arms+1,arms,rod(s.elbow,s.wrist,forearm),.016f,s.elbow,lower,rotated(upper,70,elbow),elbow,{70,0,-55,55},.5f);
+        set(arms+2,arms+1,rod(s.wrist,s.fingers,hand),.006f,s.wrist,palm,palm,elbow,{45,22,-8,8},.2f);
+        const vec3 femur=glm::normalize(s.knee-s.hip),shin=glm::normalize(s.ankle-s.knee);
+        set(legs,Pelvis,rod(s.hip,s.knee,thigh),.1f,s.hip,femur,rotated(rotated(femur,-42,x),6*out,ahead),x,{62,26,-28,28},2.5f);
+        set(legs+1,legs,rod(s.knee,s.ankle,calf),.0465f,s.knee,shin,rotated(femur,68,x),x,{68,0,-6,6},1.5f);
+        set(legs+2,legs+1,rounded(s.foot),.0145f,s.ankle,shin,rotated(shin,10,x),x,{32,14,-10,10},.8f);
+    }
+    return std::make_shared<const Anatomy>(std::move(l));
+}
+
+namespace {
+constexpr float Firm=26,Dazed=6;        // How fast a pull brings a limb back, per second.
+constexpr float Recovery=.55f,Fade=.2f; // Seconds from a blow to full strength, and until nothing is left of it.
+constexpr float HandOver=.12f;          // Seconds from the animation to the fall in what is drawn.
+constexpr float Tone=7,Limp=.7f;        // How much stiffer the joints are at first, and seconds until they no longer are.
+}
+struct Ragdoll::Impl final : Tenant {
+    struct Part {
+        Id id=Id::None;BodyID body;
+        JPH::Ref<JPH::SwingTwistConstraint> joint;
+        Pose goal,last,now; // Of the animation: at the end of the update, and before and after the last step.
+        float daze{};
+        bool through{};     // On the far side of a wall when released, until it is back.
+    };
+    World& world;
+    Scene& scene;
+    std::shared_ptr<const Anatomy> made;
+    const Anatomy::Impl& about;
+    std::vector<Part> parts;
+    bool loose=false,asleep=false;
+    float shown=0;              // How much of the blows is drawn while it follows.
+    float letting=0;            // Seconds over which it lets go.
+    float age=0,calm=0,slept=0; // Seconds since released, since it nearly stopped, and since it came to rest.
+
+    Impl(World& w,std::shared_ptr<const Anatomy> a,std::span<const Pose> now,std::span<const Pose> before,float seconds,uint64_t tag)
+        :world(w),scene(Access::scene(w)),made(std::move(a)),about(*made->impl){
+        const size_t n=about.limbs.size();
+        need(now.size()>=n&&(before.empty()||(before.size()>=n&&seconds>0)),"Too few poses");
+        parts.resize(n);
+        try{
+            for(size_t i=0;i<n;++i){
+                const auto& l=about.limbs[i];
+                auto& p=parts[i];
+                p.goal=p.last=p.now={now[i].position,glm::normalize(now[i].rotation)};
+                Body b;
+                b.shape=l.shape;b.material=materials::flesh;b.mass=l.mass;b.role=Role::Limb;b.tag=tag;
+                b.position=p.now.position;b.rotation=p.now.rotation;
+                b.drag=.1f;b.damping=.6f;b.asleep=before.empty();
+                if(!before.empty()){
+                    const Pose old{before[i].position,glm::normalize(before[i].rotation)};
+                    b.velocity=(on(p.now,about.centres[i])-on(old,about.centres[i]))/seconds;
+                    b.spin=turning(p.now.rotation*glm::conjugate(old.rotation))/seconds;
+                }
+                p.id=world.add(b);p.body=Access::body(p.id);
+                auto& api=scene.system.GetBodyInterface();
+                api.SetCollisionGroup(p.body,JPH::CollisionGroup(about.kin,0x80000000u|parts[0].body.GetIndex(),JPH::uint32(i)));
+                api.SetMaxLinearVelocity(p.body,14);api.SetMaxAngularVelocity(p.body,22);
+                // A thin rod spins about itself at a touch, which the joints then have to stop.
+                auto* motion=body(p).GetMotionProperties();
+                const auto ease=motion->GetInverseInertiaDiagonal();
+                motion->SetInverseInertia(JPH::Vec3::sMin(ease,JPH::Vec3::sReplicate(2.2f*ease.ReduceMin())),motion->GetInertiaRotation());
+                if(i)join(i);
+            }
+            relayer(layer::anchor);
+            scene.tenants.push_back(this);
+        }catch(...){leave();throw;}
+    }
+    ~Impl() {leave();}
+    void leave(){
+        std::erase(scene.tenants,static_cast<Tenant*>(this));
+        for(auto& p:parts)if(p.joint){scene.system.RemoveConstraint(p.joint);p.joint=nullptr;}
+        for(auto& p:parts)if(p.id!=Id::None&&world.contains(p.id))world.remove(p.id);
+    }
+    void join(size_t i){
+        const auto& l=about.limbs[i];
+        const auto parent=size_t(l.parent);
+        // From where the limb points as described to the middle of its range.
+        const auto turn=glm::cross(l.along,l.middle);
+        const float s=glm::length(turn),c=glm::dot(l.along,l.middle);
+        const auto q=s<1e-5f?glm::quat(1,0,0,0):glm::angleAxis(std::atan2(s,c),turn/s);
+        JPH::SwingTwistConstraintSettings cfg;
+        cfg.mSpace=JPH::EConstraintSpace::LocalToBodyCOM;
+        cfg.mPosition1=j(l.at-about.centres[parent]);cfg.mTwistAxis1=j(q*l.along);cfg.mPlaneAxis1=j(q*l.across);
+        cfg.mPosition2=j(l.at-about.centres[i]);cfg.mTwistAxis2=j(l.along);cfg.mPlaneAxis2=j(l.across);
+        cfg.mNormalHalfConeAngle=l.bend;cfg.mPlaneHalfConeAngle=l.spread; // About the plane axis, and about the other one.
+        cfg.mTwistMinAngle=l.twistLow;cfg.mTwistMaxAngle=l.twistHigh;
+        cfg.mMaxFrictionTorque=l.stiff;
+        cfg.mConstraintPriority=JPH::uint32(about.limbs.size()-i); // Those near the middle of the body last, as they carry the most.
+        parts[i].joint=static_cast<JPH::SwingTwistConstraint*>(
+            scene.system.GetBodyInterface().CreateConstraint(&cfg,parts[parent].body,parts[i].body));
+        scene.system.AddConstraint(parts[i].joint);
+    }
+    void relayer(JPH::ObjectLayer l){
+        for(auto& p:parts)scene.system.GetBodyInterface().SetObjectLayer(p.body,p.through?layer::anchor:l);
+    }
+    JPH::Body& body(const Part& p) const {return *scene.system.GetBodyLockInterfaceNoLock().TryGetBody(p.body);}
+    static Pose now(const JPH::Body& b){return {g(b.GetPosition()),g(b.GetRotation())};}
+
+    void wake(){
+        for(auto& p:parts)scene.system.GetBodyInterface().ActivateBody(p.body);
+        asleep=false;calm=slept=0;age=std::min(age,1.2f);
+    }
+    void strike(int limb,glm::vec3 impulse,glm::vec3 at,float daze){
+        need(limb>=0&&size_t(limb)<parts.size()&&finite(impulse)&&finite(at),"Invalid blow");
+        // What is joined to the limb gives way as well, less with every joint on the way.
+        std::vector<float> far(parts.size(),0.f);
+        far[size_t(limb)]=std::clamp(daze,0.f,1.f);
+        for(int up=limb;up>0;up=about.limbs[size_t(up)].parent){
+            auto& next=far[size_t(about.limbs[size_t(up)].parent)];
+            next=std::max(next,far[size_t(up)]*.55f);
+        }
+        for(size_t i=1;i<parts.size();++i)far[i]=std::max(far[i],far[size_t(about.limbs[i].parent)]*.6f);
+        for(size_t i=0;i<parts.size();++i)parts[i].daze=std::max(parts[i].daze,far[i]);
+        shown=1;
+        wake();
+        scene.system.GetBodyInterface().AddImpulse(parts[size_t(limb)].body,j(impulse),j(at));
+    }
+    void release(float seconds){
+        if(loose)return;
+        loose=true;letting=std::max(seconds,0.f);age=calm=slept=0;
+        // An arm that reached through a wall would stay in it for good.
+        const auto from=on(now(body(parts[0])),about.centres[0]);
+        for(size_t i=1;i<parts.size();++i)
+            parts[i].through=bool(world.cast(from,on(now(body(parts[i])),about.centres[i]),0,SeeObstacles));
+        relayer(layer::limb);
+        asleep=!body(parts[0]).IsActive();
+        if(asleep)age=std::max(letting,HandOver);
+    }
+    void rest(){
+        std::vector<BodyID> all;
+        for(auto& p:parts){
+            auto& b=body(p);
+            b.SetLinearVelocity(JPH::Vec3::sZero());b.SetAngularVelocity(JPH::Vec3::sZero());
+            all.push_back(p.body);
+        }
+        scene.system.GetBodyInterface().DeactivateBodies(all.data(),int(all.size()));
+        asleep=true;
+    }
+
+    void before(float h,int left) override {
+        if(loose&&std::ranges::none_of(parts,[&](const Part& p){return body(p).IsActive();})){asleep=true;slept+=h;return;}
+        if(loose&&asleep)wake(); // Something ran into it.
+        const float hold=!loose?1.f:letting>0?std::max(0.f,1-age/letting):0.f;
+        if(hold>0)for(size_t i=0;i<parts.size();++i){
+            auto& p=parts[i];
+            p.last=p.now;
+            p.now=left==1?p.goal:between(p.now,p.goal,1/float(left));
+            auto& b=body(p);
+            if(!b.IsActive())scene.system.GetBodyInterface().ActivateBody(p.body);
+            // A spring that is solved for the end of the step, so it cannot swing up however stiff it is.
+            const float slack=glm::smoothstep(0.f,1.f,p.daze);
+            const float w=glm::mix(Firm,Dazed,slack)*hold,damp=glm::mix(1.f,.65f,slack);
+            const float under=1/(1+2*damp*w*h+w*w*h*h);
+            const auto pull=[&](glm::vec3 speed,glm::vec3 wanted,glm::vec3 off){return wanted+(speed-wanted+off*(w*w*h))*under;};
+            const auto at=now(b);
+            const auto was=on(p.last,about.centres[i]);
+            b.SetLinearVelocityClamped(j(pull(g(b.GetLinearVelocity()),(on(p.now,about.centres[i])-was)/h,was-on(at,about.centres[i]))));
+            b.SetAngularVelocityClamped(j(pull(g(b.GetAngularVelocity()),turning(p.now.rotation*glm::conjugate(p.last.rotation))/h,
+                                               turning(p.last.rotation*glm::conjugate(at.rotation)))));
+            if(!loose)b.AddForce(-scene.system.GetGravity()*about.limbs[i].mass*(1-.5f*slack)); // It carries itself.
+            p.daze=std::max(0.f,p.daze-h/Recovery);
+        }
+        if(!loose){
+            if(std::ranges::none_of(parts,[](const Part& p){return p.daze>0;}))shown=std::max(0.f,shown-h/Fade);
+            return;
+        }
+        // Somebody who is shot does not fold up like a puppet. They topple, and go limp on the way.
+        if(age<Limp+h){
+            const float tone=1-std::min(1.f,(age+h)/Limp);
+            for(size_t i=1;i<parts.size();++i)parts[i].joint->SetMaxFrictionTorque(about.limbs[i].stiff*(1+Tone*tone*tone));
+        }
+        age+=h;
+        for(size_t i=1;i<parts.size();++i)if(parts[i].through){
+            auto& p=parts[i];
+            auto& b=body(p);
+            const auto from=on(now(body(parts[0])),about.centres[0]),to=g(b.GetCenterOfMassPosition());
+            if(age>1||!world.cast(from,to,0,SeeObstacles)){
+                p.through=false;
+                scene.system.GetBodyInterface().SetObjectLayer(p.body,layer::limb);
+            }else b.SetLinearVelocityClamped(b.GetLinearVelocity()*.7f+j(glm::normalize(from-to)*1.1f));
+        }
+    }
+    void after(float h) override {
+        if(!loose||asleep)return;
+        // The longer it lies there, the less it takes to stop it.
+        const float tired=std::clamp((age-1.8f)*2.5f,0.f,9.f);
+        float fastest=0;
+        for(auto& p:parts){
+            auto& b=body(p);
+            if(!b.IsActive())continue;
+            const float speed=b.GetLinearVelocity().Length()+.12f*b.GetAngularVelocity().Length();
+            fastest=std::max(fastest,speed);
+            if(speed<.7f&&tired>0){
+                const float keep=std::max(0.f,1-tired*h*(1-speed/.7f));
+                b.SetLinearVelocity(b.GetLinearVelocity()*keep);b.SetAngularVelocity(b.GetAngularVelocity()*keep);
+            }
+        }
+        calm=fastest<(age>5?.35f:.12f)?calm+h:0;
+        if(calm>.4f&&age>1.2f)rest();
+    }
+    void shift(glm::vec3 by) override {for(auto& p:parts)for(auto* q:{&p.goal,&p.last,&p.now})q->position+=by;}
+
+    void pose(std::span<const Pose> animation,std::span<Pose> out) const {
+        need(out.size()>=parts.size(),"Too few poses");
+        // Joints stay together: only the first limb is where it is, the others hang from it. The solver
+        // lets them come apart for a moment, such as when a body drops onto its own feet.
+        const float t=world.ahead(),share=loose?1.f:shown;
+        const float drawn=animation.empty()?1.f:loose?glm::smoothstep(0.f,HandOver,age):0.f;
+        need(drawn>=1||animation.size()>=parts.size(),"Too few poses");
+        for(size_t i=0;i<parts.size();++i){
+            const auto& p=parts[i];
+            const auto& l=about.limbs[i];
+            const auto at=world.pose(p.id);
+            auto place=on(at,l.at);
+            auto turn=at.rotation;
+            if(drawn<1){
+                const auto meant=between(p.last,p.now,t),a=animation[i];
+                const auto swayed=glm::normalize(turned(share*turning(at.rotation*glm::conjugate(meant.rotation)))*a.rotation);
+                place=glm::mix(on(a,l.at)+share*(place-on(meant,l.at)),place,drawn);
+                turn=glm::slerp(swayed,at.rotation,drawn);
+            }
+            if(i)place=on(out[size_t(l.parent)],l.at);
+            out[i]={place-turn*l.at,turn};
+        }
+    }
+};
+Ragdoll::Ragdoll(World& w,std::shared_ptr<const Anatomy> a,std::span<const Pose> now,std::span<const Pose> before,float seconds,uint64_t tag){
+    need(bool(a),"A figure needs an anatomy");
+    impl=std::make_unique<Impl>(w,std::move(a),now,before,seconds,tag);
+}
+Ragdoll::~Ragdoll()=default;
+Ragdoll::Ragdoll(Ragdoll&&) noexcept=default;
+Ragdoll& Ragdoll::operator=(Ragdoll&&) noexcept=default;
+const Anatomy& Ragdoll::anatomy() const {return *impl->made;}
+void Ragdoll::follow(std::span<const Pose> p){
+    need(p.size()>=impl->parts.size(),"Too few poses");
+    for(size_t i=0;i<impl->parts.size();++i)impl->parts[i].goal={p[i].position,glm::normalize(p[i].rotation)};
+}
+void Ragdoll::strike(int limb,glm::vec3 impulse,glm::vec3 at,float daze){impl->strike(limb,impulse,at,daze);}
+void Ragdoll::release(float seconds){impl->release(seconds);}
+void Ragdoll::rest(){impl->rest();}
+bool Ragdoll::released() const {return impl->loose;}
+bool Ragdoll::idle() const {return !impl->loose&&impl->shown<=0;}
+bool Ragdoll::resting() const {return impl->loose&&impl->asleep;}
+float Ragdoll::still() const {return resting()?impl->slept:0;}
+void Ragdoll::pose(std::span<const Pose> animation,std::span<Pose> out) const {impl->pose(animation,out);}
+int Ragdoll::limb(Id id) const {
+    for(size_t i=0;i<impl->parts.size();++i)if(impl->parts[i].id==id)return int(i);
+    return -1;
+}
+glm::vec3 Ragdoll::centre() const {return on(impl->world.pose(impl->parts[0].id),impl->about.centres[0]);}
+
+// Three of the four numbers of a rotation in 10 bits each, and which one is left out.
+Lying pack(const Anatomy& a,std::span<const Pose> poses,glm::vec3 origin){
+    const auto limbs=a.limbs();
+    need(poses.size()>=limbs.size(),"Too few poses");
+    Lying out;
+    const auto at=glm::clamp(glm::round((on(poses[0],limbs[0].at)-origin)*1000.f),-32767.f,32767.f);
+    for(int i=0;i<3;++i)out.at[size_t(i)]=int16_t(at[i]);
+    for(size_t i=0;i<limbs.size();++i){
+        const auto q=glm::normalize(poses[i].rotation);
+        const std::array<float,4> v{q.x,q.y,q.z,q.w};
+        size_t most=0;
+        for(size_t k=1;k<4;++k)if(std::abs(v[k])>std::abs(v[most]))most=k;
+        uint32_t word=uint32_t(most);
+        for(size_t k=0;k<4;++k)if(k!=most)
+            word=word<<10|uint32_t(std::clamp(std::lround((v[k]*(v[most]<0?-1.f:1.f)*1.41421356f+1)*511.5f),0l,1023l));
+        out.turns.push_back(word);
+    }
+    return out;
+}
+void unpack(const Anatomy& a,const Lying& lying,glm::vec3 origin,std::span<Pose> out){
+    const auto limbs=a.limbs();
+    need(out.size()>=limbs.size()&&lying.turns.size()==limbs.size(),"A pose of another figure");
+    for(size_t i=0;i<limbs.size();++i){
+        auto word=lying.turns[i];
+        const size_t most=word>>30;
+        std::array<float,4> v{};
+        float rest=1;
+        for(size_t k=4;k-->0;)if(k!=most){
+            v[k]=(float(word&1023)/511.5f-1)*.70710678f;
+            rest-=v[k]*v[k];word>>=10;
+        }
+        v[most]=std::sqrt(std::max(0.f,rest));
+        const auto q=glm::normalize(glm::quat(v[3],v[0],v[1],v[2]));
+        const auto joint=i?on(out[size_t(limbs[i].parent)],limbs[i].at):origin+glm::vec3(lying.at[0],lying.at[1],lying.at[2])*.001f;
+        out[i]={joint-q*limbs[i].at,q};
+    }
+}
+}

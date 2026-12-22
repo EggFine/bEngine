@@ -16,7 +16,7 @@ FetchContent_Declare(JoltPhysics URL "${joltArchive}" URL_HASH "SHA256=${joltHas
     SOURCE_SUBDIR Build SYSTEM EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(JoltPhysics)
 configure_file("${joltphysics_SOURCE_DIR}/LICENSE" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Licenses/Jolt.txt" COPYONLY)
-add_library(bEnginePhysics STATIC World.cpp Shapes.cpp)
+add_library(bEnginePhysics STATIC World.cpp Shapes.cpp Ragdoll.cpp)
 add_library(bEngine::Physics ALIAS bEnginePhysics)
 target_include_directories(bEnginePhysics PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 target_link_libraries(bEnginePhysics PUBLIC glm::glm-header-only PRIVATE Jolt)

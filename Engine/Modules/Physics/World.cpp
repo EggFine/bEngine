@@ -34,17 +34,18 @@ using Clock=std::chrono::steady_clock;
 constexpr unsigned bit(JPH::ObjectLayer l){return 1u<<l;}
 // What each layer touches.
 constexpr unsigned touches[]{
-    /*level */bit(layer::solid)|bit(layer::loose)|bit(layer::held),
-    /*solid */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held),
-    /*leaf  */bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held),
-    /*loose */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::walker),
-    /*held  */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held),
+    /*level */bit(layer::solid)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
+    /*solid */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
+    /*leaf  */bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
+    /*loose */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::walker)|bit(layer::limb),
+    /*held  */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
     /*walker*/bit(layer::loose),
     /*anchor*/0,
     /*wade  */bit(layer::level)|bit(layer::solid)|bit(layer::leaf),
+    /*limb  */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
 };
 // Broad phase trees: the level, what stops characters, what does not, characters.
-constexpr unsigned trees[]{0,1,1,2,2,3,3,1};
+constexpr unsigned trees[]{0,1,1,2,2,3,3,1,2};
 unsigned seenLayers(uint32_t seen){
     unsigned mask=0;
     if(seen&SeeLevel)mask|=bit(layer::level);
@@ -52,6 +53,7 @@ unsigned seenLayers(uint32_t seen){
     if(seen&SeeLeaf)mask|=bit(layer::leaf);
     if(seen&SeeLoose)mask|=bit(layer::loose)|bit(layer::held);
     if(seen&SeeWalkers)mask|=bit(layer::walker);
+    if(seen&SeeLimbs)mask|=bit(layer::limb);
     return mask;
 }
 struct Sight final : JPH::ObjectLayerFilter,JPH::BroadPhaseLayerFilter {
@@ -80,7 +82,7 @@ JPH::RefConst<JPH::Shape> outline(float height){
 }
 JPH::BroadPhaseLayer Layers::GetBroadPhaseLayer(JPH::ObjectLayer l) const {return JPH::BroadPhaseLayer(JPH::uint8(trees[l]));}
 bool Layers::ShouldCollide(JPH::ObjectLayer a,JPH::BroadPhaseLayer b) const {
-    for(unsigned l=0;l<layer::wade;++l)if((touches[a]>>l&1)&&trees[l]==b.GetValue())return true;
+    for(unsigned l=0;l<std::size(touches);++l)if((touches[a]>>l&1)&&trees[l]==b.GetValue())return true;
     return false;
 }
 bool Layers::ShouldCollide(JPH::ObjectLayer a,JPH::ObjectLayer b) const {return touches[a]>>b&1;}
@@ -174,6 +176,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
     static JPH::ObjectLayer layerOf(const Body& b,bool held){
         if(held)return layer::held;
         if(b.role==Role::Leaf)return layer::leaf;
+        if(b.role==Role::Limb)return layer::limb;
         return b.motion==Motion::Fixed?layer::level:b.role==Role::Solid?layer::solid:layer::loose;
     }
     static EMotionType motionOf(Motion m){
@@ -442,6 +445,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
         auto& api=system.GetBodyInterface();
         swing();
         halt(h);
+        for(auto* t:tenants)t->before(h,left);
         for(auto& w:walkers){
             if(w.body.IsInvalid())continue;
             if(w.feet==w.goal){
@@ -512,6 +516,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
         active=system.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody); // Some were hit while asleep.
         for(JPH::uint32 i=0,n=system.GetNumActiveBodies(JPH::EBodyType::RigidBody);i<n;++i)follow(active[i]);
         tend(options.step);
+        for(auto* t:tenants)t->after(h);
     }
     void update(double seconds){
         ++updates;
@@ -567,7 +572,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
         std::vector<uint32_t> place(slots.size(),~0u);
         std::vector<Id> gone;
         for(uint32_t i=0;i<slots.size();++i){
-            if(slots[i].body.IsInvalid())continue;
+            if(slots[i].body.IsInvalid()||slots[i].about.role==Role::Limb)continue;
             const auto p=slots[root(i)].now.position;
             if(glm::any(glm::lessThan(p,low))||glm::any(glm::greaterThanEqual(p,high)))continue;
             place[i]=uint32_t(out.bodies.size());
@@ -592,6 +597,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
         }
         for(auto& w:walkers){w.feet+=by;w.goal+=by;}
         for(auto& d:drives)d.to.position+=by;
+        for(auto* t:tenants)t->shift(by);
     }
     Hit cast(glm::vec3 from,glm::vec3 to,float radius,uint32_t seen,Id except) const {
         Hit out;

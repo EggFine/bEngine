@@ -1,6 +1,6 @@
 #pragma once
-// For engine modules that build on the solver itself: characters, and later
-// ragdolls and vehicles. Games include World.hpp, which needs no Jolt headers.
+// For engine modules that build on the solver itself: characters, ragdolls and
+// later vehicles. Games include World.hpp, which needs no Jolt headers.
 #include "Modules/Physics/World.hpp"
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -21,7 +21,7 @@ void startJolt();
 // Who touches whom. A walker is the outline by which a character moves loose
 // things; what stops the character is asked of the world with `wade`.
 namespace layer {
-inline constexpr JPH::ObjectLayer level=0,solid=1,leaf=2,loose=3,held=4,walker=5,anchor=6,wade=7;
+inline constexpr JPH::ObjectLayer level=0,solid=1,leaf=2,loose=3,held=4,walker=5,anchor=6,wade=7,limb=8;
 }
 struct Layers final : JPH::BroadPhaseLayerInterface,JPH::ObjectVsBroadPhaseLayerFilter,JPH::ObjectLayerPairFilter {
     JPH::uint GetNumBroadPhaseLayers() const override{return 4;}
@@ -32,10 +32,19 @@ struct Layers final : JPH::BroadPhaseLayerInterface,JPH::ObjectVsBroadPhaseLayer
     const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer) const override{return "";}
 #endif
 };
+// Something made of bodies that has a say in every step of the world.
+struct Tenant {
+    virtual void before(float h,int left)=0; // `left` counts the steps of the update still to go, this one included.
+    virtual void after(float h)=0;
+    virtual void shift(glm::vec3 by)=0;      // The world has moved its origin.
+protected:
+    ~Tenant()=default;
+};
 struct Scene {
     Layers layers;
     JPH::TempAllocatorImplWithMallocFallback temp{12<<20};
     JPH::PhysicsSystem system;
+    std::vector<Tenant*> tenants; // In the order they came.
     // The outline of a character. Its feet go where the character went.
     int addWalker(float height,glm::vec3 feet,uint64_t tag);
     void moveWalker(int,glm::vec3 feet,float height);

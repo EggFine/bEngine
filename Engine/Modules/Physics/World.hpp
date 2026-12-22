@@ -59,7 +59,8 @@ enum class Motion : uint8_t {
 enum class Role : uint8_t {
     Solid, // Stands in the way of characters, who push it with their own strength.
     Loose, // Too small to stop anyone. Characters kick it aside.
-    Leaf   // A door or gate. As Solid, but it swings freely inside its frame in the level.
+    Leaf,  // A door or gate. As Solid, but it swings freely inside its frame in the level.
+    Limb   // Part of a figure, see Ragdoll.hpp. Characters step through it, and `take` leaves it to its owner.
 };
 // A body and its state. What `get` returns can be stored and given to `add`
 // again later, which continues where it was left, asleep or in the middle of a fall.
@@ -103,7 +104,7 @@ inline constexpr uint64_t Walker=1ull<<63; // In the tag of a character: the pla
 
 // Which bodies a query sees.
 enum Seen : uint32_t {
-    SeeLevel=1,SeeSolid=2,SeeLoose=4,SeeLeaf=8,SeeWalkers=16,
+    SeeLevel=1,SeeSolid=2,SeeLoose=4,SeeLeaf=8,SeeWalkers=16,SeeLimbs=32,
     SeeObstacles=SeeLevel|SeeSolid|SeeLeaf,     // What stops a character.
     SeeEverything=SeeObstacles|SeeLoose         // What stops a bullet. Characters are for the game to test.
 };
@@ -185,7 +186,7 @@ public:
 
     // The first thing a ball of this radius touches on its way. Zero is a ray.
     Hit cast(glm::vec3 from,glm::vec3 to,float radius=0,uint32_t seen=SeeEverything,Id except=Id::None) const;
-    // Everything but the level and characters whose box comes this near, in order of id.
+    // Everything but the level, characters and limbs whose box comes this near, in order of id.
     std::vector<Id> around(glm::vec3 centre,float radius) const;
 
     // Runs as many steps as the time asks for, or none.
