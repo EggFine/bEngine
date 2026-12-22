@@ -32,12 +32,42 @@ float3 hazeLight(float3 viewDir){
     air*=lerp(float3(1),float3(.89,.52,.42),lighting.sky.x);
     return air+lighting.radianceDay.rgb*.082*facing*(1.-.94*storm);
 }
+float3 skyIrradiance(){
+    float storm=lighting.climate.z;
+    float cloud=smoothstep(.5,1.,lighting.climate.x);
+    float3 light=lerp(float3(.363,.509,.696),float3(.504,.566,.604),cloud);
+    light*=1.-.54*storm;
+    light*=lerp(float3(1),float3(1.06,.74,.58),lighting.sky.x);
+    return lighting.skyTint.rgb*lerp(float3(.015,.024,.05),light,lighting.radianceDay.w);
+}
+// The mean of exp(-h/scale) between two heights.
+float thinning(float a,float b,float scale){
+    float x=(b-a)/scale;
+    return abs(x)<.001?exp(-a/scale):(exp(-a/scale)-exp(-b/scale))/x;
+}
+// How much haze lies between the eye and a height, over a distance. Most of
+// it lies low above hazeBase and fills hollows. A thin share reaches high, so
+// hills pale one behind another.
+float hazeDepth(float height,float distance){
+    float a=max(0.,lighting.observer.y-lighting.hazeTint.w),b=max(0.,height-lighting.hazeTint.w);
+    return lighting.air.x*max(0.,distance-3.)*(.82*thinning(a,b,45.)+.18*thinning(a,b,900.));
+}
+// Past the edge of the land a plain goes on, seen through the same haze, so
+// that the edge does not show.
+float3 distantPlain(float3 d){
+    float height=lighting.observer.y-lighting.hazeTint.w;
+    float reach=clamp(height/max(-d.y,1e-4),4000.,60000.);
+    float3 plain=float3(.145,.15,.12)*(skyIrradiance()+.25*lighting.radianceDay.rgb*(1.-.9*smoothstep(.71,.98,lighting.climate.x)));
+    return lerp(hazeLight(d),plain,exp(-hazeDepth(lighting.hazeTint.w,reach)));
+}
 float3 weatherSky(float3 d){
     float4 result=float4(clearAtmosphere(d),1.);
     if(lighting.cloudLayer.w>.5)
         result=atmosphereMap.SampleLevel(hemisphereUV(d),0);
-    // The sky ends at the horizon. Past the edge of the land there is only haze.
-    result=lerp(float4(hazeLight(d),0),result,smoothstep(-.03,0.,d.y));
+    // Haze gathers toward the horizon, so that the land, the haze and the sky
+    // meet without an edge. There the sky ends.
+    result=lerp(result,float4(hazeLight(d),0),exp(-max(d.y,0.)/lerp(.04,.08,smoothstep(.71,.98,lighting.climate.x))));
+    if(d.y<0.)result=float4(distantPlain(d),0);
     float3 sun=lighting.sunBody.xyz,moon=lighting.moonBody.xyz;
     float mu=saturate(dot(d,sun));
     float glow=(.57*pow(mu,256.)+9.*smoothstep(.999927,.999981,mu))*smoothstep(-.009,.014,sun.y);
@@ -66,15 +96,6 @@ float cloudVisibility(float3 p){
 float3 weatherSun(float3 p){
     return lighting.radianceDay.rgb*cloudVisibility(p);
 }
-float3 skyIrradiance(){
-    float storm=lighting.climate.z;
-    float cloud=smoothstep(.5,1.,lighting.climate.x);
-    float3 light=lerp(float3(.363,.509,.696),float3(.504,.566,.604),cloud);
-    light*=1.-.54*storm;
-    light*=lerp(float3(1),float3(1.06,.74,.58),lighting.sky.x);
-    return lighting.skyTint.rgb*lerp(float3(.015,.024,.05),light,lighting.radianceDay.w);
-}
-
 // Direct sky visibility, diffuse sky bounce and diffuse solar bounce are
 // independent. Weather can relight a static region without rebuilding probes.
 float3 diffuseEnvironment(float3 p,float3 n,float3 sunAtReceiver){
@@ -98,7 +119,7 @@ float3 diffuseEnvironment(float3 p,float3 n,float3 sunAtReceiver){
 
 float3 weatherFog(float3 c,float3 p,float3 viewDir,float distance){
     float h=max(0.,.5*(p.y+lighting.observer.y)-lighting.hazeTint.w);
-    float haze=1.-exp(-lighting.air.x*max(0.,distance-3.)*exp(-h*.031));
+    float haze=1.-exp(-hazeDepth(p.y,distance));
     float3 air=hazeLight(viewDir);
     // Wind-sheared curtains of spray appear between the camera and the
     // object. Keep these in world space so they do not follow the screen.
