@@ -29,6 +29,10 @@ std::string_view name(FixtureKind);
 struct Fixture {
     FixtureKind kind = FixtureKind::StreetLamp;
     bool lamp = false;          // Of a power pole: a street lamp hangs on it.
+    // Of a power pole: room for a transformer on a stand, 3 m along the street
+    // and 1 m across with the pole in the middle, between two houses.
+    bool wide = false;
+    bool highway = false;       // Of a guard rail: beside a highway, not at a kerb.
     int64_t gx = 0, gz = 0;     // Its foot, decimetres.
     // Centimetres: the ground there without the kerb, for a rail of a highway
     // the road. `Mesher::height` has the finished surface.

@@ -225,11 +225,26 @@ struct Furnisher {
             out.fixtures[f].lamp = kind == FixtureKind::StreetLamp || !alley || k % 2 == 0;
             if (wired()) poles.push_back({f, r.street, chain});
             last = where;
-            held.push_back({side, where - 4, where + 4});
+            if (wired()) out.fixtures[f].wide = stands(r, side, where, place, alley ? 3 : 12);
+            const int64_t reach = out.fixtures[f].wide ? 16 : 4;
+            held.push_back({side, where - reach, where + reach});
             if (alley || k % (arterial ? 2 : 3) != 0 || region() == Region::Suburb) continue;
-            const Spot bin = r.at(where + 14, side * (r.road < r.half ? r.road + 8 : r.half - 2));
-            if (where + 30 < r.length && r.aside(bin, 25) && r.open(bin, FrontClear) && dry(bin)) stand(r, FixtureKind::Bin, side, bin);
+            const Spot bin = r.at(where + reach + 8, side * (r.road < r.half ? r.road + 8 : r.half - 2));
+            if (where + 40 < r.length && r.aside(bin, 25) && r.open(bin, FrontClear) && dry(bin)) stand(r, FixtureKind::Bin, side, bin);
         }
+    }
+
+    // Whether a stand with a transformer fits around a pole: off the
+    // carriageway, a metre from the plots and before nobody's door.
+    static bool stands(const Reach& r, int side, int64_t t, Spot pole, int64_t margin) {
+        if (r.before(pole) > 8 || t < 20 || t > r.length - 20) return false;
+        for (const int64_t along : {-15, 0, 15})
+            for (const int64_t across : {-5, 5}) {
+                const Spot p{pole.x + (r.ux * along + r.uz * side * across) / Unit, pole.z + (r.uz * along - r.ux * side * across) / Unit};
+                const bool paved = r.road < r.half || offMiddle(*r.street, p) >= r.half - 8;
+                if (!paved || !r.aside(p, margin) || !r.open(p, FrontClear - 1)) return false;
+            }
+        return true;
     }
 
     // Rails along the kerbs of an arterial on the way to its junctions.
@@ -581,7 +596,7 @@ void Streetscape::rails(ChunkPos c, std::vector<Fixture>& all) {
                     const Sample g = world_->sample(below.x, below.z);
                     if (road - (g.water ? g.level : g.height) < Drop || mouth(l, foot)) continue;
                     Fixture f;
-                    f.kind = FixtureKind::GuardRail, f.gx = foot.x, f.gz = foot.z, f.height = road, f.length = int32_t(length / n);
+                    f.kind = FixtureKind::GuardRail, f.highway = true, f.gx = foot.x, f.gz = foot.z, f.height = road, f.length = int32_t(length / n);
                     f.dirX = int32_t(-side * ux), f.dirZ = int32_t(-side * uz);
                     f.key = det::child(det::child(det::child(world_->seed(), Bank), l->from ^ det::hash(l->to)), int64_t(i), k * 2 + (side > 0));
                     f.seed = det::hash(f.key);

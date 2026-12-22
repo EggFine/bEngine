@@ -1,4 +1,5 @@
 #include "Core/Deterministic.hpp"
+#include "Modules/World/Names.hpp"
 #include "Modules/World/Noise.hpp"
 #include "Modules/World/Streetscape.hpp"
 #include "Modules/World/World.hpp"
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <map>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -1014,7 +1016,7 @@ void streetscape() {
         const double cold = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         std::array<int64_t, FixtureKindCount> kinds{};
         std::array<int64_t, BayKindCount> bays{};
-        int64_t spans = 0, feeds = 0, houses = 0, fed = 0, taken = 0;
+        int64_t spans = 0, feeds = 0, houses = 0, fed = 0, taken = 0, wide = 0;
         std::unordered_set<uint64_t> feet, supplied;
         std::vector<Wire> lines;
         std::vector<const Plot*> plots;
@@ -1030,7 +1032,12 @@ void streetscape() {
                     ++kinds[size_t(f.kind)];
                     d.add(uint64_t(f.gx) ^ uint64_t(f.gz) << 24 ^ uint64_t(f.kind) << 58), d.add(f.key);
                     check(f.key != 0 && keys.insert(f.key).second, "Two things along the streets share a key");
-                    if (f.kind == FixtureKind::PowerPole) feet.insert(f.key);
+                    if (f.kind == FixtureKind::PowerPole) feet.insert(f.key), wide += f.wide;
+                    if (f.wide) {
+                        Plot stand;
+                        stand.gx = f.gx, stand.gz = f.gz, stand.dirX = f.dirX, stand.dirZ = f.dirZ, stand.width = 30, stand.depth = 10;
+                        for (const Plot* p : near) onPlot += overlap(*p, stand);
+                    }
                     if (f.kind == FixtureKind::GuardRail) continue;
                     // A post of 3 dm, with a metre before the front of a plot.
                     Plot post;
@@ -1068,6 +1075,7 @@ void streetscape() {
             if (p->building != BuildingType::None && p->use != LandUse::Green && std::max(std::abs(p->gx - place.at[0]->gx), std::abs(p->gz - place.at[0]->gz)) < (Reach - 1) * 640) ++houses, fed += supplied.contains(p->seed);
         std::printf("Along the streets of a %s, 832 m square:", place.name);
         for (int k = 0; k < FixtureKindCount; ++k) std::printf(" %.*s %lld", int(name(FixtureKind(k)).size()), name(FixtureKind(k)).data(), (long long)kinds[size_t(k)]);
+        std::printf(" (%lld poles with room for a transformer)", (long long)wide);
         std::printf("; %lld wires between poles, %lld to houses, %lld of %lld houses on a wire; bays:", (long long)spans, (long long)feeds, (long long)fed, (long long)houses);
         for (int k = 0; k < BayKindCount; ++k) std::printf(" %.*s %lld", int(name(BayKind(k)).size()), name(BayKind(k)).data(), (long long)bays[size_t(k)]);
         std::printf(", %lld taken; first chunk %.1f ms once its streets and roads are there\n", (long long)taken, cold);
@@ -1081,6 +1089,163 @@ void streetscape() {
     }
     std::printf("Of them %lld stand on or right before a plot, %lld on a carriageway; %lld bays on a plot, %lld off the kerb on a street, %lld wires without a pole; digest %016llx\n", (long long)onPlot, (long long)onRoad, (long long)crowded, (long long)blocked, (long long)unlinked, (unsigned long long)d.value);
     check(onPlot == 0 && onRoad == 0 && crowded == 0 && blocked == 0 && unlinked == 0, "Something along the streets stands where it must not");
+    check(d.value == 0x3ccceabdb9f80ff6ull, "The digest of what stands along the streets changed: raise GeneratorVersion and update the expected value");
+}
+
+// Places, roads and streets have names of their own, and signs tell the truth.
+void names() {
+    Generator g(Seed);
+    Names words(g);
+    Digest d;
+    const auto text = [&](const std::string& s) { for (const char c : s) d.add(uint8_t(c)); };
+    std::map<std::string, std::vector<const Settlement*>> places;
+    std::unordered_map<uint64_t, const Settlement*> byKey;
+    std::array<int64_t, 3> kinds{};
+    std::array<std::string, 3> some;
+    int64_t closest = INT64_MAX;
+    for (int64_t z = -20; z <= 20; ++z)
+        for (int64_t x = -20; x <= 20; ++x)
+            for (const Settlement& s : g.settlements(x, z)) {
+                const std::string n = words.settlement(s);
+                check(!n.empty() && n == words.settlement(s.key()), "A place is not found by its key");
+                for (const Settlement* o : places[n]) closest = std::min(closest, std::max(std::abs(o->gx - s.gx), std::abs(o->gz - s.gz)));
+                places[n].push_back(&s), byKey[s.key()] = &s, text(n);
+                if (kinds[size_t(s.kind)]++ < 12) some[size_t(s.kind)] += " " + n;
+            }
+    std::printf("Names of %lld cities, %lld towns and %lld villages over 126 km; the same name comes twice %lld km apart at the closest\n", (long long)kinds[0], (long long)kinds[1],
+                (long long)kinds[2], (long long)(closest == INT64_MAX ? 0 : closest / 10000));
+    for (const std::string& s : some) std::printf("  %s\n", s.c_str());
+    check(closest > 40 * 10000, "Two places near each other share a name");
+    // Far out, where the numbers of cells are negative and large.
+    for (const int64_t far : {-3'000'000, 3'000'000})
+        for (int64_t x = 0; x < 40; ++x)
+            for (const Settlement& s : g.settlements(far + x, -far + x)) check(words.settlement(s) == words.settlement(s.key()), "A place far out is not found by its key");
+
+    std::map<std::string, int> numbers;
+    std::vector<const Link*> roads;
+    for (int64_t z = -5; z <= 5; ++z)
+        for (int64_t x = -5; x <= 5; ++x)
+            for (const Link* l : g.links(x, z)) {
+                const std::string n = words.road(*l);
+                check(!n.empty(), "A road without a number");
+                if (l->kind != LinkKind::Rail) ++numbers[n], roads.push_back(l);
+                text(n);
+            }
+    int64_t twice = 0;
+    for (const auto& [n, count] : numbers) twice += count - 1;
+    std::printf("Road numbers: %zu roads over 34 km, %lld share theirs with another\n", roads.size(), (long long)twice);
+
+    // Every sign along them, chunk by chunk.
+    std::array<int64_t, SignKindCount> signs{};
+    std::unordered_map<uint64_t, std::vector<LinkPoint>> ends;
+    int64_t lines = 0, wrong = 0, onRoad = 0, shown = 0;
+    std::unordered_set<uint64_t> keys;
+    std::unordered_set<uint64_t> chunks;
+    const auto start = std::chrono::steady_clock::now();
+    for (const Link* l : roads)
+        for (size_t i = 0; i < l->points.size(); ++i) {
+            const ChunkPos c = WorldPos::at(l->points[i].gx, l->points[i].gz).chunk;
+            if (!chunks.insert(cellKey(c.x, c.z)).second) continue;
+            for (const RoadSign& s : words.signs(c)) {
+                ++signs[size_t(s.kind)];
+                check(s.key != 0 && keys.insert(s.key).second, "Two signs share a key");
+                check(!s.lines.empty() && !s.lines[0].text.empty(), "An empty sign");
+                d.add(uint64_t(s.gx) ^ uint64_t(s.gz) << 24 ^ uint64_t(s.kind) << 58);
+                if (s.kind == SignKind::Street) continue;
+                if (s.kind == SignKind::Directions && shown < 6) {
+                    ++shown;
+                    std::printf("  At %lld %lld on %s:", (long long)(s.gx / 10), (long long)(s.gz / 10), s.road.c_str());
+                    for (const SignLine& n : s.lines) std::printf(" %s%s %.1f km %s;", n.arrow == Arrow::Left ? "<- " : n.arrow == Arrow::Right ? "-> " : "^ ", n.text.c_str(), n.metres / 1000.0, n.road.c_str());
+                    std::printf("\n");
+                }
+                for (const SignLine& n : s.lines) {
+                    ++lines, text(n.text), d.add(uint64_t(n.metres) << 8 | uint64_t(n.arrow));
+                    const auto to = byKey.find(n.settlement);
+                    if (to == byKey.end() || !n.metres) continue;
+                    // Roads end where the streets of a place begin. None is shorter
+                    // than the straight line to the nearest of those ends, and few
+                    // wind more than three times as far as to the furthest.
+                    auto& at = ends[n.settlement];
+                    if (at.empty())
+                        for (const Link* o : g.linksNear(to->second->gx - 20000, to->second->gz - 20000, to->second->gx + 20000, to->second->gz + 20000)) {
+                            if (o->kind == LinkKind::Rail) continue;
+                            if (o->from == n.settlement) at.push_back(g.laid(*o, 0));
+                            if (o->to == n.settlement) at.push_back(g.laid(*o, o->points.size() - 1));
+                        }
+                    double nearest = 1e18, furthest = 0;
+                    for (const LinkPoint& e : at) {
+                        const double off = std::hypot(double(e.gx - s.gx), double(e.gz - s.gz));
+                        nearest = std::min(nearest, off), furthest = std::max(furthest, off);
+                    }
+                    const bool off = at.empty() || n.metres * 10.0 < nearest - 150 || n.metres * 10.0 > 3 * furthest + 5000;
+                    if (off && wrong++ < 14)
+                        std::printf("  Doubtful: %.*s at %lld %lld on %s, %s by %s %d m, straight %.0f to %.0f m\n", int(name(s.kind).size()), name(s.kind).data(), (long long)(s.gx / 10),
+                                    (long long)(s.gz / 10), s.road.c_str(), n.text.c_str(), n.road.c_str(), n.metres, nearest / 10, furthest / 10);
+                }
+                for (const Link* o : g.linksNear(s.gx - 200, s.gz - 200, s.gx + 200, s.gz + 200))
+                    for (size_t k = 0; o->kind != LinkKind::Rail && k + 1 < o->points.size(); ++k) {
+                        if (std::abs(o->points[k].gx - s.gx) > 3000 || std::abs(o->points[k].gz - s.gz) > 3000) continue;
+                        const LinkPoint a = g.laid(*o, k), b = g.laid(*o, k + 1);
+                        Street t;
+                        t.ax = a.gx, t.az = a.gz, t.bx = b.gx, t.bz = b.gz;
+                        if (!(a.flags & (Streets | Shared | Tunnel)) && offStreet(t, s.gx, s.gz) < LinkWidth[size_t(o->kind)] / 2) {
+                            ++onRoad;
+                            break;
+                        }
+                    }
+            }
+        }
+    const double spent = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    std::printf("Signs in %zu chunks along the roads:", chunks.size());
+    for (int k = 0; k < SignKindCount; ++k) std::printf(" %.*s %lld", int(name(SignKind(k)).size()), name(SignKind(k)).data(), (long long)signs[size_t(k)]);
+    std::printf("; %lld lines, %lld with a distance that cannot be, %lld posts on a road; %.2f ms a chunk\n", (long long)lines, (long long)wrong, (long long)onRoad, spent / double(chunks.size()));
+    check(signs[0] > 0 && signs[1] > 0 && signs[2] > 0, "Roads without signs");
+    check(wrong == 0, "A sign gives a distance that cannot be true");
+    check(onRoad == 0, "A sign stands on a road");
+
+    // The streets of a town: every stretch has a name, and stretches of one
+    // name lie in one line.
+    for (const Region region : {Region::NewCity, Region::OldCity, Region::Town}) {
+        const auto at = placesOf(g, region, region == Region::Town ? SettlementKind::Town : SettlementKind::City, 1);
+        const int64_t ci = be::world::floorDiv(at[0]->gx, SuperblockSize), cj = be::world::floorDiv(at[0]->gz, SuperblockSize);
+        std::map<std::string, std::array<int64_t, 4>> extent;
+        std::string few;
+        int64_t nameless = 0, alleys = 0, count = 0, crooked = 0;
+        for (int64_t j = cj - 2; j <= cj + 2; ++j)
+            for (int64_t i = ci - 2; i <= ci + 2; ++i) {
+                const Superblock& sb = g.superblock(i, j);
+                if (sb.settlement != at[0]->key()) continue;
+                for (const Street& s : sb.streets) {
+                    const std::string n = words.street(s);
+                    ++count, text(n);
+                    if (n.empty()) ++(s.kind == StreetKind::Alley ? alleys : nameless);
+                    if (n.empty() || s.kind == StreetKind::Alley) {
+                        if (!n.empty() && few.size() < 260 && count % 37 == 0) few += " " + n;
+                        continue;
+                    }
+                    const auto [it, first] = extent.try_emplace(n, std::array<int64_t, 4>{INT64_MAX, INT64_MIN, INT64_MAX, INT64_MIN});
+                    auto& e = it->second;
+                    if (first && few.size() < 200) few += " " + n;
+                    const int64_t x = (s.ax + s.bx) / 2, z = (s.az + s.bz) / 2;
+                    e = {std::min(e[0], x), std::max(e[1], x), std::min(e[2], z), std::max(e[3], z)};
+                }
+            }
+        for (const auto& [n, e] : extent) crooked += std::min(e[1] - e[0], e[3] - e[2]) > 2600 && n.find("江") == std::string::npos && n.find("河") == std::string::npos && n.find("水") == std::string::npos && n.find("堤") == std::string::npos;
+        std::printf("Streets of %s: %lld stretches under %zu names, %lld streets and %lld alleys without one, %lld names off a line:%s\n", words.settlement(*at[0]).c_str(), (long long)count, extent.size(),
+                    (long long)nameless, (long long)alleys, (long long)crooked, few.c_str());
+        check(nameless == 0 && crooked == 0, "Streets of a town are misnamed");
+    }
+    Generator alone(Seed);
+    Names fresh(alone);
+    int64_t compared = 0;
+    for (size_t n = 0; n < roads.size() && compared < 12; n += roads.size() / 12 + 1) {
+        const LinkPoint& p = roads[n]->points[std::min<size_t>(roads[n]->points.size() - 1, 6)];
+        const ChunkPos c = WorldPos::at(p.gx, p.gz).chunk;
+        check(fresh.signs(c) == words.signs(c), "Signs depend on what was asked before");
+        ++compared;
+    }
+    std::printf("Digest of the names %016llx\n", (unsigned long long)d.value);
+    check(d.value == 0xf5d03440719301d1ull, "The digest of the names changed: raise GeneratorVersion and update the expected value");
 }
 
 int main(int argc, char** argv) {
@@ -1088,7 +1253,8 @@ int main(int argc, char** argv) {
         check(be::world::generatorVersion() == GeneratorVersion, "Version");
         // One part that fails does not hide what the others find.
         int failed = 0;
-        // Names on the command line run only those parts.
+        // Names on the command line run only those parts. `determinism` needs
+        // the plots `urban` and `suburbs` look at.
         const auto timed = [&](const char* what, void (*run)()) {
             if (argc > 1 && std::none_of(argv + 1, argv + argc, [&](const char* a) { return std::string_view(a) == what; })) return;
             const auto start = std::chrono::steady_clock::now();
@@ -1110,6 +1276,7 @@ int main(int argc, char** argv) {
         timed("suburbs", suburbs);
         timed("villages", villages);
         timed("streetscape", streetscape);
+        timed("names", names);
         timed("timing", timing);
         timed("determinism", determinism);
         if (failed) return 1;

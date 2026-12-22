@@ -2,8 +2,10 @@
 
 #include "Modules/World/World.hpp"
 
+#include <functional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 // What places are called, and the signs that tell the way. All names are made
 // up from the seed, in Chinese as UTF-8, and read like names of South China;
@@ -62,19 +64,46 @@ public:
     // The number of a road: "S" and three digits for highways, "X" and three
     // for country roads. Railways have a name: "榕临线".
     std::string road(const Link&);
-    // Every stretch of one street has its name. Alleys have one in towns;
-    // lanes and paths of villages have none.
+    // Every stretch of one street has its name, and no other street of the
+    // town has it. Alleys are numbered along the street they start from:
+    // "永安路三巷". Lanes of villages and of new estates have no name.
     std::string street(const Street&);
     // "榕江市第三中学", "天后宫".
     std::string landmark(const Landmark&);
-    // The board over a shop, mall, filling station or works; empty for homes.
+    // What is written over the door of a shop, office, mall, works, store,
+    // filling station or police station; empty for homes. Schools, hospitals
+    // and temples are landmarks.
     std::string shop(const Plot&);
 
     // Signs whose foot lies in the chunk.
     std::vector<RoadSign> signs(ChunkPos);
 
 private:
+    struct Town { std::vector<std::string> streets; }; // One for each street of a superblock.
+    struct Road {
+        std::string name;
+        std::vector<LinkPoint> points;
+        std::vector<int64_t> along; // Decimetres from the start to every point.
+    };
+    struct Stand { int64_t gx = 0, gz = 0, ux = Unit, uz = 0; int32_t height = 0; uint8_t flags = 0; };
+    struct Point { int64_t x = 0, z = 0; };
+    bool onRoad(Point, const Link& own);
+    std::string plain(const Settlement&); // Without the word for its kind.
+    const Settlement* find(uint64_t key);
+    const Superblock* owner(int64_t gx, int64_t gz, const std::function<bool(const Superblock&)>& holds);
+    std::string through(const Superblock&, const Street&);
+    const Town& town(const Superblock&);
+    const Road& laid(const Link&);
+    Stand at(const Road&, int64_t t) const;
+    void post(const Link&, const Road&, int64_t t, int way, SignKind, std::vector<SignLine>, uint64_t key, std::vector<RoadSign>&);
+    const std::vector<RoadSign>& along(const Link&);
+    const std::vector<RoadSign>& plates(const Superblock&);
+
     Generator* world_;
+    std::unordered_map<uint64_t, Town> towns_;
+    std::unordered_map<const Link*, Road> roads_;
+    std::unordered_map<const Link*, std::vector<RoadSign>> posted_;
+    std::unordered_map<uint64_t, std::vector<RoadSign>> plates_;
 };
 
 } // namespace be::world

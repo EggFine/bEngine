@@ -20,7 +20,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 25;
+inline constexpr uint32_t GeneratorVersion = 26;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -210,6 +210,7 @@ public:
 
 private:
     friend struct VillageBuilder;
+    friend class Names; // Reads which road joins which.
     // The ground before rivers carve it.
     Sample relief(int64_t gx, int64_t gz);
     Region countryside(int64_t gx, int64_t gz);

@@ -132,6 +132,20 @@ void gridCut(uint64_t seed, const Quad& whole, int64_t ox, int64_t oz, int64_t s
     }
 }
 
+int64_t wobble(Region r) {
+    // Crooked quarters bend their streets by up to a sixth of the spacing.
+    return r == Region::OldCity ? style(r).block / 6 : r == Region::Town ? style(r).block / 10 : 0;
+}
+
+Line nearestLine(uint64_t seed, Region region, const Street& s) {
+    const int64_t x = (s.ax + s.bx) / 2, z = (s.az + s.bz) / 2, spacing = style(region).block;
+    Line best{std::abs(s.bz - s.az) > std::abs(s.bx - s.ax), 0, INT64_MAX};
+    const int64_t across = best.upright ? x : z, along = best.upright ? z : x;
+    for (int64_t k = floorDiv(across, spacing) - 1; k <= floorDiv(across, spacing) + 2; ++k)
+        if (const int64_t off = std::abs(linePos(seed, best.upright ? NorthSouth : EastWest, k, along, spacing, wobble(region)) - across); off < best.off) best.number = k, best.off = off;
+    return best;
+}
+
 int64_t area(const Quad& q) {
     int64_t twice = 0;
     for (int i = 0; i < 4; ++i) twice += q.x[i] * q.z[(i + 1) % 4] - q.x[(i + 1) % 4] * q.z[i];

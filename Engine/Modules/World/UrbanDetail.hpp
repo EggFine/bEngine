@@ -68,6 +68,12 @@ std::array<int64_t, 4> cutAcross(const Quad&, StreetKind cut, int32_t ta, int32_
 void subdivide(const Quad&, const Style&, det::Rng&, std::vector<Quad>& leaves, std::vector<std::array<int64_t, 4>>& cuts, int depth = 0);
 void gridCut(uint64_t seed, const Quad& whole, int64_t ox, int64_t oz, int64_t spacing, int64_t wobble, std::vector<Quad>& leaves,
              std::vector<std::array<int64_t, 4>>& cuts);
+// How far the lines local streets follow bend, decimetres.
+int64_t wobble(Region);
+// The line a local street follows: its number in its family, those that run
+// north and south or the others, and how far off it the street lies.
+struct Line { bool upright; int64_t number, off; };
+Line nearestLine(uint64_t seed, Region, const Street&);
 int64_t area(const Quad&);
 // Whether two plots come closer than `gap` decimetres.
 bool touches(const Plot& a, const Plot& b, int64_t gap);

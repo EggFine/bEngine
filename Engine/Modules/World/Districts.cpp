@@ -136,9 +136,7 @@ const Generator::Plan& Generator::plan(int64_t i, int64_t j) {
     Quad whole;
     for (int k = 0; k < 4; ++k) whole.x[k] = d.x[size_t(k)] - ox, whole.z[k] = d.z[size_t(k)] - oz, whole.edge[k] = StreetKind::Arterial;
     std::vector<Quad> blocks;
-    // Crooked quarters bend their streets by up to a sixth of the spacing.
-    const int64_t wobble = d.region == Region::OldCity ? look.block / 6 : d.region == Region::Town ? look.block / 10 : 0;
-    urban::gridCut(seed_, whole, ox, oz, look.block, wobble, blocks, d.cuts);
+    urban::gridCut(seed_, whole, ox, oz, look.block, urban::wobble(d.region), blocks, d.cuts);
     for (auto& c : d.cuts) c = {c[0] + ox, c[1] + oz, c[2] + ox, c[3] + oz};
 
     // A block stands clear of the promenade along the water. One that reaches
