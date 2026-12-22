@@ -64,14 +64,14 @@ void write(const char* name,double t,const Poses& p){
 }
 struct Fall {float slept=99,gap=0,fastest=0,shake=0;Poses end;};
 // A blow to somebody who stands there, and what becomes of them.
-Fall fall(const char* name,const std::function<void(World&)>& scene,Poses from,int limb,glm::vec3 blow,float seconds=8){
+Fall fall(const char* name,const std::function<void(World&)>& scene,Poses from,int limb,glm::vec3 blow,float seconds=8,uint32_t seed=1){
     Options o;o.threads=0;
     World w(o);
     scene(w);
     const auto body=person();
     Ragdoll r(w,body,from,from,float(frame));
     r.strike(limb,blow,on(from[size_t(limb)],body->limbs()[size_t(limb)].shape.low()*.5f+body->limbs()[size_t(limb)].shape.high()*.5f));
-    r.release();
+    r.release(limb==Human::Head?.05f:.12f,Human::slump(limb,seed));
     Fall out;
     Poses last=from;
     for(int i=0;i<int(seconds/frame);++i){
@@ -112,6 +112,7 @@ void testFalls(){
     struct Case {const char* name;std::function<void(World&)> scene;Poses from;int limb;glm::vec3 blow;float floor;};
     const Case cases[]{
         {"flat",ground,standing({0,.01f,0}),Human::Chest,{0,0,-45},0},
+        {"behind",ground,standing({0,.01f,0}),Human::Chest,{0,0,60},0},
         {"head",ground,standing({0,.01f,0}),Human::Head,{4,0,-16},0},
         {"leg",ground,standing({0,.01f,0}),Human::LeftCalf,{0,0,-24},0},
         {"stairs",stairs,standing({0,.17f*9+.01f,.28f*8+.12f}),Human::Chest,{6,0,-50},0},

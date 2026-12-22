@@ -126,14 +126,14 @@ std::shared_ptr<const Anatomy> Human::build() const {
     const vec3 x{1,0,0},up{0,1,0},ahead{0,0,1};
     std::vector<Limb> l(Count);
     struct Range {float bend,spread,twistLow,twistHigh;};
-    const auto set=[&](int i,int parent,Shape shape,float share,vec3 at,vec3 along,vec3 middle,vec3 across,Range r,float stiff){
+    const auto set=[&](int i,int parent,Shape shape,float share,vec3 at,vec3 along,vec3 middle,vec3 across,Range r,float stiff,float holds=0,float unfolds=0){
         l[size_t(i)]={std::move(shape),mass*share,parent,at,along,middle,across,radians(r.bend),radians(r.spread),
-                      radians(r.twistLow),radians(r.twistHigh),stiff*mass/75};
+                      radians(r.twistLow),radians(r.twistHigh),stiff*mass/75,holds*mass/75,unfolds*mass/75};
     };
     set(Pelvis,-1,rounded(pelvis),.142f,.5f*(pelvis.low+pelvis.high),up,up,x,{},0);
-    set(Waist,Pelvis,rounded(belly),.139f,waist,up,rotated(up,8,x),x,{24,14,-12,12},6);
-    set(Chest,Waist,rounded(ribs),.216f,chest,up,rotated(up,8,x),x,{24,14,-16,16},6);
-    set(Head,Chest,rounded(head),.081f,neck,up,up,x,{42,32,-55,55},1.2f);
+    set(Waist,Pelvis,rounded(belly),.139f,waist,up,rotated(up,8,x),x,{24,14,-12,12},6,120);
+    set(Chest,Waist,rounded(ribs),.216f,chest,up,rotated(up,8,x),x,{24,14,-16,16},6,120);
+    set(Head,Chest,rounded(head),.081f,neck,up,up,x,{42,32,-55,55},1.2f,8);
     for(int side=0;side<2;++side){
         const auto& s=sides[size_t(side)];
         const float out=side?-1.f:1.f;
@@ -141,22 +141,42 @@ std::shared_ptr<const Anatomy> Human::build() const {
         const vec3 upper=glm::normalize(s.elbow-s.shoulder),lower=glm::normalize(s.wrist-s.elbow),palm=glm::normalize(s.fingers-s.wrist);
         const vec3 bent=glm::cross(upper,lower);
         const vec3 elbow=glm::normalize(glm::length(bent)>.05f?bent:glm::cross(upper,ahead)); // The way it bends.
-        set(arms,Chest,rod(s.shoulder,s.elbow,arm),.028f,s.shoulder,upper,vec3(.62f*out,-.42f,.62f),elbow,{84,84,-65,65},1.f);
-        set(arms+1,arms,rod(s.elbow,s.wrist,forearm),.016f,s.elbow,lower,rotated(upper,70,elbow),elbow,{70,0,-55,55},.5f);
-        set(arms+2,arms+1,rod(s.wrist,s.fingers,hand),.006f,s.wrist,palm,palm,elbow,{45,22,-8,8},.2f);
+        set(arms,Chest,rod(s.shoulder,s.elbow,arm),.028f,s.shoulder,upper,vec3(.62f*out,-.42f,.62f),elbow,{84,84,-65,65},.8f,8);
+        set(arms+1,arms,rod(s.elbow,s.wrist,forearm),.016f,s.elbow,lower,rotated(upper,70,elbow),elbow,{70,0,-55,55},.4f,4);
+        set(arms+2,arms+1,rod(s.wrist,s.fingers,hand),.006f,s.wrist,palm,palm,elbow,{45,22,-8,8},.2f,1);
         const vec3 femur=glm::normalize(s.knee-s.hip),shin=glm::normalize(s.ankle-s.knee);
-        set(legs,Pelvis,rod(s.hip,s.knee,thigh),.1f,s.hip,femur,rotated(rotated(femur,-42,x),6*out,ahead),x,{62,26,-28,28},2.5f);
-        set(legs+1,legs,rod(s.knee,s.ankle,calf),.0465f,s.knee,shin,rotated(femur,68,x),x,{68,0,-6,6},1.5f);
-        set(legs+2,legs+1,rounded(s.foot),.0145f,s.ankle,shin,rotated(shin,10,x),x,{32,14,-10,10},.8f);
+        set(legs,Pelvis,rod(s.hip,s.knee,thigh),.1f,s.hip,femur,rotated(rotated(femur,-42,x),6*out,ahead),x,{62,26,-28,28},2.5f,160,30);
+        set(legs+1,legs,rod(s.knee,s.ankle,calf),.0465f,s.knee,shin,rotated(femur,68,x),x,{68,0,-6,6},1.5f,120,25);
+        set(legs+2,legs+1,rounded(s.foot),.0145f,s.ankle,shin,rotated(shin,10,x),x,{32,14,-10,10},.8f,60);
     }
     return std::make_shared<const Anatomy>(std::move(l));
+}
+std::array<Give,Human::Count> Human::slump(int limb,uint32_t seed){
+    const auto any=[&](float low,float high){
+        seed=seed*747796405u+2891336453u;
+        const uint32_t word=((seed>>((seed>>28)+4))^seed)*277803737u;
+        return low+(high-low)*float((word>>22)^word)/4294967296.f;
+    };
+    std::array<Give,Count> out;
+    const bool head=limb==Head,leg=limb>=LeftThigh;
+    // Ankles that still held would keep them on their feet.
+    for(const int i:{int(Waist),int(Chest)})out[size_t(i)].hold=head?any(.05f,.2f):leg?any(.3f,.5f):any(.55f,.8f);
+    for(int i=Head;i<LeftThigh;++i)out[size_t(i)].hold=head?0:any(.03f,.12f);
+    for(const int i:{int(LeftThigh),int(RightThigh)}){
+        const bool hit=limb>=i&&limb<i+3;
+        out[size_t(i)]={hit?0.f:head?any(.05f,.18f):leg?any(.3f,.5f):any(.5f,.8f),any(.05f,.4f)};
+        out[size_t(i+1)]={hit?0.f:head?any(.05f,.18f):leg?any(.25f,.5f):any(.3f,.65f),any(.05f,.6f)};
+        out[size_t(i+2)].hold=0;
+    }
+    return out;
 }
 
 namespace {
 constexpr float Firm=26,Dazed=6;        // How fast a pull brings a limb back, per second.
 constexpr float Recovery=.55f,Fade=.2f; // Seconds from a blow to full strength, and until nothing is left of it.
 constexpr float HandOver=.12f;          // Seconds from the animation to the fall in what is drawn.
-constexpr float Tone=7,Limp=.7f;        // How much stiffer the joints are at first, and seconds until they no longer are.
+constexpr float Down=.55f,Flat=2.8f;    // Seconds after the release between which limbs unfold.
+constexpr float Slide=1.5f;             // How fast at most, in radians a second.
 }
 struct Ragdoll::Impl final : Tenant {
     struct Part {
@@ -164,6 +184,7 @@ struct Ragdoll::Impl final : Tenant {
         JPH::Ref<JPH::SwingTwistConstraint> joint;
         Pose goal,last,now; // Of the animation: at the end of the update, and before and after the last step.
         float daze{};
+        Give give;
         bool through{};     // On the far side of a wall when released, until it is back.
     };
     World& world;
@@ -259,8 +280,13 @@ struct Ragdoll::Impl final : Tenant {
         wake();
         scene.system.GetBodyInterface().AddImpulse(parts[size_t(limb)].body,j(impulse),j(at));
     }
-    void release(float seconds){
+    void release(float seconds,std::span<const Give> give){
         if(loose)return;
+        need(give.empty()||give.size()>=parts.size(),"Too few joints");
+        for(size_t i=0;i<give.size()&&i<parts.size();++i){
+            parts[i].give=give[i];
+            if(give[i].hold<.15f)parts[i].daze=1; // Not even the animation holds it.
+        }
         loose=true;letting=std::max(seconds,0.f);age=calm=slept=0;
         // An arm that reached through a wall would stay in it for good.
         const auto from=on(now(body(parts[0])),about.centres[0]);
@@ -308,10 +334,24 @@ struct Ragdoll::Impl final : Tenant {
             if(std::ranges::none_of(parts,[](const Part& p){return p.daze>0;}))shown=std::max(0.f,shown-h/Fade);
             return;
         }
-        // Somebody who is shot does not fold up like a puppet. They topple, and go limp on the way.
-        if(age<Limp+h){
-            const float tone=1-std::min(1.f,(age+h)/Limp);
-            for(size_t i=1;i<parts.size();++i)parts[i].joint->SetMaxFrictionTorque(about.limbs[i].stiff*(1+Tone*tone*tone));
+        // Somebody who is shot does not fold up like a puppet. They topple, and go limp on the way. Once they
+        // are down, limbs that ended up under the body slide out, or it would stay there on its knees.
+        const float slide=glm::smoothstep(Down,Down+.3f,age)*(1-glm::smoothstep(Flat-.5f,Flat,age));
+        for(size_t i=1;i<parts.size()&&age<Flat+h;++i){
+            auto& p=parts[i];
+            const auto& l=about.limbs[i];
+            const float strength=p.give.hold>0?1-glm::smoothstep(.35f*p.give.hold,p.give.hold,age):0.f;
+            p.joint->SetMaxFrictionTorque(l.stiff+l.holds*strength);
+            if(l.unfolds<=0)continue;
+            const auto up=body(parts[size_t(l.parent)]).GetRotation(),own=body(p).GetRotation();
+            const auto straight=up*j(l.along),is=own*j(l.along);
+            const float bent=std::atan2(straight.Cross(is).Dot(up*j(l.across)),straight.Dot(is)),over=std::abs(bent)-p.give.bent;
+            const bool moves=slide>0&&over>0;
+            p.joint->SetSwingMotorState(moves?JPH::EMotorState::Velocity:JPH::EMotorState::Off);
+            if(!moves)continue;
+            p.joint->GetSwingMotorSettings().SetTorqueLimit(l.unfolds*slide);
+            // Z is what the joint bends about, see `join`.
+            p.joint->SetTargetAngularVelocityCS({0,0,-std::copysign(Slide*glm::smoothstep(0.f,.4f,over),bent)});
         }
         age+=h;
         for(size_t i=1;i<parts.size();++i)if(parts[i].through){
@@ -381,7 +421,7 @@ void Ragdoll::follow(std::span<const Pose> p){
     for(size_t i=0;i<impl->parts.size();++i)impl->parts[i].goal={p[i].position,glm::normalize(p[i].rotation)};
 }
 void Ragdoll::strike(int limb,glm::vec3 impulse,glm::vec3 at,float daze){impl->strike(limb,impulse,at,daze);}
-void Ragdoll::release(float seconds){impl->release(seconds);}
+void Ragdoll::release(float seconds,std::span<const Give> give){impl->release(seconds,give);}
 void Ragdoll::rest(){impl->rest();}
 bool Ragdoll::released() const {return impl->loose;}
 bool Ragdoll::idle() const {return !impl->loose&&impl->shown<=0;}

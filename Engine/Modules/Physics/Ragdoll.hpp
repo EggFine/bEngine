@@ -23,7 +23,14 @@ struct Limb {
     glm::vec3 across{1,0,0};   // What it bends about.
     float bend=.5f,spread=.5f; // How far it gets from the middle that way and to the sides. A knee has no spread.
     float twistLow=-.2f,twistHigh=.2f;
-    float stiff=2;             // Torque in Nm that slows the joint.
+    float stiff=2;             // Torque in Nm that slows the joint when it is limp.
+    float holds=0;             // On top of that, with which it stays as it is while there is strength in it.
+    float unfolds=0;           // With which it comes straight again once the figure is down.
+};
+// How a joint gives way when its figure falls.
+struct Give {
+    float hold=.35f; // Seconds until there is no strength left in it.
+    float bent=.3f;  // Radians it may stay bent on the ground, if it unfolds at all.
 };
 // A figure's limbs. Made once and shared by all who are built alike. May be made on any thread.
 class Anatomy final {
@@ -56,6 +63,9 @@ struct Human {
     float arm=.06f,forearm=.045f,hand=.035f,thigh=.08f,calf=.055f; // Radii.
     float mass=75;
     std::shared_ptr<const Anatomy> build() const; // Limbs in the order above.
+    // How somebody goes down who was hit in that limb. Arms and neck let go first. Hit in the
+    // head they drop at once, and in a leg to that side. `seed` makes each fall its own.
+    static std::array<Give,Count> slump(int limb,uint32_t seed);
 };
 
 // One figure in a world. While it lives its limbs follow an animation, each by
@@ -78,7 +88,8 @@ public:
     // A blow in Ns at a point of the world. `daze` from 0 to 1 is how much of
     // its strength the limb loses, and those around it less and less.
     void strike(int limb,glm::vec3 impulse,glm::vec3 at,float daze=1);
-    void release(float seconds=.15f);   // Lets go of the animation over this time.
+    // Lets go of the animation over this time. After that each joint gives way in its own.
+    void release(float seconds=.15f,std::span<const Give> ={});
     void rest();                        // Stops where it is and falls asleep.
     bool released() const;
     bool idle() const;    // Follows, and has got over every blow: no different from the animation any more.
