@@ -2,11 +2,13 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <psapi.h>
 #endif
 #include "RHI/Presentation/PresentationSession.hpp"
 #include "RHI/Vulkan/Memory.hpp"
 #include <algorithm>
 #include <stdexcept>
+#include <vector>
 
 #if defined(BE_STREAMLINE)
 #include <vulkan/vulkan_win32.h>
@@ -276,6 +278,24 @@ bool PresentationSession::select(vk::PhysicalDevice gpu,std::vector<const char*>
     return true;
 }
 
+namespace {
+// The driver's latency code keeps function pointers from the first device it
+// is attached to, and calls them when it is attached to the next one. With a
+// layer loaded they lead into the layer, which the loader unloads with the
+// last instance. So the drivers and layers stay loaded.
+void keepVulkanLoaded() {
+    std::vector<HMODULE> modules(1024);
+    DWORD bytes{};
+    if (!K32EnumProcessModules(GetCurrentProcess(),modules.data(),DWORD(modules.size()*sizeof(HMODULE)),&bytes)) return;
+    modules.resize(std::min(modules.size(),size_t(bytes)/sizeof(HMODULE)));
+    for (const auto module : modules) {
+        if (!GetProcAddress(module,"vk_icdGetInstanceProcAddr") && !GetProcAddress(module,"vkNegotiateLoaderLayerInterfaceVersion")) continue;
+        HMODULE kept{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(module),&kept);
+    }
+}
+} // namespace
+
 void PresentationSession::attach(Context& ctx,Window& window) {
     auto& s = *impl_;
     if(s.external){
@@ -293,6 +313,7 @@ void PresentationSession::attach(Context& ctx,Window& window) {
         vkInfo.device=*ctx.device;
         vkInfo.physicalDevice=ctx.gpu;
         vkInfo.graphicsQueueFamily=vkInfo.computeQueueFamily=ctx.graphicsFamily;
+        keepVulkanLoaded();
         checked(s.symbol<PFun_slSetVulkanInfo>("slSetVulkanInfo")(vkInfo),"slSetVulkanInfo");
     }
     s.getToken = s.symbol<PFun_slGetNewFrameToken>("slGetNewFrameToken");
