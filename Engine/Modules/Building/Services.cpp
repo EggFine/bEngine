@@ -1,5 +1,6 @@
 #include "Modules/Building/Facade.hpp"
 #include "Modules/Building/Plan.hpp"
+#include "Modules/Building/Routes.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -124,16 +125,21 @@ void signs(Fitter& fitter, const Manner& m) {
     x.type = Fixture::Signboard, x.style = uint8_t(brush.below(style::Boards));
     // No two boards next to each other look alike.
     const auto repaint = [&] { x.style = uint8_t((x.style + 1 + brush.below(style::Boards - 1)) % style::Boards); };
+    std::vector<int32_t> shops;
+    for (const Component& c : fitter.shutters())
+        if (c.floor == 0) shops.push_back(c.source);
+    const std::vector<int32_t> open = waysIn(b, shops);
     for (const Component& c : fitter.shutters()) {
         const Floor& f = b.floors[size_t(c.floor)];
         const Face k = shopfront(b, c);
         const Door& d = f.doors[size_t(c.source)];
         const int32_t from = k.from + d.offset, to = from + d.width, high = 100 * rng.range(6, 9);
         x.host = Host::Door, x.floor = c.floor, x.source = c.source, x.facing = k.out;
-        // Most shops are shut for good.
+        // Most shops are shut for good, but not the one people go upstairs through.
         Fitting roll = x;
         const uint32_t state = rng.below(100);
-        roll.type = Fixture::Shutter, roll.style = state < 62 ? style::Down : state < 80 ? style::Stuck : style::Up;
+        const bool way = c.floor == 0 && std::ranges::find(open, c.source) != open.end();
+        roll.type = Fixture::Shutter, roll.style = way ? style::Up : state < 62 ? style::Down : state < 80 ? style::Stuck : style::Up;
         roll.box = c.box, roll.bottom = c.bottom, roll.top = c.top;
         fitter.put(roll);
         x.box = k.box(std::max(from - 100, k.from + 20), std::min(to + 100, k.to - 20), 0, 160);

@@ -196,4 +196,44 @@ void checkStairs(const Building& b, Report& rep) {
     }
 }
 
+std::vector<int32_t> waysIn(const Building& b, std::span<const int32_t> shut) {
+    std::vector<int32_t> open;
+    if (b.floors.empty()) return open;
+    const Floor& ground = b.floors[0];
+    Graph g(b);
+    const auto passes = [&](RoomRef at, RoomRef, int32_t door) {
+        return door < 0 || at.floor || std::ranges::find(shut, door) == shut.end() || std::ranges::find(open, door) != open.end();
+    };
+    // Enters by a door from outside, or from a room already reached.
+    const auto enter = [&](int32_t door) {
+        const Door& d = ground.doors[size_t(door)];
+        if (d.from == Outside || g.reached({0, d.from})) g.visit({0, d.to});
+        else if (d.to == Outside || g.reached({0, d.to})) g.visit({0, d.from});
+        g.run(passes);
+    };
+    const auto count = [&](size_t from) {
+        size_t n = 0;
+        for (size_t i = from; i < g.seen.size(); ++i) n += size_t(std::ranges::count(g.seen[i], char(1)));
+        return n;
+    };
+    // A gate at the back is no way in for someone in the street.
+    const auto fronts = [&](int32_t door) {
+        const Wall& w = ground.walls[size_t(ground.doors[size_t(door)].wall)];
+        const Side out = w.low == Outside ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
+        return out == b.front;
+    };
+    for (const int32_t door : b.entrances)
+        if (fronts(door) && std::ranges::find(shut, door) == shut.end()) enter(door);
+    for (const int32_t door : shut) {
+        const auto before = g.seen;
+        const size_t upstairs = count(1), all = count(0);
+        open.push_back(door);
+        enter(door);
+        if (count(1) > upstairs || !all) continue;
+        g.seen = before;
+        open.pop_back();
+    }
+    return open;
+}
+
 } // namespace be::building

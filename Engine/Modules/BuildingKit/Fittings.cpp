@@ -5,7 +5,7 @@
 
 namespace be::building::kit {
 namespace {
-enum Kind : int32_t { DoorwayPiece = 20, LeafPiece, RailingPiece, ShutterPiece, RailsPiece, PanelPiece };
+enum Kind : int32_t { DoorwayPiece = 20, LeafPiece, RailingPiece, ShutterPiece, RailsPiece, PanelPiece, HousingPiece };
 } // namespace
 
 uint32_t doorway(Library& library, int32_t width, int32_t height, int32_t wall, Surface surface) {
@@ -117,15 +117,6 @@ uint32_t shutter(Library& library, uint8_t kind, int32_t width, int32_t height, 
     return library.shape({ShutterPiece, kind, width, height, wall, opaque}, [&](Builder& b) {
         const glm::vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
         const float w = metres(width) * .5f, h = metres(height), t = metres(wall) * .5f;
-        if (!opaque) {
-            // Rolled up into its housing inside, so people can walk in.
-            b.box(Surface::Shutter, {-w, h - .3f, -t - .22f}, {w, h + .08f, -t});
-            for (const float s : {-1.f, 1.f}) b.box(Surface::Shutter, {s * w - .03f, 0, -t - .05f}, {s * w + .03f, h - .3f, -t});
-            // The last slat hangs below its housing.
-            b.solid = false;
-            b.box(Surface::Shutter, {-w + .03f, h - .42f, -t - .035f}, {w - .03f, h - .3f, -t - .015f});
-            return;
-        }
         // Within the wall, so nothing shows past its edges. `open` is where its
         // lower edge hangs; past the gap the shop is dark.
         const float open = kind == style::Down ? 0 : kind == style::Stuck ? std::min(1.25f, h * .45f) : h - .35f, back = -t + .03f, bulge = .025f;
@@ -139,7 +130,7 @@ uint32_t shutter(Library& library, uint8_t kind, int32_t width, int32_t height, 
                 b.quad(Surface::Shutter, {-w, y, back + out}, X, glm::normalize(glm::vec3(0, pitch, -out)), 2 * w, glm::length(glm::vec2(pitch, out)));
                 if (!level) b.quad(Surface::Shutter, {-w, y, back}, X, Z, 2 * w, out);
             }
-            if (open > 0) b.quad(Surface::Pane, {-w, 0, -t}, X, Y, 2 * w, open + .02f);
+            if (open > 0 && opaque) b.quad(Surface::Pane, {-w, 0, -t}, X, Y, 2 * w, open + .02f);
             b.quad(Surface::Concrete, {-w, .003f, t}, X, -Z, 2 * w, 2 * t);
             if (level) continue;
             b.box(Surface::Shutter, {-w, open, back - .02f}, {w, open + .08f, back + bulge + .015f});
@@ -147,7 +138,16 @@ uint32_t shutter(Library& library, uint8_t kind, int32_t width, int32_t height, 
         }
         b.plainer(FarError);
         b.quad(Surface::Shutter, {-w, open, t + Lifted}, X, Y, 2 * w, h - open);
-        if (open > 0) b.quad(Surface::Pane, {-w, 0, t + Lifted}, X, Y, 2 * w, open);
+        if (open > 0 && opaque) b.quad(Surface::Pane, {-w, 0, t + Lifted}, X, Y, 2 * w, open);
+    });
+}
+
+uint32_t housing(Library& library, int32_t width, int32_t height, int32_t wall) {
+    return library.shape({HousingPiece, width, height, wall}, [&](Builder& b) {
+        const float w = metres(width) * .5f, h = metres(height), t = metres(wall) * .5f;
+        // Its open side is behind the slats, which show from the street alone.
+        b.box(Surface::Shutter, {-w, h - .38f, -t - .22f}, {w, h + .08f, -t});
+        for (const float s : {-1.f, 1.f}) b.box(Surface::Shutter, {s * w - .03f, 0, -t - .05f}, {s * w + .03f, h - .38f, -t});
     });
 }
 

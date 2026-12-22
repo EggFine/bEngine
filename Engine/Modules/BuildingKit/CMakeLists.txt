@@ -8,7 +8,8 @@ add_library(bEngineBuildingKit STATIC EXCLUDE_FROM_ALL
     Openings.cpp
     Equipment.cpp
     Stairs.cpp
-    Assemble.cpp)
+    Assemble.cpp
+    Interior.cpp)
 add_library(bEngine::BuildingKit ALIAS bEngineBuildingKit)
 target_include_directories(bEngineBuildingKit PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 target_link_libraries(bEngineBuildingKit PUBLIC bEngine::Building glm::glm-header-only)

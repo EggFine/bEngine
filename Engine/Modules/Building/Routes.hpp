@@ -2,8 +2,12 @@
 
 #include "Modules/Building/Validate.hpp"
 
-// The validator's route checks: through doors on a floor and stair flights
-// between floors. Not part of the public interface.
+#include <span>
+#include <vector>
+
+// Routes through a building, by the doors on a floor and the stair flights
+// between floors, and the validator's checks of them. Not part of the public
+// interface.
 namespace be::building {
 
 // Every room of a household can be reached from its entrance, walking only
@@ -18,5 +22,10 @@ void checkStoreys(const Building&, Report&);
 void checkEgress(const Building&, Report&);
 // People fit under and between the parts of every stair.
 void checkStairs(const Building&, Report&);
+
+// Of these doors of the ground floor, those that people from the street need
+// to get upstairs when the others are shut. At least one, if there is no other
+// way in from there.
+std::vector<int32_t> waysIn(const Building&, std::span<const int32_t> shut);
 
 } // namespace be::building

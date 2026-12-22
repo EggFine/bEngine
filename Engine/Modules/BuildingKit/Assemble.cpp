@@ -7,6 +7,7 @@
 namespace be::building::kit {
 namespace {
 
+inline constexpr float HalfPi = 1.5707963f;
 // How far away each kind of piece is worth drawing, in metres.
 inline constexpr float ShellReach = 600, FacadeReach = 260, PipeReach = 160, InsideReach = 110, SmallReach = 60;
 
@@ -82,9 +83,12 @@ struct Assembler {
     const Options options;
     std::vector<Instance> out;
     int32_t floor = 0, component = -1, fitting = -1; // Of the piece being made.
+    Role role = Role::Both;
+    bool well = false;
+    float shuts = 0; // Its swing, for a door leaf.
 
     void put(uint32_t shape, glm::vec3 position, glm::vec2 turn, float reach) {
-        out.push_back({shape, floor, component, position, turn, reach, fitting});
+        out.push_back({shape, floor, component, position, turn, reach, fitting, role, well, shuts});
     }
 
     // The building's fitting of a type on a window or balcony, or null.
@@ -177,7 +181,7 @@ struct Assembler {
         if (options.shell) {
             if (s.faces[0].surface != Surface::Facade && s.faces[1].surface != Surface::Facade) return;
             s.facadeOnly = true;
-        }
+        } else role = Role::Alone;
         stand(w, s, f.elevation, f.facade(w) || w.exterior() ? ShellReach : InsideReach);
     }
 
@@ -250,8 +254,12 @@ struct Assembler {
     void floorPiece(const Floor& f, const Component& c) {
         const Room& room = f.rooms[size_t(c.source)];
         // From the street only arcades and yards show their floor, and arcades the one above.
-        if (options.shell && room.type != RoomType::Arcade && !openAir(room.type) && !overArcade(c.box)) return;
+        if (room.type != RoomType::Arcade && !openAir(room.type) && !overArcade(c.box)) {
+            if (options.shell) return;
+            role = Role::Alone;
+        }
         if (room.type == RoomType::Stair) {
+            well = true;
             const StairPlan* below = into(floor, c.source);
             const StairPlan* p = below ? below : from(floor, c.source);
             if (p) {
@@ -274,9 +282,9 @@ struct Assembler {
     // others show nothing from the street, and garden gates stand open.
     bool leadsOut(const Floor& f, const Door& d) const {
         const Wall& w = f.walls[size_t(d.wall)];
-        const auto open = [&](int32_t room) { return f.outdoors(room) || f.rooms[size_t(room)].type == RoomType::Arcade; };
-        return open(w.low) != open(w.high) && !w.fence;
+        return openTo(f, w.low) != openTo(f, w.high) && !w.fence;
     }
+    static bool openTo(const Floor& f, int32_t room) { return f.outdoors(room) || f.rooms[size_t(room)].type == RoomType::Arcade; }
 
     void doorPiece(const Floor& f, const Component& c) {
         const Door& d = f.doors[size_t(c.source)];
@@ -292,16 +300,26 @@ struct Assembler {
         const Surface surface = kind == Leaf::Wood ? Surface::DoorWood : kind == Leaf::Steel ? Surface::DoorSteel : Surface::WindowFrame;
         const int32_t x = (c.box.x0 + c.box.x1) / 2, y = (c.box.y0 + c.box.y1) / 2;
         const float reach = outside || f.facade(w) ? FacadeReach : SmallReach;
+        // From the street a door that leads outside shows its frame and what
+        // stands before the wall. It is dark behind.
+        const bool street = leadsOut(f, d);
+        const bool low = openTo(f, w.low);
+        const Side outer = low ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
         if (options.shell) {
-            // Shut, and only where it leads outside.
-            if (!leadsOut(f, d)) return;
-            const bool low = f.outdoors(w.low) || f.rooms[size_t(w.low)].type == RoomType::Arcade;
-            const Side outer = low ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
-            put(glazed ? sash(library, style::Sliding, d.width, height, w.thickness, true) : panel(library, d.width, height, surface, w.thickness),
-                local(x, y, bottom), quarter(facingZ(outer)), ShellReach);
+            if (!street) return;
+            role = Role::Filled;
+            put(panel(library, d.width, height, Surface::Pane, w.thickness), local(x, y, bottom), quarter(facingZ(outer)), ShellReach);
+        }
+        role = street ? Role::Both : Role::Alone;
+        put(doorway(library, d.width, height, w.thickness, surface), local(x, y, bottom), quarter(w.vertical() ? 1 : 0), reach);
+        if (balcony && d.width >= 1200) {
+            // Its panes slide together at the end nearer the wall's own.
+            const glm::vec2 turn = quarter(facingZ(outer));
+            const bool along = glm::dot(rotate(turn, {1, 0, 0}), w.vertical() ? glm::vec3(0, 0, -1) : glm::vec3(1, 0, 0)) > 0;
+            role = Role::Filled;
+            put(slider(library, d.width, height, w.thickness, along == (d.offset <= w.length() - d.offset - d.width), options.shell), local(x, y, bottom), turn, reach);
             return;
         }
-        put(doorway(library, d.width, height, w.thickness, surface), local(x, y, bottom), quarter(w.vertical() ? 1 : 0), reach);
         // It swings to its facing side. A street door under a half landing has
         // no room inside, so it opens outwards.
         Side swing = c.facing;
@@ -314,8 +332,10 @@ struct Assembler {
         // In a stairwell it hangs from the jamb away from the steps, or it
         // would stand across the end of a run.
         const int32_t room = swing == Side::Right || swing == Side::Back ? w.high : w.low;
-        const StairPlan* well = room < 0 ? nullptr : from(floor, room) ? from(floor, room) : into(floor, room);
-        if (well && w.vertical() == well->alongY) nearStart = !well->highEnd;
+        const StairPlan* stairs = room < 0 ? nullptr : from(floor, room) ? from(floor, room) : into(floor, room);
+        if (stairs && w.vertical() == stairs->alongY) nearStart = !stairs->highEnd;
+        if (options.shell && !openTo(f, room)) return;
+        role = Role::Alone;
         for (const bool start : {true, false}) {
             if (!two && start != nearStart) continue;
             const int32_t at = d.offset + (start ? Lining : d.width - Lining);
@@ -329,14 +349,17 @@ struct Assembler {
             const glm::vec2 turn = quarter(alongX(swing));
             const glm::vec3 z = rotate(turn, {0, 0, 1});
             const glm::vec3 into = (start ? 1.f : -1.f) * (w.vertical() ? glm::vec3(0, 0, -1) : glm::vec3(1, 0, 0));
+            shuts = glm::dot(rotate(turned(turn, {0, 1}), {1, 0, 0}), into) > 0 ? HalfPi : -HalfPi;
             put(leaf(library, wide, height - Lining, kind, glm::dot(z, into) > 0), local(px, py, bottom), turn, reach);
         }
+        shuts = 0;
     }
 
     void windowPiece(const Floor& f, const Component& c) {
         const Window& v = f.windows[size_t(c.source)];
         const Fitting* x = on(Fixture::Sash, c.floor, c.source);
         fitting = x ? int32_t(x - fittings.data()) : -1;
+        role = Role::Filled;
         put(sash(library, x ? x->style : uint8_t(style::Sliding), v.width, c.top - c.bottom, f.walls[size_t(v.wall)].thickness, options.shell),
             local((c.box.x0 + c.box.x1) / 2, (c.box.y0 + c.box.y1) / 2, c.bottom), quarter(facingZ(c.facing)), ShellReach);
         fitting = -1;
@@ -357,6 +380,7 @@ struct Assembler {
         const auto stand = [&](uint32_t shape, float reach, int32_t lower = 0) {
             put(shape, local(at.x, at.y, x.bottom - lower), quarter(facingZ(x.facing)), reach);
         };
+        role = x.type == Fixture::Enclosure || x.type == Fixture::Apron ? Role::Filled : Role::Both;
         switch (x.type) {
         case Fixture::Grille: stand(grille(library, x.style, width, height, depth), ShellReach); break;
         case Fixture::Enclosure: stand(enclosure(library, x.style, width, depth, height, options.shell), ShellReach); break;
@@ -408,6 +432,7 @@ struct Assembler {
         if (r.x1 == fp.x0) r.x1 -= half;
         const bool alongY = r.depth() > r.width();
         const int32_t length = alongY ? r.depth() : r.width(), height = c.top - c.bottom;
+        role = Role::Alone;
         put(options.shell ? rails(library, length, height) : railing(library, length, height), local((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, c.bottom),
             quarter(alongY ? 1 : 0), FacadeReach);
     }
@@ -436,6 +461,7 @@ struct Assembler {
             const Floor& f = building.floors[size_t(c.floor)];
             floor = c.floor;
             component = int32_t(i);
+            role = Role::Both, well = false;
             const int32_t x = (c.box.x0 + c.box.x1) / 2, y = (c.box.y0 + c.box.y1) / 2;
             switch (c.part) {
             case Part::BearingWall:
@@ -461,6 +487,7 @@ struct Assembler {
             case Part::LiftDoor: {
                 // Shut, a leaf towards the lobby and one towards the shaft.
                 if (options.shell) break;
+                role = Role::Alone;
                 const Door& d = f.doors[size_t(c.source)];
                 for (const int32_t turned : {0, 2})
                     put(panel(library, d.width, c.top - c.bottom, Surface::DoorSteel), local(x, y, c.bottom),
@@ -468,16 +495,19 @@ struct Assembler {
                 break;
             }
             case Part::Shutter: {
-                // A building people can enter keeps its shops open.
                 const Fitting* s = on(Fixture::Shutter, c.floor, c.source);
-                put(shutter(library, options.shell && s ? s->style : uint8_t(style::Up), std::max(c.box.width(), c.box.depth()), c.top - c.bottom,
-                            std::min(c.box.width(), c.box.depth()), options.shell),
-                    local(x, y, c.bottom), quarter(facingZ(c.facing) + 2), ShellReach);
+                const int32_t width = std::max(c.box.width(), c.box.depth()), wall = std::min(c.box.width(), c.box.depth()), turn = facingZ(c.facing) + 2;
+                role = Role::Filled;
+                put(shutter(library, s ? s->style : uint8_t(style::Up), width, c.top - c.bottom, wall, options.shell), local(x, y, c.bottom), quarter(turn), ShellReach);
+                if (options.shell) break;
+                role = Role::Alone;
+                put(housing(library, width, c.top - c.bottom, wall), local(x, y, c.bottom), quarter(turn), InsideReach);
                 break;
             }
             case Part::Window: windowPiece(f, c); break;
             case Part::Stair: {
                 if (options.shell) break;
+                role = Role::Alone, well = true;
                 const StairPlan& p = *std::ranges::find(flights, c.source, &StairPlan::flight);
                 put(flight(library, p), p.origin, p.turn, InsideReach);
                 break;
@@ -493,13 +523,15 @@ struct Assembler {
                 break;
             case Part::FrameColumn:
                 // Its faces lie just inside those of the walls it stands in.
-                if (!options.shell)
-                    put(block(library, c.box.width() - 20, c.top - c.bottom, c.box.depth() - 20, Surface::Plaster), local(x, y, c.bottom), {1, 0}, InsideReach);
+                if (options.shell) break;
+                role = Role::Alone;
+                put(block(library, c.box.width() - 20, c.top - c.bottom, c.box.depth() - 20, Surface::Plaster), local(x, y, c.bottom), {1, 0}, InsideReach);
                 break;
             default: break;
             }
         }
         component = -1;
+        role = Role::Both, well = false;
         for (size_t i = 0; i < fittings.size(); ++i) {
             const Fitting& x = fittings[i];
             if (x.type == Fixture::Sash || x.type == Fixture::Shutter || x.floor < options.firstFloor || x.floor > options.lastFloor) continue;
@@ -510,6 +542,7 @@ struct Assembler {
         fitting = -1;
         // Pipe shafts run through every storey. The table does not list them.
         if (options.shell) return;
+        role = Role::Alone;
         for (floor = std::max(0, options.firstFloor); floor < int32_t(building.floors.size()) && floor <= options.lastFloor; ++floor) {
             const Floor& f = building.floors[size_t(floor)];
             for (const Rect& s : building.shafts)

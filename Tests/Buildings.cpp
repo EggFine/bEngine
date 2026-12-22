@@ -215,7 +215,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x099cdb21950dbc2d;
+    constexpr uint64_t expected = 0x9c5c00bcda4a9d6c;
     std::printf("Digest of 16 walk-ups, 8 self-built houses, 4 shophouses, 4 towers and 4 offices: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -615,6 +615,14 @@ int main(int argc, char** argv) {
         check(generate({{40 * Grid, 120 * Grid, bit(Side::Front)}, Kind::WalkUp, 1, 1}).refusal == Refusal::Narrow,
               "Too narrow a plot stays empty");
         check(generate({{20005, 15000, 0}, Kind::WalkUp, 1, 1}).refusal == Refusal::OffGrid, "Off-grid plot stays empty");
+        if (argc == 2 && std::string(argv[1]) == "--quick") { // A look before going on; the rest takes some ten minutes.
+            for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt, Kind::Shophouse, Kind::Tower, Kind::Office})
+                if (const Report rep = anywhere(kind, 150); rep.total()) check(false, "Hard rule broken on an arbitrary plot, " + rep.first);
+            determinism();
+            orientation();
+            std::puts("The quick building tests passed");
+            return 0;
+        }
         sweep(Kind::WalkUp, 10000);
         sweep(Kind::SelfBuilt, 4000);
         sweep(Kind::Shophouse, 4000);

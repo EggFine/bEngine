@@ -14,7 +14,7 @@ namespace be::building::kit {
 namespace {
 
 const glm::vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
-enum Kind : int32_t { SashPiece = 60, GrillePiece, CagePiece, EnclosurePiece, ApronPiece, AwningPiece, CanopyPiece, CrestPiece };
+enum Kind : int32_t { SashPiece = 60, GrillePiece, CagePiece, EnclosurePiece, ApronPiece, AwningPiece, CanopyPiece, CrestPiece, SliderPiece };
 
 inline constexpr uint32_t Upright = Builder::Left | Builder::Right | Builder::Front | Builder::Back;
 inline constexpr uint32_t Level = Builder::Top | Builder::Bottom | Builder::Front | Builder::Back;
@@ -116,6 +116,24 @@ uint32_t sash(Library& library, uint8_t kind, int32_t width, int32_t height, int
         // The wall has lost its hole by then, so the window lies on its face.
         b.plainer(FarError);
         glazing(b, {s.corner + Z * (t + Lifted), X, Z, w, h}, panes, frame, transom, glass, 2);
+    });
+}
+
+uint32_t slider(Library& library, int32_t width, int32_t height, int32_t wall, bool hand, bool opaque) {
+    return library.shape({SliderPiece, width, height, wall, hand, opaque}, [&](Builder& b) {
+        const float half = metres(width) * .5f - metres(Lining), h = metres(height) - metres(Lining), t = metres(wall) * .5f, over = .04f, track = .03f;
+        const Surface glass = opaque ? Surface::Pane : Surface::Glass;
+        const float x = hand ? -half : -over;
+        b.drawn = false;
+        b.box(Surface::Glass, {x, 0, -track - .025f}, {x + half + over, h, track + .025f}, Builder::Front | Builder::Back | Builder::Left | Builder::Right);
+        b.drawn = true;
+        b.solid = false;
+        for (int level = 0; level < 2; ++level) {
+            if (level) b.plainer(NearError);
+            for (const float z : {track, -track}) glazing(b, {{x, .01f, z}, X, Z, half + over, h - .01f}, 1, .06f, 0, glass, level);
+        }
+        b.plainer(FarError);
+        glazing(b, {{x, 0, t + Lifted + .01f}, X, Z, half + over, h}, 1, .06f, 0, glass, 2);
     });
 }
 

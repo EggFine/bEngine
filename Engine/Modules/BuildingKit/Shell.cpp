@@ -1,6 +1,8 @@
 #include "Modules/BuildingKit/Pieces.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <utility>
 
 namespace be::building::kit {
 namespace {
@@ -96,8 +98,36 @@ void build(Builder& b, const WallSpec& w) {
 
 } // namespace
 
+namespace {
+// A door nobody can open, on the face of a wall at `z`.
+void shutDoor(Builder& b, float half, float high, float z) {
+    const uint32_t seen = Builder::All & ~uint32_t(Builder::Back | Builder::Bottom);
+    b.solid = false;
+    const bool roller = half >= 1.5f;
+    const Surface leaf = roller ? Surface::Shutter : Surface::DoorSteel;
+    for (const float side : {-1.f, 1.f}) b.box(Surface::Concrete, {side * (half + .06f) - .06f, 0, z}, {side * (half + .06f) + .06f, high + .12f, z + .06f}, seen);
+    b.box(Surface::Concrete, {-half, high, z}, {half, high + .12f, z + .06f}, seen);
+    if (roller) {
+        const int slats = int(high / .2f);
+        const float pitch = high / float(slats);
+        for (int k = 0; k < slats; ++k) b.box(leaf, {-half, float(k) * pitch, z}, {half, float(k + 1) * pitch - .03f, z + .035f}, seen);
+        b.quad(leaf, {-half, 0, z + .01f}, X, Y, half * 2, high);
+    } else {
+        for (const float side : {-1.f, 1.f}) {
+            const float x0 = side < 0 ? -half : .01f, x1 = side < 0 ? -.01f : half;
+            b.box(leaf, {x0, .01f, z}, {x1, high, z + .03f}, seen);
+            for (const auto& [low, top] : {std::pair{.15f, high * .45f}, std::pair{high * .52f, high - .15f}})
+                b.box(leaf, {x0 + .12f, low, z + .03f}, {x1 - .12f, top, z + .038f}, seen);
+            b.box(Surface::Steel, {side * .09f - .015f, .85f, z + .03f}, {side * .09f + .015f, 1.35f, z + .07f}, seen);
+        }
+    }
+    b.box(Surface::Concrete, {-half - .3f, high + .3f, z}, {half + .3f, high + .4f, z + .3f}, Builder::All & ~uint32_t(Builder::Back));
+    b.solid = true;
+}
+} // namespace
+
 Instance mass(Library& library, const Mass& s) {
-    const Library::Key key{MassPiece, s.width, s.depth, s.storeys, s.storey, s.bay, s.window, s.sill, s.head, s.footing};
+    const Library::Key key{MassPiece, s.width, s.depth, s.storeys, s.storey, s.bay, s.window, s.sill, s.head, s.footing, s.door};
     const uint32_t shape = library.shape(key, [&](Builder& b) {
         const float w = metres(s.width) * .5f, d = metres(s.depth) * .5f, top = metres(s.storeys * s.storey), base = -metres(s.footing);
         struct Side {
@@ -111,12 +141,17 @@ Instance mass(Library& library, const Mass& s) {
             b.solid = false;
             const int32_t bays = std::max(1, int32_t(side.half * 2000) / s.bay);
             const float pitch = side.half * 2 / float(bays), width = std::min(metres(s.window), pitch), lift = .02f;
+            const float kept = side.out == Z && s.door ? metres(s.door) * .5f + .35f : 0;
             for (int32_t k = 0; k < s.storeys; ++k)
-                for (int32_t n = 0; n < bays; ++n)
+                for (int32_t n = 0; n < bays; ++n) {
+                    const float middle = (float(n) + .5f) * pitch - side.half;
+                    if (!k && std::abs(middle) < width * .5f + kept) continue;
                     b.quad(Surface::Pane, corner + side.out * lift + side.right * ((float(n) + .5f) * pitch - width * .5f) + Y * metres(k * s.storey + s.sill),
                            side.right, Y, width, metres(s.head - s.sill));
+                }
             b.solid = true;
         }
+        if (s.door) shutDoor(b, metres(s.door) * .5f, std::min(metres(s.storey) - .5f, s.door < 3000 ? 2.4f : 3.6f), d);
         b.quad(Surface::Roof, {-w, top, d}, X, -Z, w * 2, d * 2);
     });
     return {shape, 0, -1, {}, {1, 0}, 600};

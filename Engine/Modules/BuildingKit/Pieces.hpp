@@ -66,17 +66,20 @@ uint32_t doorway(Library&, int32_t width, int32_t height, int32_t wall, Surface)
 // A door leaf that hangs from the Y axis and reaches along +X, its thickness
 // on the side of +Z, or of -Z for the other `hand`.
 uint32_t leaf(Library&, int32_t width, int32_t height, Leaf, bool hand);
+// A sliding door of two panes in a doorway, +Z outside: one stands behind the
+// other, towards +X, or -X for the other `hand`, and leaves half of it open.
+uint32_t slider(Library&, int32_t width, int32_t height, int32_t wall, bool hand, bool opaque);
 inline constexpr int32_t Lining = 15; // Of the opening's width, each side.
 // A railing along X. Its bars are drawn; a sheet stands in for them when solid.
 uint32_t railing(Library&, int32_t length, int32_t height);
-// The outside of a railing and a door for buildings nobody can enter: flat
-// where nothing shows from the street. A panel stands in the middle of a wall
-// of that thickness, or of none.
+// A railing for shells, flat where nothing shows from the street, and a flat
+// sheet in the middle of a wall of that thickness, or of none.
 uint32_t rails(Library&, int32_t length, int32_t height);
 uint32_t panel(Library&, int32_t width, int32_t height, Surface, int32_t wall = 0);
-// A roller shutter in a shop front, +Z towards the street: for a building people
-// can enter wound up in its housing, otherwise as its `style` says.
+// A roller shutter in a shop front, +Z towards the street, and the housing it
+// winds up into inside. `opaque` hides a shop nobody can enter.
 uint32_t shutter(Library&, uint8_t style, int32_t width, int32_t height, int32_t wall, bool opaque);
+uint32_t housing(Library&, int32_t width, int32_t height, int32_t wall);
 
 // What exterior() lists, one function a kind, with its `style`. Each stands on
 // the bottom of its box: X along the wall, +Z away from it, the origin in the

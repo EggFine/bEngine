@@ -84,6 +84,11 @@ private:
     std::map<Key, uint32_t> index_;
 };
 
+// What a building drawn as a shell and the same one assembled whole share of a
+// piece: all that is seen from outside; the same but for what fills it, opaque
+// in a shell and otherwise glass; or nothing.
+enum class Role : uint8_t { Both, Filled, Alone };
+
 struct Instance {
     uint32_t shape = 0;
     int32_t floor = 0;      // The storey it comes and goes with.
@@ -92,6 +97,12 @@ struct Instance {
     glm::vec2 turn{1, 0};   // Cosine and sine of the turn about +Y.
     float reach = 0;        // Metres it is worth drawing from.
     int32_t fitting = -1;   // Index into exterior(building), for what hangs outside.
+    Role role = Role::Both;
+    bool well = false;      // A flight of stairs or the floor of its well.
+    // Of a door leaf: how far it turns about its hinge, the Y axis at its
+    // position, from where it stands to shut, in radians and the same way as
+    // `turn`. Zero for everything that stays put.
+    float swing = 0;
 };
 
 // Which part of a building to assemble. Storeys can be assembled apart, so a
@@ -105,12 +116,45 @@ struct Options {
 };
 std::vector<Instance> assemble(Library&, const Building&, const Options& = {});
 
+// Opening a shell. A game that draws shells can let people into one storey by
+// storey: it takes away what stands in for the inside there, and adds that
+// storey's Interior in the same frame. Nothing outside moves or changes.
+//
+// Whether a range of a shell's piece only hides that there is nothing inside.
+[[nodiscard]] inline bool standsIn(const Instance& i, const Range& r) {
+    return i.role == Role::Alone || (i.role == Role::Filled && r.surface == Surface::Pane);
+}
+// What a shell lacks, as one mesh in the building frame without plainer levels.
+// Each range is small enough to be culled and shadowed by itself, unless one
+// piece alone is larger.
+struct Interior {
+    static constexpr float Span = 7;             // Between the middles of its pieces, in metres.
+    static constexpr uint32_t Triangles = 2500;
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<Range> ranges;
+};
+inline constexpr int32_t Wells = -1;
+// Of a storey up to its ceiling, out of the pieces of the whole building; or of
+// `Wells`, the stairwells of every storey, which people see up and down through
+// however few storeys are open.
+Interior interior(const Library&, const Building&, std::span<const Instance> whole, int32_t storey);
+// What people bump into on a storey, the outside included, in the building frame.
+struct Solid {
+    std::vector<glm::vec3> points;
+    std::vector<uint32_t> triangles;
+};
+Solid solid(const Library&, std::span<const Instance>, int32_t storey);
+
 // A plain block with rows of windows, for plots no generator fills yet. It
 // stands about the origin with its front towards +Z. Millimetres.
 struct Mass {
     int32_t width = 0, depth = 0, storeys = 1, storey = 3000;
     int32_t bay = 3000, window = 1500, sill = 900, head = 2400; // Heights of the window from each floor.
     int32_t footing = 100;
+    // A shut door in the middle of its front, which looks towards +Z: two steel
+    // leaves, or a roller shutter from three metres on. None if 0.
+    int32_t door = 0;
 };
 Instance mass(Library&, const Mass&);
 
