@@ -194,6 +194,26 @@ int Database::searchAll(const Feature& query, uint32_t tags, float& best, bool t
     return found;
 }
 
+int Database::begin(const Path& path, uint32_t tags, bool travelling) const {
+    int found = -1;
+    float best = std::numeric_limits<float>::max();
+    for (const auto& r : ranges) {
+        if (!(r.tags & tags) || (travelling && !r.travels) || !r.count) continue;
+        const Feature wanted = query(r.first, path);
+        for (uint32_t i = r.first; i < r.first + r.count; ++i) {
+            // The feet come first, then the hips' velocity with their bob at 13.
+            float sum = 0;
+            for (size_t c = 12; c < FeatureCount; ++c)
+                if (c != 13) sum += (wanted[c] - features[i][c]) * (wanted[c] - features[i][c]);
+            if (sum < best) {
+                best = sum;
+                found = int(i);
+            }
+        }
+    }
+    return found;
+}
+
 int Database::search(const Feature& query, uint32_t tags, float& best, bool travelling) const {
     // The distance to a box bounds every frame inside it, so most are skipped.
     const auto toBox = [&](const Box& b) {
@@ -297,8 +317,11 @@ void Player::update(const Library& library, const Database& database, const Path
         const float here = stay ? database.cost(query, current) : std::numeric_limits<float>::max();
         const float loyalty = sinceJump < settings.minimumStay ? .5f : settings.loyalty;
         float best = stay ? here * (1 - loyalty) : here;
-        int found = database.search(query, tags, best, travelling);
-        if (found < 0 && !stay) found = database.search(query, tags, best); // Nothing of this kind travels.
+        const auto look = [&](bool moving) {
+            return first ? database.begin(path, tags, moving) : database.search(query, tags, best, moving);
+        };
+        int found = look(travelling);
+        if (found < 0 && !stay) found = look(false); // Nothing of this kind travels.
         // A frame a few steps along the same clip is where playback is going anyway.
         const bool nearby = !first && found >= 0 && library.clipOf(uint32_t(found)) == playing &&
                             std::abs(found - int(current)) < int(rate * .2f);

@@ -23,12 +23,18 @@ Recording readBvh(std::string_view text, float metres);
 // A-pose body with a T-pose recording. `side` and `sourceSide`, axes in the two
 // rest poses such as the hinge of an elbow, also settle the limb's roll. Without
 // `aim` the two rest poses are taken to mean the same posture. Target joints
-// left out keep their rest rotation.
+// left out keep their rest rotation. `stance` is how the source joint is turned
+// when the source stands the way the target rests: a person's spine is curved,
+// and a recording that rests in a straight line has that curve in every frame.
 struct BonePair {
     std::string target, source;
     std::string aim, sourceAim;
     Vec3 side, sourceSide;
+    Quat stance;
 };
+// The average turn of a joint between two times, seen from straight ahead of
+// the first joint. For `stance`, over seconds in which the person just stands.
+Quat averageTurn(const Recording&, std::string_view joint, float begin, float end);
 
 class Retarget {
 public:

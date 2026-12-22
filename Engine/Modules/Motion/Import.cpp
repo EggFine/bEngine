@@ -147,6 +147,27 @@ Recording readBvh(std::string_view text, float metres) {
     return r;
 }
 
+Quat averageTurn(const Recording& recording, std::string_view joint, float begin, float end) {
+    const auto& skeleton = recording.skeleton;
+    std::vector<int> chain;
+    for (int j = required(skeleton, std::string(joint)); j >= 0; j = skeleton.joints[size_t(j)].parent) chain.push_back(j);
+    Quat sum{0, 0, 0, 0}, first;
+    const size_t low = size_t(std::max(0.f, begin * recording.rate));
+    const size_t high = std::min(recording.poses.size(), size_t(std::max(0.f, end * recording.rate)) + 1);
+    for (size_t i = low; i < high; ++i) {
+        const auto& pose = recording.poses[i];
+        const Vec3 ahead = rotate(pose.rotation[0], {0, 0, 1});
+        Quat q = yawRotation(-yawOf(normalize(Vec3{ahead.x, 0, ahead.z}, {0, 0, 1})));
+        for (size_t k = chain.size(); k-- > 0;) q = q * pose.rotation[size_t(chain[k])];
+        if (i == low) first = q;
+        // A rotation and its negative are the same: keep to one side when adding up.
+        const float side = q.x * first.x + q.y * first.y + q.z * first.z + q.w * first.w < 0 ? -1.f : 1.f;
+        sum = {sum.x + q.x * side, sum.y + q.y * side, sum.z + q.z * side, sum.w + q.w * side};
+    }
+    if (low >= high) throw std::runtime_error("No frames to average in the recording");
+    return normalize(sum);
+}
+
 Retarget::Retarget(const Skeleton& source, const Skeleton& target, std::span<const BonePair> pairs)
     : from(source), to(target), links(target.size()) {
     // Leg length: the longest drop from the pelvis to any driven joint, in both rest poses.
@@ -168,6 +189,7 @@ Retarget::Retarget(const Skeleton& source, const Skeleton& target, std::span<con
                 link.align = axisAngle(along, roll) * link.align;
             }
         }
+        link.align = inverse(pair.stance) * link.align;
         const float drop = restPosition(from, 0).y - restPosition(from, s).y;
         if (drop > legFrom) {
             legFrom = drop;

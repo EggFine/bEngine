@@ -40,6 +40,8 @@ public:
     // `best` starts as the cost to beat. Returns -1 when nothing beats it.
     // With `travelling`, only frames that get somewhere count.
     int search(const Feature& query, uint32_t tags, float& best, bool travelling = false) const;
+    // The frame that goes `path` best, whatever its pose: for a body with nothing to go on from.
+    int begin(const Path& path, uint32_t tags, bool travelling = false) const;
     int searchAll(const Feature& query, uint32_t tags, float& best, bool travelling = false) const; // Every frame in turn, for checking.
     bool travels(uint32_t frame) const { return length(leads[frame]) > .15f; }
     float cost(const Feature& query, uint32_t frame) const;

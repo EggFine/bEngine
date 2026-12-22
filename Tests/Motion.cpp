@@ -190,6 +190,22 @@ void testImport() {
         check(arm.x > .999f && finger.x < -.999f, "The A-pose does not open to the recording's T-pose");
         check(rotate(p.rotation[size_t(body.find("hand_l"))], {0, 0, 1}).z > .999f, "The hand rolls");
     }
+    {
+        // Someone whose back is always bent looks upright once that is known to be how they stand.
+        auto recording = readBvh(figure({.seconds = 1}), .01f);
+        Pose still;
+        still.rotation[0] = yawRotation(.9f);
+        still.rotation[size_t(recording.skeleton.find("Chest"))] = axisAngle({1, 0, 0}, .3f);
+        std::ranges::fill(recording.poses, still);
+        auto links = pairs();
+        for (auto& link : links)
+            if (link.source == "Chest") link.stance = averageTurn(recording, "Chest", 0, 1);
+        const auto spine = size_t(body.find("spine"));
+        const auto turned = [&](std::span<const BonePair> with) {
+            return angleBetween(Retarget(recording.skeleton, body, with).apply(still).rotation[spine], {});
+        };
+        check(turned(links) < 2e-3f && turned(pairs()) > .29f, "The way a person stands is not taken out");
+    }
     place(body, a.pose, p);
     check(p.position[size_t(body.find("hand_l"))].y < p.position[size_t(body.find("elbow_l"))].y - .1f &&
               p.position[size_t(body.find("hand_l"))].x > .1f, "Arms from a T-pose recording do not hang");
