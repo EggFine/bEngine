@@ -4,8 +4,10 @@
 namespace be::character {
 namespace {
 constexpr float Radius=.135f;
+// Boxes, chairs and what is being carried do not push the camera: only what is larger, in metres.
+constexpr float Small=1;
 // How much of the way is free.
-float reach(const Motor& world,glm::vec3 from,glm::vec3 way,float r=Radius){return world.sweep(from,from+way,r).fraction;}
+float reach(const Motor& world,glm::vec3 from,glm::vec3 way,float r=Radius){return world.sweep(from,from+way,r,Small).fraction;}
 // As far as it is free, but for a finger's breadth, so that the next sweep does not start in the wall.
 glm::vec3 along(const Motor& world,glm::vec3 from,glm::vec3 way){
     const float whole=glm::length(way);
@@ -17,13 +19,13 @@ glm::vec3 along(const Motor& world,glm::vec3 from,glm::vec3 way){
 // many of seven lines from the head pass, or none when the eye would touch something.
 // Two at least for a narrow thing right before the eye, with free sight beside it.
 int sight(const Motor& world,glm::vec3 from,glm::vec3 eye,glm::vec3 right){
-    if(world.sweep(eye,eye+glm::vec3(0,.02f,0),Radius).fraction<1)return 0;
+    if(world.sweep(eye,eye+glm::vec3(0,.02f,0),Radius,Small).fraction<1)return 0;
     int seen=0;
     for(const glm::vec2 o:{glm::vec2(0,0),glm::vec2(.17f,0),glm::vec2(-.17f,0),glm::vec2(0,.15f),glm::vec2(0,-.25f),glm::vec2(.09f,-.1f),glm::vec2(-.09f,-.1f)}){
         const auto at=from+right*o.x+glm::vec3(0,o.y,0);
-        seen+=world.sweep(at,eye,.012f).fraction>=1;
+        seen+=world.sweep(at,eye,.012f,Small).fraction>=1;
     }
-    if(seen<2&&world.sweep(from,eye+right*.32f,.012f).fraction>=1&&world.sweep(from,eye-right*.32f,.012f).fraction>=1)seen=2;
+    if(seen<2&&world.sweep(from,eye+right*.32f,.012f,Small).fraction>=1&&world.sweep(from,eye-right*.32f,.012f,Small).fraction>=1)seen=2;
     return seen;
 }
 }
