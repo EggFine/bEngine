@@ -30,6 +30,8 @@ struct Unit {
     int32_t width = 0, height = 0, depth = 0;
 };
 inline constexpr Unit Large{900, 700, 340}, Small{800, 560, 300};
+// What the shops sold over the years: three for a bedroom, and three for a living room.
+inline constexpr Unit Sold[] = {{720, 480, 260}, {780, 540, 280}, Small, {860, 620, 320}, Large, {940, 780, 360}};
 inline constexpr int32_t Bracket = 90; // Between a unit and its wall.
 
 // What the household is like, from its own seed.
@@ -38,6 +40,8 @@ struct Taste {
     bool grilles = false, cages = false, awnings = false, rack = false;
     bool enclosed = false, barred = false;
     int32_t units = 0;
+    bool alike = false, spare = false; // All bought at once; an old one still hangs where a new one came.
+    int32_t model = 0;
     int32_t lower = 0, higher = 0; // By how much its fitters missed the neighbours' height, for units and for awnings.
 };
 
@@ -49,6 +53,9 @@ Taste taste(const Building& b, const Manner& m, const Household& h, det::Rng& rn
     // Every household had its own fitters, and none of them brought a level.
     det::Rng hands(det::child(h.seed, 0x0e9));
     t.lower = 20 * hands.range(0, 7), t.higher = 20 * hands.range(0, 6);
+    det::Rng shop(det::child(h.seed, 0x0ea));
+    t.alike = shop.chance(1, 2), t.spare = !vacant && !tower && shop.chance(1, 8), t.model = shop.range(0, 2);
+    const uint32_t means = shop.below(100);
     if (b.kind == Kind::Office) {
         // The windows are the landlord's. In a building without a plant of its
         // own every firm hangs up its own units, and bars where burglars reach.
@@ -70,6 +77,8 @@ Taste taste(const Building& b, const Manner& m, const Household& h, det::Rng& rn
     t.awning = uint8_t(rng.chance(1, 4) ? style::Arched : style::Pitched);
     t.rack = !tower && !vacant && rng.chance(3, 5);
     t.units = vacant ? rng.range(0, 1) : rng.range(1, tower ? 3 : 2) + (h.occupants.members >= 4 ? 1 : 0);
+    // Some made do with fans, and some cooled every room.
+    if (!vacant) t.units = means < 11 ? 0 : t.units + (means >= 88);
     return t;
 }
 
@@ -169,7 +178,7 @@ struct Dresser {
 
     // An outdoor unit for the room, near its window: under it, beside it, or
     // high up on the ground floor, where people walk past.
-    bool unit(int32_t floor, int32_t room, const Unit& u, det::Rng& at) {
+    bool unit(int32_t floor, int32_t room, const Unit& u, int32_t lower, det::Rng& at) {
         const Floor& f = b.floors[size_t(floor)];
         std::vector<Fitting> spots;
         const uint8_t stand = manner.ledges ? style::Louvre : style::Bracket;
@@ -182,7 +191,7 @@ struct Dresser {
         };
         // At the household's own height first, then wherever there is room. On
         // an architect's ledges they all stand level.
-        for (int32_t off = manner.ledges ? 0 : t.lower; ; off = 0) {
+        for (int32_t off = lower; ; off = 0) {
             for (const Opening& o : openings) {
                 if (o.face.floor != floor || o.face.room != room || o.balcony >= 0) continue;
                 const int32_t low = o.sill - 200 - u.height - off, middle = (o.from + o.to - u.width) / 2;
@@ -212,7 +221,7 @@ struct Dresser {
                 x.host = Host::Balcony, x.source = i;
                 const int32_t a = (k.from + k.to - u.width) / 2;
                 x.box = k.box(a, a + u.width, 0, Bracket + u.depth);
-                x.bottom = f.elevation + 100 + (manner.ledges ? 0 : t.lower), x.top = x.bottom + u.height;
+                x.bottom = f.elevation + 100 + lower, x.top = x.bottom + u.height;
                 spots.push_back(x);
             }
         }
@@ -236,13 +245,25 @@ struct Dresser {
         }
         // The largest bedroom first, then the living room, then the rest.
         std::ranges::stable_sort(rooms, std::greater{}, [](const Want& w) { return w.area + (w.type == RoomType::Bedroom ? 6'000'000 : 0); });
+        bool spared = false;
         // An architect draws a ledge for every room; what stands on it nobody sees.
         int32_t left = manner.ledges ? int32_t(rooms.size()) : t.units + (t.units ? int32_t(rooms.size()) / 5 : 0);
         for (const Want& w : rooms) {
             if (left <= 0) break;
             // On ledges every storey's unit stands in the same place.
             det::Rng at(manner.ledges ? det::child(manner.seed, uint64_t(w.at.room)) : det::child(home.seed, uint64_t(0x0e2 + w.at.floor * 64 + w.at.room)));
-            left -= unit(w.at.floor, w.at.room, w.type == RoomType::Bedroom ? Small : Large, at);
+            const bool bedroom = w.type == RoomType::Bedroom;
+            const Unit& usual = bedroom ? Small : Large;
+            if (manner.ledges) {
+                left -= unit(w.at.floor, w.at.room, usual, 0, at);
+                continue;
+            }
+            det::Rng own(det::child(home.seed, uint64_t(0x0ea00 + w.at.floor * 64 + w.at.room)));
+            const int32_t model = own.range(0, 2), lower = std::max(0, t.lower + 20 * own.range(-3, 3));
+            if (!unit(w.at.floor, w.at.room, Sold[(bedroom ? 0 : 3) + (t.alike ? t.model : model)], lower, at) &&
+                !unit(w.at.floor, w.at.room, usual, lower, at)) continue;
+            --left;
+            if (t.spare && !spared) spared = unit(w.at.floor, w.at.room, Sold[own.range(0, 2)], lower + 20 * own.range(0, 4), at);
         }
     }
 

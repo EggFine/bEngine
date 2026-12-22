@@ -145,7 +145,10 @@ void pipes(Builder& b, const Unit& u, bool cut, int sides) {
         for (auto p = line.begin(); p + 1 != line.end(); ++p) b.rod(Surface::Pipe, *p, *(p + 1), .027f, sides, true);
     };
     if (cut) run({{x, u.h + .12f, .03f}, {x, .3f, .03f}, {x + .05f, .02f, .07f}, {x - .06f, -.12f, .16f}}); // It dangles.
-    else if (u.brand == 1) run({{x - .07f, .14f, u.z0 + .06f}, {x + .02f, -.1f, .06f}, {x + .17f, -.13f, .03f}, {x + .22f, .2f, .03f}, {x + .06f, u.h + .16f, .03f}});
+    // Every size was hung by somebody else.
+    else if (const int way = (u.brand + int(std::lround(u.w * 50))) % 3; way == 2)
+        run({{x - .07f, .14f, u.z0 + .06f}, {x + .01f, -.05f, .06f}, {x - .14f, -.3f, .05f}, {x + .09f, -.35f, .04f}, {x + .15f, .08f, .03f}, {x + .02f, u.h + .2f, .03f}});
+    else if (way == 1) run({{x - .07f, .14f, u.z0 + .06f}, {x + .02f, -.1f, .06f}, {x + .17f, -.13f, .03f}, {x + .22f, .2f, .03f}, {x + .06f, u.h + .16f, .03f}});
     else run({{x - .07f, .14f, u.z0 + .06f}, {x, .13f, .03f}, {x, u.h + .12f, .03f}});
 }
 
