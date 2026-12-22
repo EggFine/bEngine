@@ -386,7 +386,7 @@ uint32_t spanShape(Library& library, const SpanMake& m) {
         for (int level = 0; level < 3; ++level) {
             if (level) b.plainer(level == 1 ? Near : Far);
             b.tint = rubber.tint;
-            const int parts = std::max(3, std::min(18, m.length / 2200 + 3) >> level);
+            const int parts = std::max(3, std::min(8, m.length / 5000 + 3) >> level);
             for (size_t w = 0; w < from.size(); ++w) {
                 // No two of them were ever pulled equally tight.
                 const float sag = metres(m.sag) * (1 + .13f * float(w * 5 % 7) / 7);
@@ -395,9 +395,9 @@ uint32_t spanShape(Library& library, const SpanMake& m) {
                     return from[w] + to * t - V(0, 4 * sag * t * (1 - t), 0);
                 };
                 for (int k = 0; k < parts; ++k) {
-                    if (level < 2) { b.rod(rubber.surface, at(k), at(k + 1), radius * (level ? 1.4f : 1.f), level ? 3 : 4); continue; }
-                    // Far away a ribbon on edge, thick enough not to flicker.
-                    const V p = at(k), q = at(k + 1), up{0, radius * 2, 0}, right = glm::normalize(q - p);
+                    if (!level) { b.rod(rubber.surface, at(k), at(k + 1), radius, 3); continue; }
+                    // Farther off a ribbon on edge, thick enough not to flicker.
+                    const V p = at(k), q = at(k + 1), up{0, radius * (level > 1 ? 2 : 1.2f), 0}, right = glm::normalize(q - p);
                     b.face(rubber.surface, p - up, q - up, q + up, p + up, right);
                     b.face(rubber.surface, q - up, p - up, p + up, q + up, -right);
                 }
