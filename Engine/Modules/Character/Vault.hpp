@@ -4,7 +4,8 @@
 #include <cstddef>
 #include <optional>
 // The way over something low with ground behind it: a window sill, a garden wall, a
-// railing, a counter or a table. The body passes above it as low as a crouched one.
+// railing, a counter or a table. The body passes above it as low as a crouched one. Out of
+// a window it may also end on a ledge as high as the sill.
 namespace be::character {
 class Motor;
 struct Vault {
@@ -29,8 +30,13 @@ struct Vault {
 };
 struct VaultLimits {
     float lowest=.42f,highest=1.28f; // Of the top above the feet, on an adult.
+    float pull=0;                    // The same for who gets up there by the arms first, from standing. None if lower.
     float deepest=1.05f;             // From edge to edge.
     float drop=3.f;                  // From the top to the ground behind.
+    // Further down nobody means to go but to get away, and the body falls the rest. As deep
+    // as `fall` through a window, that is with a wall again above the opening, and as deep as
+    // `leap` over what has the sky above, though never at a run. There must be ground.
+    float fall=0,leap=0;
     float slowness=1;                // Times as long as a fit person takes.
 };
 // Looks ahead of someone whose feet are at `feet` for something to go over, and

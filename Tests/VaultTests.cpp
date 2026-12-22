@@ -47,6 +47,13 @@ int main(){
     check(!over(window(.45f,.9f)),"not through a narrow one");
     check(!over(window(1.2f,.9f,1.8f)),"nor a low one");
     check(!over(window(1.2f,1.5f)),"nor over a high sill");
+    VaultLimits strong;strong.pull=1.8f;
+    const auto up=over(window(1.2f,1.65f,2.9f),0,{0,0,-.3f},0,strong);
+    check(up&&!up->running&&sound(*up,1.65f)&&up->seconds()>1.5f,"unless somebody pulls up to it",up?up->seconds():0);
+    auto canopy=window(1.2f,.9f);
+    canopy.push_back(block({-3,.8f,-2.f},{3,.9f,-1.24f}));
+    const auto ledge=over(canopy);
+    check(ledge&&!ledge->falls&&std::abs(ledge->at(ledge->seconds()).y-.9f)<.03f&&ledge->at(ledge->seconds()).z<-1.5f,"out onto a ledge",ledge?ledge->at(ledge->seconds()).y:0);
     const auto skew=over(window(2.4f,.9f),0,{0,0,-.4f},.4f);
     check(skew&&std::abs(skew->heading)<.06f,"straight over, come at an angle",skew?skew->heading:9);
     const auto rail=over({ground,block({-3,.98f,-1.05f},{3,1.04f,-1.f})});
@@ -56,15 +63,25 @@ int main(){
     check(!over({ground,block({-3,0,-4},{3,.9f,-1.f})}),"no platform, which is climbed");
     check(!over({ground,block({-3,0,-1.24f},{3,.9f,-1.f}),block({-3,0,-3},{3,3,-1.5f})}),"no wall right behind");
     // From a floor above the street.
-    const auto high=[&](float below){
+    const auto high=[&](float below,VaultLimits limits={}){
         auto level=window(1.2f,.9f);
         level[0]=block({-30,-.2f,-1.24f},{30,0,30});
         level.push_back(block({-30,-below-.2f,-30},{30,-below,-1.24f}));
-        return over(level);
+        return over(level,0,{0,0,-.3f},0,limits);
     };
     const auto down=high(1.6f);
     check(down&&down->falls&&std::abs(down->drop-2.5f)<.03f,"a jump down to lower ground",down?down->drop:0);
     check(!high(3.3f),"never out of the first floor");
+    VaultLimits bold;bold.fall=40;bold.leap=8;
+    const auto far=high(10,bold);
+    check(far&&far->falls&&std::abs(far->drop-10.9f)<.05f&&far->at(far->seconds()).y>0,"unless that is allowed",far?far->drop:0);
+    check(!high(60,bold),"nor where no ground is in reach");
+    const auto roof=[&](float below,float speed){
+        const std::vector<Box> level{block({-30,-.2f,-1.24f},{30,0,30}),block({-3,0,-1.24f},{3,.9f,-1.f}),block({-30,-below-.2f,-30},{30,-below,-1.24f})};
+        return over(level,speed,{0,0,speed>0?.3f:-.3f},0,bold);
+    };
+    check(bool(roof(6,0)),"over a parapet down one floor");
+    check(!roof(6,4.2f)&&!roof(10,0),"but not at a run, nor from high up");
     // The bodies themselves.
     const auto cross=[&](const std::vector<Box>& level,glm::vec2 stick,bool sprint,glm::vec3 from,float& longest){
         Motor m;

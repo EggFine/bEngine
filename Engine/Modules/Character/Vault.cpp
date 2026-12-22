@@ -7,8 +7,9 @@ namespace {
 using glm::vec3;
 constexpr float Wide=.285f,Tall=1.13f; // The crouched body of a motor.
 constexpr float Step=.04f,Probe=.03f;
-// The obstacle along one line: how far ahead its edges are, and its top.
-struct Profile {float near{},far{},top{};};
+// The obstacle along one line: how far ahead its edges are, and its top. Out of a window it
+// may go on as level as a ledge, to stand on.
+struct Profile {float near{},far{},top{};bool window{},ledge{};};
 // The height of what is under a point, or far below when there is nothing.
 float under(const Motor& world,vec3 at,float from,float to,float radius=Probe){
     const vec3 a{at.x,from,at.z};
@@ -32,6 +33,11 @@ std::optional<Profile> measure(const Motor& world,vec3 feet,vec3 forward,float r
     float out=d-Step,in=d;
     for(int i=0;i<4;++i){const float m=.5f*(out+in);(on(top(m))?in:out)=m;}
     p.near=in;p.top=h;
+    const auto covered=[&](float d,float height){
+        const vec3 a=vec3(feet.x,p.top+.3f,feet.z)+forward*d;
+        return world.sweep(a,a+vec3(0,height,0),.05f).fraction<1;
+    };
+    p.window=covered(p.near+.1f,1.65f);
     // On to where it ends. What stands on it counts as part of it.
     for(;;d+=Step){
         if(d-p.near>limits.deepest*stature)return {};
@@ -39,6 +45,8 @@ std::optional<Profile> measure(const Motor& world,vec3 feet,vec3 forward,float r
         if(h>high)return {};
         if(h<p.top-.3f*stature)break;
         p.top=std::max(p.top,h);
+        // Out in the open past the wall, with as much again to stand on.
+        if(p.window&&d-p.near>.1f&&std::abs(top(d+.4f)-p.top)<.1f&&!covered(d,2.6f)){p.far=d;p.ledge=true;return p;}
     }
     out=d-Step;in=d;
     for(int i=0;i<4;++i){const float m=.5f*(out+in);(top(m)<p.top-.3f*stature?in:out)=m;}
@@ -90,7 +98,8 @@ float Vault::over(float time) const {
     const float whole=std::max(.05f,glm::dot(beyond-grip,along));
     return std::clamp(glm::dot(at(time)-grip,along)/whole,0.f,1.f);
 }
-std::optional<Vault> findVault(const Motor& world,vec3 feet,float heading,float speed,float stature,const VaultLimits& limits){
+namespace {
+std::optional<Vault> seek(const Motor& world,vec3 feet,float heading,float speed,float stature,const VaultLimits& limits){
     const auto ahead=[](float a){return vec3(std::sin(a),0,-std::cos(a));};
     const auto aside=[](float a){return vec3(std::cos(a),0,std::sin(a));};
     const bool running=speed>2.6f*stature;
@@ -119,8 +128,9 @@ std::optional<Vault> findVault(const Motor& world,vec3 feet,float heading,float 
         v.grip=place(p->near+.05f,p->top);v.beyond=place(p->far,p->top);
         const float high=p->top+.025f,behind=p->far+r;
         // Stands on whatever is highest under the feet there.
-        const float floor=under(world,place(behind,0),high+.2f,p->top-limits.drop*stature-.1f,.16f);
-        if(floor<p->top-limits.drop*stature||floor>p->top-.25f*stature)continue;
+        const float deepest=std::max(limits.drop*stature,p->window?limits.fall:running?0.f:limits.leap);
+        const float floor=under(world,place(behind,0),high+.2f,p->top-deepest-.1f,.16f);
+        if(floor<p->top-deepest||floor>p->top+(p->ledge?.1f:-.25f*stature))continue;
         v.drop=p->top-floor;
         v.falls=v.drop>1.4f*stature;
         const float rise=p->top-.2f*stature,before=std::min(p->near-r,v.running?1e9f:p->near-r);
@@ -135,7 +145,7 @@ std::optional<Vault> findVault(const Motor& world,vec3 feet,float heading,float 
             const vec3 d=v.way[i]-v.way[i-1];
             const float level=glm::length(glm::vec2(d.x,d.z));
             spans[i]=v.running?std::max(level/pace,std::abs(d.y)/3.4f)
-                              :std::max(level/(i==1?1.6f:1.05f),std::abs(d.y)/(d.y>0?2.3f:2.6f));
+                              :std::max(level/(i==1?1.6f:1.05f),std::abs(d.y)/(d.y<0?2.6f:v.height>1.3f*stature?1.35f:2.3f));
             spans[i]=std::max(spans[i],.05f)*slow;
         }
         for(size_t i=1;i<Vault::Points;++i)v.when[i]=v.when[i-1]+spans[i];
@@ -150,5 +160,12 @@ std::optional<Vault> findVault(const Motor& world,vec3 feet,float heading,float 
         if(fits)return v;
     }
     return {};
+}
+}
+std::optional<Vault> findVault(const Motor& world,vec3 feet,float heading,float speed,float stature,const VaultLimits& limits){
+    if(auto v=seek(world,feet,heading,speed,stature,limits);v||limits.pull<=limits.highest)return v;
+    auto high=limits;
+    high.lowest=limits.highest-.05f;high.highest=limits.pull;
+    return seek(world,feet,heading,0,stature,high);
 }
 }

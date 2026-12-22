@@ -142,6 +142,7 @@ public:
     bool setStature(float scale);
     void setMovement(const Movement&); // May change at any time. Agents are not affected.
     const Movement& movement() const;
+    void setVaults(const VaultLimits&); // What the jump button goes over. Agents are not affected.
     void setStrength(float newtons); // With which the character pushes what moves in a shared world. 250 at first.
     void update(double dt,const Drive&);
     const Motion& state() const;

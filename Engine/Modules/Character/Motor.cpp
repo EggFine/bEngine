@@ -120,6 +120,7 @@ struct Motor::Impl {
     float spin{};                   // Turning speed in rad/s.
     float twist{};                  // How far it has turned since it left the ground.
     Movement ways;
+    VaultLimits vaults;
     double accumulator{};
     float jumpBuffer{},windup{},coyote{},climbSeconds{},climbHeading{};
     float footing{}; // Feet height at the last ground contact. Limits ledges reached mid-air.
@@ -391,13 +392,14 @@ struct Motor::Impl {
             if(windup==0 && !p.crouched && (!airborne||pawn->GetLinearVelocity().GetY()>-4.5f)){
                 // On the move, over whatever there is ground behind. Else up onto it, if that goes.
                 const auto over=[&](float way){
-                    const auto v=airborne?std::nullopt:findVault(*self,p.feet,way,glm::length(horizontal),stature);
+                    const auto v=airborne?std::nullopt:findVault(*self,p.feet,way,glm::length(horizontal),stature,vaults);
                     return v&&begin(*v);
                 };
                 bool mounted=(moving&&over(travel))||mount(travel,floor,airborne);
-                if(!mounted&&!moving&&std::abs(std::remainder(drive.heading-p.facing,6.2831853f))<1.5708f)
-                    mounted=mount(drive.heading,floor,airborne);
+                const bool looks=!moving&&std::abs(std::remainder(drive.heading-p.facing,6.2831853f))<1.5708f;
+                if(!mounted&&looks)mounted=mount(drive.heading,floor,airborne);
                 if(!mounted&&!moving)mounted=over(travel);
+                if(!mounted&&looks)mounted=over(drive.heading);
                 if(mounted)return;
             }
         }
@@ -827,6 +829,7 @@ void Motor::shift(glm::vec3 by){
     for(auto& [key,parts]:x.regions)for(auto& part:parts)part.box.center+=by;
 }
 const Motion& Motor::state() const{return impl->state;}
+void Motor::setVaults(const VaultLimits& limits){impl->vaults=limits;}
 bool Motor::vault(const Vault& v){return impl->begin(v);}
 bool Motor::vaultAgent(int id,const Vault& v){
     auto& x=*impl;
