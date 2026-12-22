@@ -95,12 +95,21 @@ uint32_t rails(Library& library, int32_t length, int32_t height) {
         const uint32_t sides = Builder::Front | Builder::Back | Builder::Top;
         for (const float y : {.1f, .36f, .62f, .88f}) b.box(Surface::Railing, {-l, y * h, -d * .5f}, {l, y * h + .03f, d * .5f}, sides);
         b.box(Surface::Railing, {-l, h - .05f, -d}, {l, h, d}, sides);
+        // One rail as high as all of them.
+        b.same(NearError);
+        b.plainer(FarError);
+        b.box(Surface::Railing, {-l, h - .17f, -d}, {l, h, d}, Builder::Front | Builder::Back);
     });
 }
 
-uint32_t panel(Library& library, int32_t width, int32_t height, Surface surface) {
-    return library.shape({PanelPiece, width, height, int32_t(surface)}, [&](Builder& b) {
-        b.quad(surface, {-metres(width) * .5f, 0, 0}, {1, 0, 0}, {0, 1, 0}, metres(width), metres(height));
+uint32_t panel(Library& library, int32_t width, int32_t height, Surface surface, int32_t wall) {
+    return library.shape({PanelPiece, width, height, int32_t(surface), wall}, [&](Builder& b) {
+        const auto sheet = [&](float z) { b.quad(surface, {-metres(width) * .5f, 0, z}, {1, 0, 0}, {0, 1, 0}, metres(width), metres(height)); };
+        sheet(0);
+        if (!wall) return;
+        b.same(NearError);
+        b.plainer(FarError);
+        sheet(metres(wall) * .5f + Lifted);
     });
 }
 
@@ -121,7 +130,7 @@ uint32_t shutter(Library& library, uint8_t kind, int32_t width, int32_t height, 
         // lower edge hangs; past the gap the shop is dark.
         const float open = kind == style::Down ? 0 : kind == style::Stuck ? std::min(1.25f, h * .45f) : h - .35f, back = -t + .03f, bulge = .025f;
         for (int level = 0; level < 2; ++level) {
-            if (level) b.plainer(.045f);
+            if (level) b.plainer(NearError);
             const int slats = level ? 1 : std::max(1, int((h - open) / .1f));
             const float pitch = (h - open) / float(slats), out = level ? 0 : bulge;
             // Each slat bulges out over the one below.
@@ -136,6 +145,9 @@ uint32_t shutter(Library& library, uint8_t kind, int32_t width, int32_t height, 
             b.box(Surface::Shutter, {-w, open, back - .02f}, {w, open + .08f, back + bulge + .015f});
             for (const float s : {-1.f, 1.f}) b.box(Surface::Shutter, {s * w - .04f, 0, back - .02f}, {s * w + .04f, h, back + bulge + .03f}, Builder::Left | Builder::Right | Builder::Front);
         }
+        b.plainer(FarError);
+        b.quad(Surface::Shutter, {-w, open, t + Lifted}, X, Y, 2 * w, h - open);
+        if (open > 0) b.quad(Surface::Pane, {-w, 0, t + Lifted}, X, Y, 2 * w, open);
     });
 }
 

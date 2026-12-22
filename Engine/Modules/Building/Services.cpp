@@ -118,9 +118,11 @@ void canopies(Fitter& fitter, const Manner& m) {
 // between the arcade and the windows upstairs.
 void signs(Fitter& fitter, const Manner& m) {
     const Building& b = fitter.building;
-    det::Rng rng(det::child(m.seed, 0x0e6));
+    det::Rng rng(det::child(m.seed, 0x0e6)), brush(det::child(m.seed, 0x0e8));
     Fitting x;
-    x.type = Fixture::Signboard;
+    x.type = Fixture::Signboard, x.style = uint8_t(brush.below(style::Boards));
+    // No two boards next to each other look alike.
+    const auto repaint = [&] { x.style = uint8_t((x.style + 1 + brush.below(style::Boards - 1)) % style::Boards); };
     for (const Component& c : fitter.shutters()) {
         const Floor& f = b.floors[size_t(c.floor)];
         const Face k = shopfront(b, c);
@@ -142,6 +144,7 @@ void signs(Fitter& fitter, const Manner& m) {
             x.bottom = bottom, x.top = std::min(bottom + high, limit);
             if (!(arcade && x.top > ceiling) && fitter.put(x)) break;
         }
+        repaint();
     }
     if (b.kind != Kind::Shophouse || fitter.shutters().empty() || b.floors.size() < 2 || rng.chance(1, 4)) return;
     const Floor& up = b.floors[size_t(b.ground) + 1];
@@ -153,7 +156,7 @@ void signs(Fitter& fitter, const Manner& m) {
         x.host = Host::Wall, x.floor = b.ground + 1, x.source = k.wall, x.facing = k.out;
         x.box = k.box(k.from + 250, k.to - 250, 0, 160);
         x.bottom = up.elevation + 20, x.top = std::min(x.bottom + 700, sill - 120);
-        if (x.top - x.bottom >= 350) fitter.put(x);
+        if (x.top - x.bottom >= 350) fitter.put(x), repaint();
     }
 }
 

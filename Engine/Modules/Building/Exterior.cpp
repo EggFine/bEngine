@@ -1,6 +1,7 @@
 #include "Modules/Building/Facade.hpp"
 
 #include <algorithm>
+#include <utility>
 
 // What each household did to its own part of the outside. Everything stays
 // within its storey, so neighbours above and below never get in each other's way.
@@ -36,6 +37,7 @@ struct Taste {
     bool grilles = false, cages = false, awnings = false, rack = false;
     bool enclosed = false, barred = false;
     int32_t units = 0;
+    int32_t lower = 0, higher = 0; // By how much its fitters missed the neighbours' height, for units and for awnings.
 };
 
 Taste taste(const Building& b, const Manner& m, const Household& h, det::Rng& rng) {
@@ -43,6 +45,9 @@ Taste taste(const Building& b, const Manner& m, const Household& h, det::Rng& rn
     const int32_t storey = h.floor - b.ground, last = int32_t(b.floors.size()) - 1 - h.floor;
     const bool vacant = h.occupants.archetype == Archetype::Vacant, tower = b.kind == Kind::Tower;
     const bool old = b.kind == Kind::WalkUp;
+    // Every household had its own fitters, and none of them brought a level.
+    det::Rng hands(det::child(h.seed, 0x0e9));
+    t.lower = 20 * hands.range(0, 7), t.higher = 20 * hands.range(0, 6);
     if (b.kind == Kind::Office) {
         // The windows are the landlord's. In a building without a plant of its
         // own every firm hangs up its own units, and bars where burglars reach.
@@ -175,18 +180,23 @@ struct Dresser {
             x.bottom = bottom, x.top = bottom + u.height;
             if (x.top < f.elevation + f.height - SlabThickness) spots.push_back(x);
         };
-        for (const Opening& o : openings) {
-            if (o.face.floor != floor || o.face.room != room || o.balcony >= 0) continue;
-            const int32_t low = o.sill - 200 - u.height, middle = (o.from + o.to - u.width) / 2;
-            for (const int32_t bottom : {low, low - 100})
-                for (const int32_t a : {middle, o.from, o.to - u.width}) spot(o.face, a, bottom);
-            for (const int32_t bottom : {o.sill - 100, o.sill + 300, f.elevation + Headroom})
-                for (const int32_t a : {o.from - u.width - 160, o.to + 160}) spot(o.face, a, bottom);
+        // At the household's own height first, then wherever there is room. On
+        // an architect's ledges they all stand level.
+        for (int32_t off = manner.ledges ? 0 : t.lower; ; off = 0) {
+            for (const Opening& o : openings) {
+                if (o.face.floor != floor || o.face.room != room || o.balcony >= 0) continue;
+                const int32_t low = o.sill - 200 - u.height - off, middle = (o.from + o.to - u.width) / 2;
+                for (const int32_t bottom : {low, low - 100})
+                    for (const int32_t a : {middle, o.from, o.to - u.width}) spot(o.face, a, bottom);
+                for (const int32_t bottom : {o.sill - 100 - off, o.sill + 300 - off, f.elevation + Headroom + off})
+                    for (const int32_t a : {o.from - u.width - 160, o.to + 160}) spot(o.face, a, bottom);
+            }
+            for (const Face& k : fitter.walls(floor))
+                if (k.room == room)
+                    for (const int32_t bottom : {f.elevation + 300 + off, f.elevation + Headroom + off})
+                        for (const int32_t a : {k.from + 200, k.to - 200 - u.width}) spot(k, a, bottom);
+            if (!off) break;
         }
-        for (const Face& k : fitter.walls(floor))
-            if (k.room == room)
-                for (const int32_t bottom : {f.elevation + 300, f.elevation + Headroom})
-                    for (const int32_t a : {k.from + 200, k.to - 200 - u.width}) spot(k, a, bottom);
         // Off the end of the room's own balcony.
         for (int32_t i = 0; i < int32_t(f.balconies.size()); ++i) {
             const Balcony& c = f.balconies[size_t(i)];
@@ -202,7 +212,7 @@ struct Dresser {
                 x.host = Host::Balcony, x.source = i;
                 const int32_t a = (k.from + k.to - u.width) / 2;
                 x.box = k.box(a, a + u.width, 0, Bracket + u.depth);
-                x.bottom = f.elevation + 100, x.top = x.bottom + u.height;
+                x.bottom = f.elevation + 100 + (manner.ledges ? 0 : t.lower), x.top = x.bottom + u.height;
                 spots.push_back(x);
             }
         }
@@ -243,9 +253,9 @@ struct Dresser {
             if (o.balcony >= 0) continue;
             if (t.awnings && o.room != RoomType::Bath) {
                 Fitting x = over(o, Fixture::Awning, t.awning);
-                for (const int32_t reach : {650, 450}) {
+                for (const auto& [reach, off] : {std::pair{650, t.higher}, std::pair{450, t.higher}, std::pair{650, 0}, std::pair{450, 0}}) {
                     x.box = o.face.box(std::max(o.from - 150, o.face.from + 20), std::min(o.to + 150, o.face.to - 20), 0, reach);
-                    x.bottom = o.head + (t.grilles ? 100 : 40), x.top = std::min(x.bottom + 260, b.floors[size_t(o.face.floor)].elevation + b.floors[size_t(o.face.floor)].height + 40);
+                    x.bottom = o.head + (t.grilles ? 100 : 40) + off, x.top = std::min(x.bottom + 260, b.floors[size_t(o.face.floor)].elevation + b.floors[size_t(o.face.floor)].height + 40);
                     if (x.top - x.bottom >= 160 && fitter.put(x)) break;
                 }
             }

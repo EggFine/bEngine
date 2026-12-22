@@ -10,7 +10,6 @@ namespace {
 
 const glm::vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
 enum Kind : int32_t { UnitPiece = 80, LedgePiece, RackPiece, PipePiece, SignPiece, HeadPiece, TankPiece, SolarPiece, CoolingPiece };
-inline constexpr float NearError = .045f, FarError = .11f;
 inline constexpr uint32_t Upright = Builder::Left | Builder::Right | Builder::Front | Builder::Back;
 
 // A flat round plate facing +Z.
@@ -60,14 +59,16 @@ uint32_t unit(Library& library, uint8_t kind, int32_t width, int32_t height, int
             b.plainer(NearError);
             casing(b, w, h, gap, d - gap, 1);
             b.quad(Surface::Pipe, {w * .5f + .022f, .12f, .05f}, X, Y, .056f, h);
+            b.plainer(BarError);
+            b.box(Surface::Appliance, {-w * .5f, .03f, gap}, {w * .5f, h, d}, Builder::Left | Builder::Right | Builder::Front);
         });
     return library.shape({LedgePiece, width, height, depth}, [&](Builder& b) {
         // A concrete ledge with a screen of slats before the unit.
         b.solid = false;
         b.box(Surface::Concrete, {-w * .5f, -.02f, 0}, {w * .5f, .06f, d}, Builder::All & ~uint32_t(Builder::Back));
-        for (int level = 0; level < 3; ++level) {
+        for (int level = 0; level < 2; ++level) {
             if (level) {
-                b.plainer(level == 1 ? NearError : FarError);
+                b.plainer(NearError);
                 b.quad(Surface::Concrete, {-w * .5f, -.02f, d}, X, Y, w, .08f);
             } else {
                 for (const float s : {-1.f, 1.f}) b.box(Surface::WindowFrame, {s * w * .5f - (s > 0 ? .03f : 0), .06f, d - .03f}, {s * w * .5f + (s < 0 ? .03f : 0), h, d});
@@ -83,6 +84,11 @@ uint32_t unit(Library& library, uint8_t kind, int32_t width, int32_t height, int
                 b.quad(Surface::WindowFrame, {-w * .5f, y, 0}, Z, Y, d, high);
             }
         }
+        // The slats in one sheet, and what shows between them in another.
+        b.plainer(BarError);
+        const float part = h * .38f;
+        b.quad(Surface::Appliance, {-w * .5f, h - part, d}, X, Y, w, part);
+        b.box(Surface::WindowFrame, {-w * .5f, 0, 0}, {w * .5f, h - part, d}, Builder::Left | Builder::Right | Builder::Front);
     });
 }
 
@@ -92,6 +98,11 @@ uint32_t rack(Library& library, int32_t width, int32_t depth, int32_t height) {
         b.solid = false;
         for (const float s : {-1.f, 1.f}) b.box(Surface::Grille, {s * (w - .1f) - .012f, h - .05f, 0}, {s * (w - .1f) + .012f, h - .02f, d});
         for (const float z : {.4f, .7f, .97f}) b.rod(Surface::Steel, {-w, h - .01f, d * z}, {w, h - .01f, d * z}, .013f, 5, true);
+        // Only the poles, seen from the street or from below.
+        b.plainer(NearError);
+        for (const float z : {.4f, .7f, .97f}) b.box(Surface::Steel, {-w, h - .023f, d * z - .012f}, {w, h + .003f, d * z + .012f}, Builder::Front | Builder::Bottom);
+        b.plainer(BarError);
+        b.quad(Surface::Steel, {-w, h - .04f, d * .7f}, X, Y, w * 2, .05f);
     });
 }
 
@@ -105,17 +116,29 @@ uint32_t pipe(Library& library, int32_t width, int32_t height) {
         b.box(Surface::Grille, {-r - .012f, h * .62f, 0}, {r + .012f, h * .62f + .03f, z + r + .004f});
         b.plainer(NearError);
         b.rod(Surface::Pipe, {0, 0, z}, {0, h, z}, r * 1.06f, 4);
+        b.plainer(BarError);
+        b.quad(Surface::Pipe, {-r, 0, z}, X, Y, r * 2, h);
     });
 }
 
-uint32_t sign(Library& library, int32_t width, int32_t height, int32_t depth) {
-    return library.shape({SignPiece, width, height, depth}, [&](Builder& b) {
+uint32_t sign(Library& library, uint8_t kind, int32_t width, int32_t height, int32_t depth) {
+    return library.shape({SignPiece, kind, width, height, depth}, [&](Builder& b) {
         const float w = metres(width) * .5f, h = metres(height), d = metres(depth), f = .04f;
+        // The paint of each style, on a white board. By now all of it has faded.
+        static constexpr glm::vec3 paints[style::Boards] = {{.82f, .15f, .10f}, {.10f, .25f, .55f}, {.13f, .38f, .24f}, {.95f, .88f, .70f}, {.90f, .58f, .12f}, {.30f, .20f, .14f}};
+        const glm::vec3 paint = paints[kind % style::Boards];
         b.solid = false;
+        b.tint = paint;
         b.box(Surface::Signboard, {-w + f, f, 0}, {w - f, h - f, d - .015f}, Builder::Front);
+        b.tint = glm::vec3(1);
         b.box(Surface::WindowFrame, {-w, 0, 0}, {w, f, d});
         b.box(Surface::WindowFrame, {-w, h - f, 0}, {w, h, d});
         for (const float s : {-1.f, 1.f}) b.box(Surface::WindowFrame, {s > 0 ? w - f : -w, f, 0}, {s > 0 ? w : -w + f, h - f, d}, Upright);
+        b.same(NearError);
+        b.plainer(FarError);
+        b.box(Surface::WindowFrame, {-w, 0, 0}, {w, h, d}, Builder::Left | Builder::Right | Builder::Front);
+        b.tint = paint;
+        b.quad(Surface::Signboard, {-w + f, f, d + Lifted}, X, Y, 2 * (w - f), h - 2 * f);
     });
 }
 
@@ -145,6 +168,12 @@ uint32_t head(Library& library, uint8_t kind, int32_t width, int32_t depth, int3
         const float vent = std::min(d * .9f, .8f);
         for (const float s : {-1.f, 1.f})
             b.quad(Surface::Pane, {s * (w + .006f), wall - .75f, s * vent * .5f}, -Z * s, Y, vent, kind == style::Plant ? .6f : .4f);
+        b.same(NearError);
+        b.plainer(FarError);
+        b.box(Surface::Facade, {-w, 0, -d}, {w, wall, d}, Upright);
+        b.box(Surface::Concrete, {-w - over, wall, -d - over}, {w + over, h, d + over}, Upright);
+        b.quad(Surface::Roof, {-w - over, h, d + over}, X, -Z, (w + over) * 2, (d + over) * 2);
+        b.quad(Surface::DoorSteel, {-x, .15f, d + Lifted}, X, Y, door, up);
     });
 }
 
@@ -160,6 +189,10 @@ uint32_t tank(Library& library, uint8_t kind, int32_t width, int32_t depth, int3
             b.box(Surface::Concrete, {w - 1.f, h, -.35f}, {w - .3f, h + .15f, .35f}, Builder::All & ~uint32_t(Builder::Bottom));
             b.solid = false;
             b.rod(Surface::Pipe, {-w + .4f, 0, d + .05f}, {-w + .4f, foot + .5f, d + .05f}, .04f, 6, true);
+            b.same(NearError);
+            b.plainer(FarError);
+            b.box(Surface::Facade, {-w, foot * .5f, -d}, {w, h, d}, Upright);
+            b.quad(Surface::Concrete, {-w, h, d}, X, -Z, w * 2, d * 2);
             return;
         }
         // A steel drum on a frame of angle iron.
@@ -196,6 +229,12 @@ uint32_t tank(Library& library, uint8_t kind, int32_t width, int32_t depth, int3
         drum(10);
         b.box(Surface::Grille, {-w, foot - .05f, -d}, {w, foot, d});
         for (const float s : {-1.f, 1.f}) b.quad(Surface::Grille, {s * (w - .05f) - .025f, 0, d}, X, Y, .05f, foot);
+        b.plainer(FarError);
+        if (kind == style::Upright) {
+            const float r = (std::min(w, d) - .06f) * .88f;
+            b.box(Surface::Steel, {-r, foot, -r}, {r, h - .06f, r}, Upright | Builder::Top);
+        } else b.box(Surface::Steel, {-w + .05f, foot, -(h - foot) * .44f}, {w - .05f, h, (h - foot) * .44f}, Upright | Builder::Top);
+        b.quad(Surface::Grille, {-w, foot - .1f, d}, X, Y, w * 2, .1f);
     });
 }
 
@@ -227,6 +266,10 @@ uint32_t solar(Library& library, int32_t width, int32_t depth, int32_t height) {
                 b.box(Surface::Grille, x + glm::vec3(-.015f, 0, -d + r), x + glm::vec3(.015f, .03f, d - .05f));
             }
         }
+        b.plainer(FarError);
+        b.box(Surface::Steel, {-w, h - 2 * r, -d}, {w, h, -d + 2 * r}, Builder::Front | Builder::Back | Builder::Top);
+        b.quad(Surface::Collector, foot - X * (w - .08f), X, -down, w * 2 - .16f, run * .62f);
+        b.quad(Surface::Appliance, foot - down * (run * .62f) - X * (w - .08f), X, -down, w * 2 - .16f, run * .38f);
     });
 }
 
@@ -257,6 +300,10 @@ uint32_t coolingTower(Library& library, int32_t width, int32_t depth, int32_t he
         b.plainer(NearError);
         shell(10);
         for (const float s : {-1.f, 1.f}) b.quad(Surface::Grille, {s * (w + .02f), low, s < 0 ? -d + .1f : d - .1f}, {0, 0, -s}, {0, 1, 0}, 2 * d - .2f, (high - low) * .56f);
+        b.plainer(FarError);
+        b.box(Surface::Appliance, {-w, foot * .5f, -d}, {w, h - ring, d}, Upright | Builder::Top);
+        b.box(Surface::Appliance, {-r * .88f, h - ring, -r * .88f}, {r * .88f, h, r * .88f}, Upright);
+        for (const float s : {-1.f, 1.f}) b.quad(Surface::Grille, {s * (w + Lifted), low, s < 0 ? -d + .1f : d - .1f}, {0, 0, -s}, {0, 1, 0}, 2 * d - .2f, (high - low) * .56f);
     });
 }
 

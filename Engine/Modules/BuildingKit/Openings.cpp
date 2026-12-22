@@ -7,16 +7,15 @@
 // and the sheets that keep the rain off. Every shape stands on the bottom of
 // its box, in the middle of the edge at the wall: X along the wall, +Z outwards.
 //
-// Thin bars would vanish and flicker far away. Each plainer level draws half
-// as many twice as wide, so the wall behind keeps its share of the view.
+// Thin bars would vanish and flicker far away. The plainer level draws half as
+// many twice as wide, and the last one gathers them into a single strip each
+// way, so the wall behind keeps its share of the view.
 namespace be::building::kit {
 namespace {
 
 const glm::vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
 enum Kind : int32_t { SashPiece = 60, GrillePiece, CagePiece, EnclosurePiece, ApronPiece, AwningPiece, CanopyPiece, CrestPiece };
 
-// Differences that stop showing at about 60 and 150 metres.
-inline constexpr float NearError = .045f, FarError = .11f;
 inline constexpr uint32_t Upright = Builder::Left | Builder::Right | Builder::Front | Builder::Back;
 inline constexpr uint32_t Level = Builder::Top | Builder::Bottom | Builder::Front | Builder::Back;
 
@@ -40,11 +39,21 @@ void bars(Builder& b, const Sheet& s, float pitch, float size, int level) {
     // Rails across the bars, at the edges and between.
     const int rails = std::max(2, int(std::lround(s.height / (.5f * float(1 << level)))) + 1);
     for (int k = 0; k < rails; ++k) {
-        const float high = .03f * (level == 2 ? 1.6f : 1.f), y = (s.height - high) * float(k) / float(rails - 1);
+        const float high = .03f, y = (s.height - high) * float(k) / float(rails - 1);
         const glm::vec3 a = s.corner + Y * y, c = a + s.right * s.width + s.out * (size + .006f) + Y * high;
         if (level) b.quad(Surface::Grille, a + s.out * (size + .006f), s.right, Y, s.width, high);
         else b.box(Surface::Grille, glm::min(a, c), glm::max(a, c));
     }
+}
+
+// The same from far away: all bars in one strip and all rails in another,
+// clear of a window that lies on the face of its wall by then.
+void strips(Builder& b, const Sheet& s, float pitch, float size) {
+    const int count = std::max(1, int(std::lround(s.width / 1.8f)));
+    const float wide = s.width * size / pitch / float(count), rails = .03f * float(std::max(2, int(std::lround(s.height / .5f)) + 1));
+    const glm::vec3 corner = s.corner + s.out * .09f;
+    for (int k = 0; k < count; ++k) b.quad(Surface::Grille, corner + s.right * ((float(k) + .5f) * s.width / float(count) - wide * .5f), s.right, Y, wide, s.height);
+    b.quad(Surface::Grille, corner + Y * ((s.height - rails) * .5f) + s.out * .01f, s.right, Y, s.width, rails);
 }
 
 // Panes in a frame, from `corner` along `right`. Lights above `transom`, if there are any.
@@ -55,23 +64,19 @@ void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, 
         else b.box(Surface::WindowFrame, glm::min(a, c), glm::max(a, c));
     };
     if (level == 2) {
-        // One sheet of frame behind the panes, which are too small to part further.
+        // One pane as large as all of them before one sheet of frame.
+        const float side = frame * float(panes + 1) * .5f, sill = frame * (transom > 0 ? 1.4f : 1.f);
         b.quad(Surface::WindowFrame, s.corner, s.right, Y, s.width, s.height);
-    } else {
-        strip(0, 0, s.width, frame, 0);
-        strip(0, s.height - frame, s.width, frame, 0);
-        strip(0, frame, frame, s.height - 2 * frame, 0);
-        strip(s.width - frame, frame, frame, s.height - 2 * frame, 0);
-        if (transom > 0) strip(frame, transom, s.width - 2 * frame, frame * .8f, 0);
-        for (int k = 1; k < panes; ++k) strip(s.width * float(k) / float(panes) - frame * .45f, frame, frame * .9f, s.height - 2 * frame, .004f);
-    }
-    if (level < 2) {
-        b.quad(glass, s.corner + s.right * frame + Y * frame, s.right, Y, s.width - 2 * frame, s.height - 2 * frame);
+        b.quad(glass, s.corner + s.right * side + Y * sill + s.out * .025f, s.right, Y, s.width - 2 * side, s.height - 2 * sill);
         return;
     }
-    const float pitch = (s.width - frame) / float(panes);
-    for (int k = 0; k < panes; ++k)
-        b.quad(glass, s.corner + s.right * (frame + float(k) * pitch) + Y * frame + s.out * .04f, s.right, Y, pitch - frame, s.height - 2 * frame);
+    strip(0, 0, s.width, frame, 0);
+    strip(0, s.height - frame, s.width, frame, 0);
+    strip(0, frame, frame, s.height - 2 * frame, 0);
+    strip(s.width - frame, frame, frame, s.height - 2 * frame, 0);
+    if (transom > 0) strip(frame, transom, s.width - 2 * frame, frame * .8f, 0);
+    for (int k = 1; k < panes; ++k) strip(s.width * float(k) / float(panes) - frame * .45f, frame, frame * .9f, s.height - 2 * frame, .004f);
+    b.quad(glass, s.corner + s.right * frame + Y * frame, s.right, Y, s.width - 2 * frame, s.height - 2 * frame);
 }
 
 // The three free sides of a balcony, seen from outside.
@@ -108,9 +113,9 @@ uint32_t sash(Library& library, uint8_t kind, int32_t width, int32_t height, int
         b.plainer(NearError);
         glazing(b, s, panes, frame, transom, glass, 1);
         sill(Builder::Front | Builder::Top);
+        // The wall has lost its hole by then, so the window lies on its face.
         b.plainer(FarError);
-        glazing(b, s, panes, frame, transom, glass, 2);
-        sill(Builder::Front);
+        glazing(b, {s.corner + Z * (t + Lifted), X, Z, w, h}, panes, frame, transom, glass, 2);
     });
 }
 
@@ -119,16 +124,17 @@ uint32_t grille(Library& library, uint8_t kind, int32_t width, int32_t height, i
         return library.shape({GrillePiece, width, height}, [&](Builder& b) {
             const Sheet s{{-metres(width) * .5f, 0, .02f}, X, Z, metres(width), metres(height)};
             b.solid = false;
-            for (int level = 0; level < 3; ++level) {
-                if (level) b.plainer(level == 1 ? NearError : FarError);
-                bars(b, s, .11f, .014f, level);
-            }
+            bars(b, s, .11f, .014f, 0);
+            b.plainer(NearError);
+            bars(b, s, .11f, .014f, 1);
+            b.plainer(BarError);
+            strips(b, s, .11f, .014f);
         });
     return library.shape({CagePiece, width, height, depth}, [&](Builder& b) {
         const float w = metres(width), h = metres(height), d = metres(depth);
         b.solid = false;
-        for (int level = 0; level < 3; ++level) {
-            if (level) b.plainer(level == 1 ? NearError : FarError);
+        for (int level = 0; level < 2; ++level) {
+            if (level) b.plainer(NearError);
             for (const Sheet& s : sides(w, d, h, .02f)) bars(b, s, .11f, .014f, level);
             // A floor of slats for flower pots, and a sheet that keeps the rain off.
             const int slats = level == 0 ? 6 : 3;
@@ -142,6 +148,11 @@ uint32_t grille(Library& library, uint8_t kind, int32_t width, int32_t height, i
             b.quad(Surface::Awning, {-w * .5f, h, 0}, X, Z, w, d);
             b.quad(Surface::Awning, {-w * .5f, h, d}, X, Y, w, .01f);
         }
+        b.plainer(BarError);
+        strips(b, sides(w, d - .1f, h, .02f)[0], .11f, .014f);
+        b.quad(Surface::Grille, {-w * .5f, .02f, d * .2f}, X, Z, w, d * .6f);
+        b.quad(Surface::Awning, {-w * .5f, h + .01f, d}, X, -Z, w, d);
+        b.quad(Surface::Awning, {-w * .5f, h, 0}, X, Z, w, d);
     });
 }
 
@@ -153,7 +164,10 @@ uint32_t enclosure(Library& library, uint8_t kind, int32_t width, int32_t depth,
         for (int level = 0; level < 3; ++level) {
             if (level) b.plainer(level == 1 ? NearError : FarError);
             for (const Sheet& s : sides(w, d, h, .04f)) {
-                if (kind == style::Barred) bars(b, s, .12f, .014f, level);
+                if (level == 2 && s.right.x == 0) { // Its ends are glass alone, or nothing.
+                    if (kind != style::Barred) b.quad(glass, s.corner, s.right, Y, s.width, s.height);
+                } else if (kind == style::Barred && level == 2) strips(b, {s.corner - s.out * .1f, s.right, s.out, s.width, s.height}, .12f, .014f);
+                else if (kind == style::Barred) bars(b, s, .12f, .014f, level);
                 else glazing(b, s, std::max(1, int(std::lround(s.width / .75f))), .05f, s.height > 1.3f ? s.height - .4f : 0, glass, level);
             }
             if (level) continue;
@@ -179,10 +193,14 @@ uint32_t apron(Library& library, uint8_t kind, int32_t width, int32_t depth, int
                     const float up = h - slab;
                     b.quad(glass, s.corner + Y * .06f, s.right, Y, s.width, up - .1f);
                     if (level == 0) b.quad(glass, s.corner + s.right * s.width + Y * .06f, -s.right, Y, s.width, up - .1f);
+                    if (level == 2) {
+                        b.quad(Surface::Railing, s.corner + Y * (up - .1f) + s.out * .025f, s.right, Y, s.width, .1f);
+                        continue;
+                    }
                     const glm::vec3 rail = s.corner + Y * (up - .05f) - s.out * .025f, end = rail + s.right * s.width + s.out * .05f + Y * .05f;
                     b.box(Surface::Railing, glm::min(rail, end), glm::max(rail, end));
                     const int posts = std::max(1, int(std::lround(s.width / 1.2f)));
-                    for (int k = 0; k <= posts && level < 2; ++k) {
+                    for (int k = 0; k <= posts; ++k) {
                         const glm::vec3 a = s.corner + s.right * (float(k) * (s.width - .04f) / float(posts)) - s.out * .02f, c = a + s.right * .04f + s.out * .04f + Y * up;
                         b.box(Surface::Railing, glm::min(a, c), glm::max(a, c), Upright);
                     }
@@ -199,14 +217,18 @@ uint32_t apron(Library& library, uint8_t kind, int32_t width, int32_t depth, int
         b.box(surface, {-w, 0, d - t}, {w, h, d}, closed | Builder::Bottom);
         b.box(surface, {-w, 0, 0}, {-w + t, h, d - t}, Builder::Left | Builder::Right | Builder::Top | Builder::Bottom);
         b.box(surface, {w - t, 0, 0}, {w, h, d - t}, Builder::Left | Builder::Right | Builder::Top | Builder::Bottom);
-        if (!masonry) return;
-        // A coping a little proud of the front.
-        b.solid = false;
-        b.box(Surface::Concrete, {-w - .02f, h - .05f, d - t - .02f}, {w + .02f, h + .01f, d + .02f});
-        for (const float s : {-1.f, 1.f}) {
-            const float x0 = s < 0 ? -w - .02f : w - t - .02f;
-            b.box(Surface::Concrete, {x0, h - .05f, 0}, {x0 + t + .04f, h + .01f, d - t - .02f}, Upright | Builder::Top | Builder::Bottom);
+        if (masonry) {
+            // A coping a little proud of the front.
+            b.solid = false;
+            b.box(Surface::Concrete, {-w - .02f, h - .05f, d - t - .02f}, {w + .02f, h + .01f, d + .02f});
+            for (const float s : {-1.f, 1.f}) {
+                const float x0 = s < 0 ? -w - .02f : w - t - .02f;
+                b.box(Surface::Concrete, {x0, h - .05f, 0}, {x0 + t + .04f, h + .01f, d - t - .02f}, Upright | Builder::Top | Builder::Bottom);
+            }
         }
+        b.same(NearError);
+        b.plainer(FarError);
+        b.box(surface, {-w, 0, 0}, {w, h, d}, Builder::Left | Builder::Right | Builder::Front);
     });
 }
 
@@ -242,6 +264,11 @@ uint32_t awning(Library& library, uint8_t kind, int32_t width, int32_t depth, in
                 b.box(Surface::Grille, {x - .0125f, 0, 0}, {x + .0125f, h - .02f, .025f}, Upright);
             }
         }
+        b.plainer(BarError);
+        const glm::vec3 down = glm::normalize(glm::vec3(0, .05f - h, d));
+        const float run = glm::length(glm::vec2(h - .05f, d));
+        b.quad(Surface::Awning, {-w, .05f, d}, X, -down, w * 2, run);
+        b.quad(Surface::Awning, {-w, h - .012f, 0}, X, down, w * 2, run);
     });
 }
 
@@ -249,6 +276,9 @@ uint32_t canopy(Library& library, int32_t width, int32_t depth) {
     return library.shape({CanopyPiece, width, depth}, [&](Builder& b) {
         const float w = metres(width) * .5f, d = metres(depth), t = metres(SlabThickness);
         b.box(Surface::Concrete, {-w, 0, 0}, {w, t, d}, Builder::All & ~uint32_t(Builder::Back));
+        b.same(NearError);
+        b.plainer(FarError);
+        b.box(Surface::Concrete, {-w, 0, 0}, {w, t, d}, Builder::Front | Builder::Top | Builder::Bottom);
     });
 }
 
@@ -286,6 +316,17 @@ uint32_t crest(Library& library, uint8_t kind, int32_t width, int32_t height, in
         const float pw = w * (kind == style::Stepped ? .36f : .42f), py = base * .55f, ph = std::min(.6f, rise * .6f + base * .35f), t = .05f;
         for (const float y : {py, py + ph - t}) b.box(Surface::Concrete, {-pw, y, d}, {pw, y + t, d + .03f}, Upright | Level);
         for (const float x : {-pw, pw - t}) b.box(Surface::Concrete, {x, py + t, d}, {x + t, py + ph - t, d + .03f}, Upright);
+        // From far away its outline alone, before and behind.
+        b.same(NearError);
+        b.plainer(FarError);
+        const auto piece = [&](float x0, float y0, float x1, float y1) {
+            b.face(Surface::Facade, {x0, 0, d}, {x1, 0, d}, {x1, y1, d}, {x0, y0, d}, X);
+            b.face(Surface::Facade, {x1, 0, 0}, {x0, 0, 0}, {x0, y0, 0}, {x1, y1, 0}, -X);
+        };
+        const float low = base + .06f;
+        if (kind == style::Gable) piece(-w * .85f, low, 0, h), piece(0, h, w * .85f, low);
+        else if (kind == style::Round) piece(-w * .72f, low, -w * .4f, low + (h - low) * .85f), piece(-w * .4f, low + (h - low) * .92f, w * .4f, low + (h - low) * .92f), piece(w * .4f, low + (h - low) * .85f, w * .72f, low);
+        else piece(-w * .75f, base + rise * .5f, w * .75f, base + rise * .5f), piece(-w * .45f, h, w * .45f, h);
     });
 }
 

@@ -18,7 +18,7 @@ void Builder::face(Surface surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::
         Group& g = groups_[level_][size_t(surface)];
         const auto base = uint32_t(g.vertices.size());
         for (const glm::vec3& p : corners) {
-            Vertex v{p, normal, glm::vec4(1)};
+            Vertex v{p, normal, glm::vec4(tint, 1)};
             v.uv = {glm::dot(p, right), -glm::dot(p, up)};
             v.tangent = glm::vec4(right, 1);
             v.uv1 = v.uv;
@@ -105,6 +105,10 @@ void Builder::rod(Surface surface, glm::vec3 a, glm::vec3 b, float radius, int s
 void Builder::plainer(float error) {
     if (level_ + 1 < groups_.size()) errors_[++level_] = error;
 }
+void Builder::same(float error) {
+    plainer(error);
+    same_[level_] = true;
+}
 
 Shape Builder::finish() const {
     Shape out;
@@ -113,16 +117,29 @@ Shape Builder::finish() const {
         if (g.indices.empty()) continue;
         const auto base = uint32_t(out.vertices.size());
         Range r{Surface(s), uint32_t(out.indices.size()), uint32_t(g.indices.size())};
+        // Its bounds hold every level.
         glm::vec3 low(std::numeric_limits<float>::max()), high(-low);
-        for (const Vertex& v : g.vertices) low = glm::min(low, v.position), high = glm::max(high, v.position);
+        for (size_t k = 0; k <= level_; ++k)
+            for (const Vertex& v : groups_[k][size_t(s)].vertices) low = glm::min(low, v.position), high = glm::max(high, v.position);
         r.centre = (low + high) * .5f;
-        for (const Vertex& v : g.vertices) r.radius = std::max(r.radius, glm::length(v.position - r.centre));
+        for (size_t k = 0; k <= level_; ++k)
+            for (const Vertex& v : groups_[k][size_t(s)].vertices) r.radius = std::max(r.radius, glm::length(v.position - r.centre));
         r.height = high.y - low.y;
         out.vertices.insert(out.vertices.end(), g.vertices.begin(), g.vertices.end());
         for (const uint32_t i : g.indices) out.indices.push_back(base + i);
         for (size_t k = 1; k <= level_; ++k) {
             const Group& plain = groups_[k][size_t(s)];
             LodRange& l = r.lods[k - 1];
+            if (same_[k]) {
+                // The same vertices once more: only the first level needs indices of its own.
+                if (k > 1) l = r.lods[k - 2];
+                else {
+                    l = {uint32_t(out.lodIndices.size()), uint32_t(g.indices.size())};
+                    for (const uint32_t i : g.indices) out.lodIndices.push_back(base + i);
+                }
+                l.error = errors_[k];
+                continue;
+            }
             l = {uint32_t(out.lodIndices.size()), uint32_t(plain.indices.size()), errors_[k]};
             const auto first = uint32_t(out.vertices.size());
             out.vertices.insert(out.vertices.end(), plain.vertices.begin(), plain.vertices.end());

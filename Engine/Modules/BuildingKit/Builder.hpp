@@ -27,9 +27,11 @@ public:
     void rod(Surface, glm::vec3 a, glm::vec3 b, float radius, int sides, bool ends = false);
     // Whether what follows is drawn, and whether it is solid.
     bool drawn = true, solid = true;
+    glm::vec3 tint{1}; // Times the colour of its material.
     // What follows stands in for everything so far from further away, where
     // `error` metres of difference no longer show. Never solid.
     void plainer(float error);
+    void same(float error); // A level like the one before it, where only the next is plainer.
 
     [[nodiscard]] Shape finish() const;
 
@@ -40,6 +42,7 @@ private:
     };
     std::array<std::array<Group, size_t(Surfaces)>, 3> groups_; // By level.
     std::array<float, 3> errors_{};
+    std::array<bool, 3> same_{};
     size_t level_ = 0;
     std::vector<glm::vec3> points_;
     std::vector<uint32_t> solid_;

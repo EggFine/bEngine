@@ -20,7 +20,7 @@ enum class Fixture : uint8_t {
     AirConditioner, // The outdoor unit.
     DryingRack,     // Poles held out from a window or a balcony.
     Downpipe,       // One length of it for every storey it passes.
-    Signboard,      // Blank so far.
+    Signboard,      // Blank so far, painted in one of a few colours.
     StairHead,      // The little house a stair or a lift ends in on the roof.
     WaterTank,
     SolarHeater,
@@ -43,6 +43,7 @@ enum Enclosure : uint8_t { Glazed, Barred };
 enum Apron : uint8_t { Masonry, Panel, Glass };
 enum Awning : uint8_t { Pitched, Arched };
 enum AirConditioner : uint8_t { Bracket, Louvre };   // On angle irons, or on a ledge behind a screen.
+enum Signboard : uint8_t { Red, Blue, Green, Cream, Yellow, Brown, Boards }; // Boards: how many.
 enum WaterTank : uint8_t { Concrete, Upright, Lying }; // A box, or a steel drum on a frame.
 enum Shutter : uint8_t { Down, Stuck, Up };          // Stuck halfway: people can duck under it.
 enum Crest : uint8_t { Gable, Round, Stepped };

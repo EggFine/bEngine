@@ -9,10 +9,18 @@ namespace be::building::kit {
 
 inline constexpr int32_t SlabThickness = 120, CopingHeight = 60;
 
+// The differences, in metres, at which the plainer levels take over: they stop
+// showing at about 60 and 150 metres. From the second on a wall has no holes,
+// and what fills them lies on its face instead. So a wall changes last, and
+// what stands before a window first.
+inline constexpr float NearError = .045f, BarError = .10f, FarError = .11f, WallError = .13f;
+inline constexpr float Lifted = .02f; // How far off the face it lies.
+
 // An opening through a wall. `offset` runs along +X from the wall's -X end;
 // heights are from the storey's floor.
 struct Hole {
     int32_t offset = 0, width = 0, bottom = 0, top = 0;
+    bool closed = false; // What fills it hides it from far away.
 };
 
 // A piece of wall, standing along X with its middle at the origin.
@@ -45,6 +53,7 @@ struct SlabSpec {
     Surface top = Surface::Concrete, bottom = Surface::Ceiling;
     bool ground = false;
     int32_t edge = 0;
+    bool fronted = false; // Something hides its sides.
 };
 uint32_t slab(Library&, const SlabSpec&);
 
@@ -61,9 +70,10 @@ inline constexpr int32_t Lining = 15; // Of the opening's width, each side.
 // A railing along X. Its bars are drawn; a sheet stands in for them when solid.
 uint32_t railing(Library&, int32_t length, int32_t height);
 // The outside of a railing and a door for buildings nobody can enter: flat
-// where nothing shows from the street.
+// where nothing shows from the street. A panel stands in the middle of a wall
+// of that thickness, or of none.
 uint32_t rails(Library&, int32_t length, int32_t height);
-uint32_t panel(Library&, int32_t width, int32_t height, Surface);
+uint32_t panel(Library&, int32_t width, int32_t height, Surface, int32_t wall = 0);
 // A roller shutter in a shop front, +Z towards the street: for a building people
 // can enter wound up in its housing, otherwise as its `style` says.
 uint32_t shutter(Library&, uint8_t style, int32_t width, int32_t height, int32_t wall, bool opaque);
@@ -83,7 +93,7 @@ uint32_t unit(Library&, uint8_t style, int32_t width, int32_t height, int32_t de
 uint32_t rack(Library&, int32_t width, int32_t depth, int32_t height);
 inline constexpr int32_t PipeGap = 20; // Between a pipe and its wall.
 uint32_t pipe(Library&, int32_t width, int32_t height);
-uint32_t sign(Library&, int32_t width, int32_t height, int32_t depth);
+uint32_t sign(Library&, uint8_t style, int32_t width, int32_t height, int32_t depth);
 uint32_t head(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height);
 uint32_t tank(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height);
 uint32_t crest(Library&, uint8_t style, int32_t width, int32_t height, int32_t depth);

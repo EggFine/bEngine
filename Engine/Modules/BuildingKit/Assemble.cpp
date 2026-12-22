@@ -264,6 +264,14 @@ struct Assembler {
                                  open && floor == 0 ? raised + options.footing : 0}, ShellReach);
     }
 
+    // Whether a door or a gate leads from a building's inside to the open. The
+    // others show nothing from the street, and garden gates stand open.
+    bool leadsOut(const Floor& f, const Door& d) const {
+        const Wall& w = f.walls[size_t(d.wall)];
+        const auto open = [&](int32_t room) { return f.outdoors(room) || f.rooms[size_t(room)].type == RoomType::Arcade; };
+        return open(w.low) != open(w.high) && !w.fence;
+    }
+
     void doorPiece(const Floor& f, const Component& c) {
         const Door& d = f.doors[size_t(c.source)];
         const Wall& w = f.walls[size_t(d.wall)];
@@ -279,11 +287,11 @@ struct Assembler {
         const int32_t x = (c.box.x0 + c.box.x1) / 2, y = (c.box.y0 + c.box.y1) / 2;
         const float reach = outside || f.facade(w) ? FacadeReach : SmallReach;
         if (options.shell) {
-            // Shut, and only where it leads outside. Garden gates stand open.
-            const auto open = [&](int32_t room) { return f.outdoors(room) || f.rooms[size_t(room)].type == RoomType::Arcade; };
-            if (open(w.low) == open(w.high) || w.fence) return;
-            const Side outer = open(w.low) ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
-            put(glazed ? sash(library, style::Sliding, d.width, height, w.thickness, true) : panel(library, d.width, height, surface),
+            // Shut, and only where it leads outside.
+            if (!leadsOut(f, d)) return;
+            const bool low = f.outdoors(w.low) || f.rooms[size_t(w.low)].type == RoomType::Arcade;
+            const Side outer = low ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
+            put(glazed ? sash(library, style::Sliding, d.width, height, w.thickness, true) : panel(library, d.width, height, surface, w.thickness),
                 local(x, y, bottom), quarter(facingZ(outer)), ShellReach);
             return;
         }
@@ -359,7 +367,7 @@ struct Assembler {
             stand(pipe(library, width, height + lower), PipeReach, lower);
             break;
         }
-        case Fixture::Signboard: stand(sign(library, width, height, depth), ShellReach); break;
+        case Fixture::Signboard: stand(sign(library, x.style, width, height, depth), ShellReach); break;
         case Fixture::StairHead: stand(head(library, x.style, width, depth, height), ShellReach); break;
         case Fixture::WaterTank: stand(tank(library, x.style, width, depth, height), ShellReach); break;
         case Fixture::CoolingTower: stand(coolingTower(library, width, depth, height), ShellReach); break;
@@ -377,7 +385,7 @@ struct Assembler {
         if (r.y1 == fp.y0) r.y1 -= half;
         if (r.x0 == fp.x1) r.x0 += half;
         if (r.x1 == fp.x0) r.x1 -= half;
-        slabPiece(r, c.top, {r.width(), r.depth(), Surface::Concrete, Surface::Concrete, false, SlabThickness}, ShellReach);
+        slabPiece(r, c.top, {r.width(), r.depth(), Surface::Concrete, Surface::Concrete, false, SlabThickness, on(Fixture::Apron, c.floor, c.source) != nullptr}, ShellReach);
     }
     void balconyRail(const Component& c) {
         Rect r = c.box;
@@ -401,11 +409,12 @@ struct Assembler {
             const Floor& f = building.floors[size_t(c.floor)];
             if (c.part == Part::Window) {
                 const Window& v = f.windows[size_t(c.source)];
-                holes[{c.floor, v.wall}].push_back({v.offset, v.width, c.bottom - f.elevation, c.top - f.elevation});
+                holes[{c.floor, v.wall}].push_back({v.offset, v.width, c.bottom - f.elevation, c.top - f.elevation, true});
             } else if (c.part == Part::Door || c.part == Part::Gate || c.part == Part::LiftDoor || c.part == Part::Opening || c.part == Part::Shutter) {
                 const Door& d = f.doors[size_t(c.source)];
                 const int32_t drop = d.from == Outside || d.to == Outside ? sunken(c.floor, d.to >= 0 ? d.to : d.from) : 0;
-                holes[{c.floor, d.wall}].push_back({d.offset, d.width, c.bottom - f.elevation - drop, c.top - f.elevation - drop});
+                const bool closed = options.shell && (c.part == Part::Shutter || ((c.part == Part::Door || c.part == Part::Gate) && leadsOut(f, d)));
+                holes[{c.floor, d.wall}].push_back({d.offset, d.width, c.bottom - f.elevation - drop, c.top - f.elevation - drop, closed});
             }
         }
         for (auto& [where, list] : holes) std::ranges::sort(list, {}, &Hole::offset);

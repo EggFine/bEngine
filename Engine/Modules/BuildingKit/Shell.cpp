@@ -14,7 +14,7 @@ Library::Key key(const WallSpec& w) {
                    w.facadeOnly};
     for (const WallSpec::Face& f : w.faces)
         k.insert(k.end(), {f.base, f.start, f.end, f.band, int32_t(f.surface), int32_t(f.low)});
-    for (const Hole& h : w.holes) k.insert(k.end(), {h.offset, h.width, h.bottom, h.top});
+    for (const Hole& h : w.holes) k.insert(k.end(), {h.offset, h.width, h.bottom, h.top, h.closed});
     return k;
 }
 
@@ -30,17 +30,19 @@ WallSpec reversed(const WallSpec& w) {
     return r;
 }
 
-void build(Builder& b, const WallSpec& w) {
-    const float half = metres(w.length) * .5f, t = metres(w.thickness) * .5f, top = metres(w.height);
+// The two faces, with every hole or, from far away, only with those that stand open.
+void faces(Builder& b, const WallSpec& w, float top, bool far) {
+    const float half = metres(w.length) * .5f, t = metres(w.thickness) * .5f;
     for (int side = 0; side < 2; ++side) {
         const WallSpec::Face& f = w.faces[size_t(side)];
-        if (w.facadeOnly && f.surface != Surface::Facade) continue;
+        if ((w.facadeOnly || far) && f.surface != Surface::Facade) continue;
         const float s = side ? -1.f : 1.f, base = metres(f.base);
         // From the left end of the face as its viewer sees it.
         const float left = side ? half - metres(f.end) : -half + metres(f.start);
         const float width = metres(w.length - f.start - f.end);
         std::vector<Cut> cuts;
         for (const Hole& h : w.holes) {
+            if (far && h.closed) continue;
             const float a = -half + metres(h.offset), c = a + metres(h.width);
             const float x0 = side ? left - c : a - left, x1 = side ? left - a : c - left;
             cuts.push_back({x0, metres(h.bottom) - base, x1, metres(h.top) - base});
@@ -48,6 +50,11 @@ void build(Builder& b, const WallSpec& w) {
         const float band = f.band == INT32_MIN ? -1.f : metres(f.band) - base;
         b.panel(f.surface, f.low, band, {left, base, s * t}, X * s, Y, width, top - base, cuts);
     }
+}
+
+void build(Builder& b, const WallSpec& w) {
+    const float half = metres(w.length) * .5f, t = metres(w.thickness) * .5f, top = metres(w.height);
+    faces(b, w, top, false);
     // The faces of the openings, each half made of what its side of the wall is.
     for (const Hole& h : w.holes) {
         const float x0 = -half + metres(h.offset), x1 = x0 + metres(h.width), y0 = metres(h.bottom), y1 = metres(h.top);
@@ -68,13 +75,23 @@ void build(Builder& b, const WallSpec& w) {
     const float base = metres(std::min(w.faces[0].base, w.faces[1].base));
     // The bare end of a wall round the building is outside too.
     const Surface end = w.faces[1].surface == Surface::Facade ? Surface::Facade : w.faces[0].surface;
-    if (w.capStart) b.quad(end, {-half, base, -t}, Z, Y, t * 2, top - base);
-    if (w.capEnd) b.quad(end, {half, base, t}, -Z, Y, t * 2, top - base);
+    const auto caps = [&](float high) {
+        if (w.capStart) b.quad(end, {-half, base, -t}, Z, Y, t * 2, high - base);
+        if (w.capEnd) b.quad(end, {half, base, t}, -Z, Y, t * 2, high - base);
+    };
+    caps(top);
     if (w.coping) {
         const float lip = .03f;
         b.box(Surface::Concrete, {-half - metres(w.copingStart), top, -t - lip},
               {half + metres(w.copingEnd), top + metres(CopingHeight), t + lip});
     }
+    if (w.faces[0].surface != Surface::Facade && w.faces[1].surface != Surface::Facade) return;
+    // From far away plain sheets, as high as the wall with its coping.
+    const float high = top + (w.coping ? metres(CopingHeight) : 0);
+    b.same(NearError);
+    b.plainer(WallError);
+    faces(b, w, high, true);
+    caps(high);
 }
 
 } // namespace
@@ -113,12 +130,21 @@ Placed wall(Library& library, const WallSpec& spec) {
 }
 
 uint32_t slab(Library& library, const SlabSpec& s) {
-    const Library::Key k{SlabPiece, s.width, s.depth, int32_t(s.top), int32_t(s.bottom), s.ground, s.edge};
+    const Library::Key k{SlabPiece, s.width, s.depth, int32_t(s.top), int32_t(s.bottom), s.ground, s.edge, s.fronted};
     return library.shape(k, [&](Builder& b) {
         const float w = metres(s.width) * .5f, d = metres(s.depth) * .5f;
         b.quad(s.top, {-w, 0, d}, X, -Z, w * 2, d * 2);
         if (!s.ground) b.quad(s.bottom, {-w, -metres(SlabThickness), -d}, X, Z, w * 2, d * 2);
         if (s.edge > 0)
+            b.box(Surface::Concrete, {-w, -metres(s.edge), -d}, {w, 0, d}, Builder::Left | Builder::Right | Builder::Front | Builder::Back);
+        // From far away a roof shows its top and a balcony's floor its sides.
+        const bool roof = s.top == Surface::Roof, balcony = s.edge > 0 && !s.ground;
+        if (!roof && !balcony) return;
+        b.same(NearError);
+        b.plainer(FarError);
+        b.quad(s.top, {-w, 0, d}, X, -Z, w * 2, d * 2);
+        if (!roof) b.quad(s.bottom, {-w, -metres(SlabThickness), -d}, X, Z, w * 2, d * 2);
+        if (balcony && !s.fronted)
             b.box(Surface::Concrete, {-w, -metres(s.edge), -d}, {w, 0, d}, Builder::Left | Builder::Right | Builder::Front | Builder::Back);
     });
 }
