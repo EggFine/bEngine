@@ -154,6 +154,7 @@ struct Renderer::Impl {
     std::unique_ptr<vulkan::Pipeline> pipeline;
     std::unique_ptr<vulkan::Compositor> compositor;
     std::unique_ptr<vulkan::Occlusion> occlusion;
+    std::unique_ptr<vulkan::CloudView> cloudView;
     // Every part the renderer draws: the scene mesh's, then streamed chunks'.
     std::unique_ptr<vulkan::PartStore> store;
     uint32_t streamCapacity{};
@@ -179,6 +180,12 @@ struct Renderer::Impl {
         occlusion.reset();
         if(!materials||!swap||!swap->valid()||ctx.samples!=vk::SampleCountFlagBits::e1||!ctx.indirectFirstInstance)return;
         occlusion=std::make_unique<vulkan::Occlusion>(ctx,*swap,shaders);
+    }
+    void makeClouds(){
+        cloudView.reset();
+        if(!materials||!swap||!swap->valid())return;
+        cloudView=std::make_unique<vulkan::CloudView>(ctx,*swap,shaders,materials->atmosphere,*materials->layout,
+                                                      *materials->skyLayout,materials->skySets);
     }
     // GPU-driven frames need counted indirect draws, several per call, and
     // subgroup votes and sums in compute shaders.
@@ -540,6 +547,7 @@ struct Renderer::Impl {
         compositor.swap(post);
         shaders.swap(directory);
         makeOcclusion();
+        makeClouds();
         makeCulling();
         shadowReady=false;
         history.invalidate();
@@ -569,7 +577,10 @@ struct Renderer::Impl {
             pipeline.reset();
             rebuild=true;
             prepare(window.pixelSize());
-        } else makeOcclusion();
+        } else {
+            makeOcclusion();
+            makeClouds();
+        }
     }
 
     void reloadAtlas(const std::filesystem::path& image) {
@@ -594,6 +605,7 @@ struct Renderer::Impl {
         history.invalidate();
         compositor.reset();
         occlusion.reset();
+        cloudView.reset();
         swap.reset();
         swap = std::make_unique<vulkan::Swapchain>(ctx,window,extent,bool(materials));
         if (!swap->valid()) {
@@ -605,6 +617,7 @@ struct Renderer::Impl {
         }
         if (materials) compositor = std::make_unique<vulkan::Compositor>(ctx,*swap,shaders);
         makeOcclusion();
+        makeClouds();
         lastSize = extent;
         rebuild = false;
         return true;
@@ -1086,6 +1099,7 @@ struct Renderer::Impl {
         if (materials) {
             flushStore(cmd);
             if(!shadowReady)materials->resetShadows();
+            materials->atmosphere.direct=cloudView && prepass;
             materials->update(current,view,temporal,shadowRays,reflectionRays);
             work=shadowWork(view);
             if(work.cascades){
@@ -1308,6 +1322,15 @@ struct Renderer::Impl {
             depth.loadOp = vk::AttachmentLoadOp::eLoad;
         }
         mark(cmd,6);
+        if (cloudView && prepass && view.environment.enabled && view.environment.clouds) {
+            cloudView->record(cmd,current,view,temporal,materials->skySets[current]);
+            // The passes above bind other sets and another viewport.
+            const std::array sets{materials->scenes[current],materials->skySets[current]};
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline->layout,1,sets,{});
+            cmd.setViewport(0,vk::Viewport(0,0,w,h,0,1));
+            cmd.setScissor(0,rendering.renderArea);
+        }
+        mark(cmd,7);
         cmd.beginRendering(rendering);
         count(cmd,2,true);
         if (materials) {
@@ -1357,9 +1380,9 @@ struct Renderer::Impl {
         }
         count(cmd,2,false);
         cmd.endRendering();
-        mark(cmd,7);
-        if (compositor) compositor->finish(cmd,current,*swap,*image.view,view,temporal,*pipeline,atlas.get());
         mark(cmd,8);
+        if (compositor) compositor->finish(cmd,current,*swap,*image.view,view,temporal,*pipeline,atlas.get());
+        mark(cmd,9);
 
         if (!image.handle) { cmd.end();return; }
         if (frame.readback) {

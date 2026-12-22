@@ -30,8 +30,8 @@ struct PassWork {
 // Culling is the GPU's per-part culling and command generation, with the
 // part store's updates; it stays zero where the CPU records the commands.
 struct FrameTimings {
-    enum Pass {Culling,Atmosphere,SunShadow,MovingShadow,Mirrors,Prepass,Scene,Post,Passes};
-    static constexpr std::array<const char*,Passes> names{"Culling","Atmosphere","Sun shadow","Moving shadow","Mirrors","Depth prepass","Scene","Post"};
+    enum Pass {Culling,Atmosphere,SunShadow,MovingShadow,Mirrors,Prepass,Clouds,Scene,Post,Passes};
+    static constexpr std::array<const char*,Passes> names{"Culling","Atmosphere","Sun shadow","Moving shadow","Mirrors","Depth prepass","Clouds","Scene","Post"};
     std::array<float,Passes> gpu{};
     float gpuTotal{},record{};
     uint32_t draws{},calls{};

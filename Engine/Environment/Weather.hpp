@@ -1,5 +1,6 @@
 #pragma once
 #include <glm/glm.hpp>
+#include <cstdint>
 #include <vector>
 
 namespace be {
@@ -41,9 +42,19 @@ private:
     glm::dvec2 drift{};
 };
 
+// How finely the camera's own clouds are drawn. Each step up marches more rays
+// a frame and closer together. What rests looks alike in all of them within a
+// third of a second: the lower ones show it later, and softer while it moves.
+enum class CloudQuality : uint8_t {
+    Low,    // One ray for sixteen pixels a frame.
+    Medium, // One for nine.
+    High    // One for four, in shorter steps.
+};
+
 struct Environment {
     bool enabled=false;
     bool clouds=true;
+    CloudQuality cloudQuality=CloudQuality::Medium;
     float rainVisibility=1.f; // Local shelter only, does not change weather.
     float indirectStrength=1.f;
     WeatherSample weather;

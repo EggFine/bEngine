@@ -2,6 +2,7 @@
 [[vk::binding(5,2)]] Sampler3D cloudField;
 [[vk::binding(6,2)]] Sampler2D atmosphereMap;
 [[vk::binding(7,2)]] Sampler3D indirectGrid;
+[[vk::binding(8,2)]] Sampler2D cloudView; // The sky as the camera sees it, where lighting.skyTint.w is set.
 
 bool environmentEnabled(){return lighting.air.y>.5;}
 
@@ -23,14 +24,12 @@ float2 hemisphereUV(float3 d){
     // Lambert equal-area hemisphere. Inverse mapping is in Clouds.slang.
     return .5+.497*d.xz*rsqrt(1.+saturate(d.y));
 }
-// What distance fades to, looking along a direction.
-float3 hazeLight(float3 viewDir){
-    float facing=pow(saturate(dot(viewDir,lighting.sun.xyz)),5);
-    float3 air=lighting.hazeTint.rgb*lerp(float3(.023,.038,.075),float3(.476,.605,.74),lighting.radianceDay.w);
-    float storm=smoothstep(.68,.98,lighting.climate.x);
-    air*=1.-.74*storm;
-    air*=lerp(float3(1),float3(.89,.52,.42),lighting.sky.x);
-    return air+lighting.radianceDay.rgb*.082*facing*(1.-.94*storm);
+// The sky without clouds, in the colours of a low sun.
+float3 openSky(float3 d){
+    float golden=lighting.sky.x*smoothstep(.1,1.,lighting.radianceDay.w);
+    float3 amber=lerp(float3(.08,.145,.272),float3(.99,.339,.085),pow(1.-saturate(d.y),2.66));
+    amber+=.27*float3(1.,.39,.12)*pow(saturate(dot(d,lighting.sun.xyz)),14);
+    return lerp(clearAtmosphere(d),amber,golden);
 }
 float3 skyIrradiance(){
     float storm=lighting.climate.z;
@@ -40,6 +39,24 @@ float3 skyIrradiance(){
     light*=lerp(float3(1),float3(1.06,.74,.58),lighting.sky.x);
     return lighting.skyTint.rgb*lerp(float3(.015,.024,.05),light,lighting.radianceDay.w);
 }
+// What distance fades to, looking along a direction. The low sky fades to it
+// too, so the land, the haze and the sky meet without an edge. `share` is how
+// much of the view the haze takes: a thin veil over something near is grey, and
+// only a long way through it takes on the colour of the low sky.
+float3 hazeLight(float3 viewDir,float share){
+    float facing=pow(saturate(dot(viewDir,lighting.sun.xyz)),5);
+    float3 air=lighting.hazeTint.rgb*lerp(float3(.023,.038,.075),float3(.476,.605,.74),lighting.radianceDay.w);
+    float storm=smoothstep(.68,.98,lighting.climate.x);
+    air*=1.-.74*storm;
+    // A low sun warms the side it stands on and leaves the other a cool grey.
+    float2 sun=lighting.sunBody.xz,view=viewDir.xz;
+    float toward=smoothstep(-.9,1.,dot(sun,view)*rsqrt(max(dot(sun,sun)*dot(view,view),1e-6)));
+    air*=lerp(float3(1),lerp(float3(.79,.585,.515),float3(.95,.54,.42),toward),lighting.sky.x);
+    float3 low=openSky(normalize(float3(viewDir.x,.06,viewDir.z)));
+    air=lerp(air,low,.4*share*(1.-smoothstep(.4,.9,lighting.climate.x))*lerp(1.,toward,lighting.sky.x));
+    return air+lighting.radianceDay.rgb*.082*facing*(1.-.94*storm);
+}
+float3 hazeLight(float3 viewDir){return hazeLight(viewDir,1.);}
 // The mean of exp(-h/scale) between two heights.
 float thinning(float a,float b,float scale){
     float x=(b-a)/scale;
@@ -58,15 +75,18 @@ float3 distantPlain(float3 d){
     float height=lighting.observer.y-lighting.hazeTint.w;
     float reach=clamp(height/max(-d.y,1e-4),4000.,60000.);
     float3 plain=float3(.145,.15,.12)*(skyIrradiance()+.25*lighting.radianceDay.rgb*(1.-.9*smoothstep(.71,.98,lighting.climate.x)));
-    return lerp(hazeLight(d),plain,exp(-hazeDepth(lighting.hazeTint.w,reach)));
+    // Level at the horizon, as the sky above it is, or a line would show there.
+    float below=d.y/.035;
+    float clear=exp(-hazeDepth(lighting.hazeTint.w,reach))*(1.-exp(-below*below));
+    return lerp(hazeLight(d,1.-clear),plain,clear);
 }
-float3 weatherSky(float3 d){
-    float4 result=float4(clearAtmosphere(d),1.);
-    if(lighting.cloudLayer.w>.5)
-        result=atmosphereMap.SampleLevel(hemisphereUV(d),0);
-    // Haze gathers toward the horizon, so that the land, the haze and the sky
-    // meet without an edge. There the sky ends.
-    result=lerp(result,float4(hazeLight(d),0),exp(-max(d.y,0.)/lerp(.04,.08,smoothstep(.71,.98,lighting.climate.x))));
+// Puts the sun, the moon and what lies below the horizon into a sky sample.
+float3 completeSky(float3 d,float4 result){
+    float storm=smoothstep(.71,.98,lighting.climate.x);
+    float3 air=hazeLight(d);
+    // Haze gathers toward the horizon.
+    float above=d.y/lerp(.05,.1,storm);
+    result=lerp(result,float4(air,0),exp(-above*above));
     if(d.y<0.)result=float4(distantPlain(d),0);
     float3 sun=lighting.sunBody.xyz,moon=lighting.moonBody.xyz;
     float mu=saturate(dot(d,sun));
@@ -81,6 +101,20 @@ float3 weatherSky(float3 d){
     float3 sunlight=lerp(float3(4.25,3.82,3.35),float3(5.22,2.04,.62),lighting.sky.x);
     float trans=result.a*(1.-smoothstep(.76,.98,lighting.climate.x))*smoothstep(-.005,.01,d.y);
     return result.rgb+(sunlight*glow+float3(.72,.84,1.04)*lunar)*trans;
+}
+// The sky in any direction, for reflections.
+float3 weatherSky(float3 d){
+    float4 result=float4(openSky(d),1.);
+    if(lighting.cloudLayer.w>.5)
+        result=atmosphereMap.SampleLevel(hemisphereUV(d),0);
+    return completeSky(d,result);
+}
+// The sky behind the scene, for the pixel that looks along d.
+float3 weatherBackdrop(float3 d){
+    if(lighting.skyTint.w<.5)return weatherSky(d);
+    float4 clip=mul(lighting.captureProjection,float4(d,0));
+    // The capture projection shows a margin round the view: 1/0.88 of it.
+    return completeSky(d,cloudView.SampleLevel(clip.xy/(clip.w*1.76)+.5,0));
 }
 float cloudVisibility(float3 p){
     if(!environmentEnabled())return 1.;
@@ -120,7 +154,7 @@ float3 diffuseEnvironment(float3 p,float3 n,float3 sunAtReceiver){
 float3 weatherFog(float3 c,float3 p,float3 viewDir,float distance){
     float h=max(0.,.5*(p.y+lighting.observer.y)-lighting.hazeTint.w);
     float haze=1.-exp(-hazeDepth(p.y,distance));
-    float3 air=hazeLight(viewDir);
+    float3 air=hazeLight(viewDir,haze);
     // Wind-sheared curtains of spray appear between the camera and the
     // object. Keep these in world space so they do not follow the screen.
     float rain=lighting.climate.z;

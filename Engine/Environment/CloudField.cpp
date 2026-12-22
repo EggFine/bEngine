@@ -79,6 +79,21 @@ std::vector<uint8_t> generate(){
         for(unsigned i=1;i<std::clamp(std::thread::hardware_concurrency(),1u,6u);++i)jobs.emplace_back(work);
         work();
     }
+    // Each level averages the one before it: distant clouds lose detail that
+    // their pixels cannot hold instead of flickering through it.
+    static_assert(n==1u<<(CloudFieldLevels-1));
+    size_t from=0;
+    for(size_t side=n/2;side;side/=2){
+        const size_t above=side*2,to=image.size();
+        image.resize(to+side*side*side*4);
+        for(size_t z=0;z<side;++z)for(size_t y=0;y<side;++y)for(size_t x=0;x<side;++x)for(size_t c=0;c<4;++c){
+            unsigned sum=4;
+            for(size_t k=0;k<8;++k)
+                sum+=image[from+(((z*2+(k>>2))*above+y*2+((k>>1)&1))*above+x*2+(k&1))*4+c];
+            image[to+((z*side+y)*side+x)*4+c]=uint8_t(sum/8);
+        }
+        from=to;
+    }
     return image;
 }
 }

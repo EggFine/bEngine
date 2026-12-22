@@ -211,7 +211,7 @@ float4 fragmentMain(Varying i, bool front : SV_IsFrontFace) : SV_Target
     if (material.flags.x>1.5)
     {
         float3 dir = normalize(i.world-frame.eyeTime.xyz);
-        c = environmentEnabled()?weatherSky(dir):atmosphere(dir,base.rgb)+stars(dir);
+        c = environmentEnabled()?weatherBackdrop(dir):atmosphere(dir,base.rgb)+stars(dir);
     }
     else if (material.flags.x>0.5) c = base.rgb;
     else if (frame.screen.w>0) c = float3(0.055,0.50,0.72);
