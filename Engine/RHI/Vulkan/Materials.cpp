@@ -279,7 +279,7 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
 
     std::vector<vk::DescriptorSetLayoutBinding> shared{{0,Type::eUniformBuffer,1,both},
                                                         {1,Type::eCombinedImageSampler,1,StageBit::eFragment},
-                                                        {16,Type::eStorageBuffer,1,StageBit::eVertex}};
+                                                        {16,Type::eStorageBuffer,1,both}};
     std::vector<vk::DescriptorPoolSize> counts{{Type::eUniformBuffer,FramesInFlight},
                                                 {Type::eCombinedImageSampler,FramesInFlight},
                                                 {Type::eStorageBuffer,FramesInFlight}};
