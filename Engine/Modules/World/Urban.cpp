@@ -86,7 +86,10 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
     sb.built = cell.built;
     sb.region = uint8_t(cell.region);
     sb.settlement = cell.settlement;
-    if (!sb.built) return superblocks_.emplace(key, std::move(sb)).first->second;
+    if (!sb.built) {
+        addPromenade(sb);
+        return superblocks_.emplace(key, std::move(sb)).first->second;
+    }
 
     const Region region = cell.region;
     const Style& look = urban::style(region);
@@ -245,21 +248,22 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
         const District& other = district(beside[e].i, beside[e].j);
         const bool here = cell.side[e], there = other.built && other.side[beside[e].opposite];
         if ((!beside[e].own && other.built) || (!here && !there)) continue;
-        // From the first block on either side of it to the last.
-        std::array<int64_t, 4> run{};
-        int64_t low = INT64_MAX, high = INT64_MIN;
-        const auto extend = [&](const std::array<int64_t, 4>& a) {
-            for (size_t k = 0; k < 4; k += 2) {
-                const int64_t t = int64_t(isqrt(uint64_t((a[k] - sb.x[e]) * (a[k] - sb.x[e]) + (a[k + 1] - sb.z[e]) * (a[k + 1] - sb.z[e]))));
-                if (t < low) low = t, run[0] = a[k], run[1] = a[k + 1];
-                if (t > high) high = t, run[2] = a[k], run[3] = a[k + 1];
-            }
-        };
-        if (here) extend(cell.along[e]);
-        if (there) extend(other.along[beside[e].opposite]);
-        street(run[0], run[1], run[2], run[3], sideKind[e], sideWidth[e]);
+        const auto& runs = e == 0 ? along(i, j, 0) : e == 1 ? along(i + 1, j, 3) : e == 2 ? along(i, j + 1, 0) : along(i, j, 3);
+        for (const Run& r : runs) street(r.line[0], r.line[1], r.line[2], r.line[3], sideKind[e], sideWidth[e]);
     }
     for (const auto& c : locals) street(c[0] + ox, c[1] + oz, c[2] + ox, c[3] + oz, StreetKind::Local, look.width[int(StreetKind::Local)]);
+    // Streets that stop short of the water run on to the promenade.
+    for (size_t n = 0, end = sb.streets.size(); n < end; ++n) {
+        const Street s = sb.streets[n];
+        const auto reach = [&](int64_t ax, int64_t az, int64_t bx, int64_t bz) {
+            const int64_t length = std::max<int64_t>(1, int64_t(isqrt(uint64_t((bx - ax) * (bx - ax) + (bz - az) * (bz - az)))));
+            if (built(bx + (bx - ax) * 60 / length, bz + (bz - az) * 60 / length)) return;
+            int64_t x = bx, z = bz;
+            if (toPromenade(ax, az, x, z) && spans(bx, bz, x, z, false)) street(bx, bz, x, z, StreetKind::Local, look.width[int(StreetKind::Local)]);
+        };
+        reach(s.ax, s.az, s.bx, s.bz);
+        reach(s.bx, s.bz, s.ax, s.az);
+    }
     const size_t streets = sb.streets.size();
     for (const auto& c : alleys) street(c[0] + ox, c[1] + oz, c[2] + ox, c[3] + oz, StreetKind::Alley, look.width[int(StreetKind::Alley)]);
     // Nobody bridges a river for an alley that no house faces and nothing
@@ -281,6 +285,7 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
                                         [&](const Street& o) { return offLine(s, o.ax, o.az) <= 3 || offLine(s, o.bx, o.bz) <= 3; });
         if (!faced && !joined) sb.streets.erase(sb.streets.begin() + std::ptrdiff_t(n));
     }
+    addPromenade(sb);
     return superblocks_.emplace(key, std::move(sb)).first->second;
 }
 

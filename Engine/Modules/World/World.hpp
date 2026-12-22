@@ -6,6 +6,7 @@
 #include <array>
 #include <climits>
 #include <cstdint>
+#include <functional>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -18,7 +19,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 18;
+inline constexpr uint32_t GeneratorVersion = 19;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -215,6 +216,9 @@ private:
         int32_t lake = INT32_MIN; // Water level of a lake around the node.
     };
     const RiverInfo& riverInfo(int64_t ix, int64_t iz);
+    // Decimetres to the edge of the nearest river of at least a flow, negative
+    // on it. INT32_MAX a kilometre or more away.
+    int32_t riverBank(int64_t gx, int64_t gz, int32_t flow);
 
     struct Town {
         Settlement at;
@@ -236,9 +240,12 @@ private:
         std::vector<Region> regions;            // One per block.
         std::vector<std::array<int64_t, 4>> cuts; // Lines of the local streets.
         std::vector<int> group;                 // Of blocks that touch, one per block.
-        std::vector<std::array<bool, 4>> touches; // Sides of the cell each group borders.
-        int root = -1;                          // The group at the settlement's centre.
+        int groups = 0;
     };
+    // A stretch of a line with blocks along it, and streets that join such
+    // stretches. Owners tell whose blocks they are.
+    struct Stretch { std::array<int64_t, 4> line; int64_t from, to; int owner; };
+    struct Run { std::array<int64_t, 4> line; std::vector<int> owners; };
     struct District {
         bool built = false;
         Region region = Region::Suburb;
@@ -249,11 +256,29 @@ private:
         std::vector<Block> blocks;
         std::vector<Region> regions;
         std::vector<std::array<int64_t, 4>> streets; // Local streets between the blocks.
-        std::array<bool, 4> side{};             // Whether a block borders the side,
-        std::array<std::array<int64_t, 4>, 4> along{}; // and the part of it that has blocks.
+        std::array<bool, 4> side{};             // Whether a block borders the side.
     };
     const Plan& plan(int64_t i, int64_t j);
+    struct Group { int64_t i, j; int group; };
+    const Group& rootOf(uint64_t settlement, int64_t cx, int64_t cz);
     bool joined(int64_t i, int64_t j, int group);
+    // The streets along the south (0) or west (3) side of a cell, from blocks
+    // on both sides of it. Owners: twice the group for the cell itself, one
+    // more for the cell beyond; of standing blocks just 0 and 1.
+    const std::vector<Run>& planned(int64_t i, int64_t j, int side);
+    const std::vector<Run>& along(int64_t i, int64_t j, int side);
+    void stretches(const std::array<int64_t, 4>& line, const std::vector<Block>&, const std::function<int(size_t)>& owner, std::vector<Stretch>&);
+    std::vector<Run> runs(std::vector<Stretch>, bool arterial);
+    bool spans(int64_t ax, int64_t az, int64_t bx, int64_t bz, bool arterial);
+
+    // The water's edge in towns, see Shores.cpp.
+    const std::vector<int32_t>& shoreSquare(int64_t i, int64_t j);
+    int32_t shorePoint(int64_t x, int64_t z);
+    int32_t shore(int64_t gx, int64_t gz);
+    std::vector<std::array<int64_t, 4>> promenade(int64_t i, int64_t j);
+    void addPromenade(Superblock&);
+    const District* townBehind(int64_t gx, int64_t gz);
+    bool toPromenade(int64_t ax, int64_t az, int64_t& bx, int64_t& bz);
     const District& district(int64_t i, int64_t j);
     const District* blockAt(int64_t gx, int64_t gz, size_t& block);
     // Whether a plot stands on dry ground gentle enough to build on; sets its height.
@@ -283,6 +308,9 @@ private:
     std::unordered_map<uint64_t, Town> towns_;
     std::unordered_map<uint64_t, Plan> plans_;
     std::unordered_map<uint64_t, bool> joined_;
+    std::unordered_map<uint64_t, Group> roots_;
+    std::unordered_map<uint64_t, std::vector<Run>> planned_, along_;
+    std::unordered_map<uint64_t, std::vector<int32_t>> shores_;
     std::unordered_map<uint64_t, District> districts_;
     std::unordered_map<uint64_t, Superblock> superblocks_;
     std::unordered_map<uint64_t, Superblock> villages_;

@@ -162,6 +162,32 @@ const Generator::RiverInfo& Generator::riverInfo(int64_t ix, int64_t iz) {
     return riverInfo_.emplace(key, info).first->second;
 }
 
+// Distance to the course of a river segment, and how far along it the
+// nearest point lies, in quarters of it.
+static int64_t offCourse(const int64_t (&x)[5], const int64_t (&z)[5], int64_t gx, int64_t gz, int64_t& along) {
+    int64_t best = INT64_MAX;
+    along = 0;
+    for (int i = 0; i < 4; ++i) {
+        const int64_t ex = x[i + 1] - x[i], ez = z[i + 1] - z[i];
+        const int64_t len2 = ex * ex + ez * ez;
+        const int64_t t = len2 ? std::clamp<int64_t>(((gx - x[i]) * ex + (gz - z[i]) * ez) * One / len2, 0, One) : 0;
+        const int64_t cx = x[i] + ex * t / One, cz = z[i] + ez * t / One;
+        const int64_t d2 = (gx - cx) * (gx - cx) + (gz - cz) * (gz - cz);
+        if (d2 < best) best = d2, along = i * One + t;
+    }
+    return int64_t(isqrt(uint64_t(best)));
+}
+
+int32_t Generator::riverBank(int64_t gx, int64_t gz, int32_t flow) {
+    const int64_t ix = floorDiv(gx, RiverCell), iz = floorDiv(gz, RiverCell);
+    int64_t best = INT32_MAX, along;
+    for (int64_t nz = iz - 1; nz <= iz + 2; ++nz)
+        for (int64_t nx = ix - 1; nx <= ix + 2; ++nx)
+            if (const RiverInfo& info = riverInfo(nx, nz); info.flows && info.segment.flow >= flow)
+                best = std::min(best, offCourse(info.x, info.z, gx, gz, along) - info.segment.width / 2);
+    return int32_t(best);
+}
+
 Sample Generator::sample(int64_t gx, int64_t gz) {
     Sample out = relief(gx, gz);
     const bool city = out.region == Region::NewCity || out.region == Region::OldCity;
@@ -186,17 +212,8 @@ Sample Generator::sample(int64_t gx, int64_t gz) {
             }
             if (!info.flows) continue;
             const RiverSegment& s = info.segment;
-            // Nearest point on the polyline, and how far along it lies.
-            int64_t best = INT64_MAX, along = 0;
-            for (int i = 0; i < 4; ++i) {
-                const int64_t ex = info.x[i + 1] - info.x[i], ez = info.z[i + 1] - info.z[i];
-                const int64_t len2 = ex * ex + ez * ez;
-                const int64_t t = len2 ? std::clamp<int64_t>(((gx - info.x[i]) * ex + (gz - info.z[i]) * ez) * One / len2, 0, One) : 0;
-                const int64_t cx = info.x[i] + ex * t / One, cz = info.z[i] + ez * t / One;
-                const int64_t d2 = (gx - cx) * (gx - cx) + (gz - cz) * (gz - cz);
-                if (d2 < best) best = d2, along = i * One + t;
-            }
-            const int64_t d = int64_t(isqrt(uint64_t(best)));
+            int64_t along;
+            const int64_t d = offCourse(info.x, info.z, gx, gz, along);
             if (d >= s.width / 2 + Reach) continue;
             rivers[count++] = {d, s.levelA + int32_t(int64_t(s.levelB - s.levelA) * along / (4 * One)), s.width / 2, s.flow};
         }

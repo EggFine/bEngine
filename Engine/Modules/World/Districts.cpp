@@ -141,18 +141,38 @@ const Generator::Plan& Generator::plan(int64_t i, int64_t j) {
     urban::gridCut(seed_, whole, ox, oz, look.block, wobble, blocks, d.cuts);
     for (auto& c : d.cuts) c = {c[0] + ox, c[1] + oz, c[2] + ox, c[3] + oz};
 
-    for (const Quad& q : blocks) {
+    // A block stands clear of the promenade along the water. One that reaches
+    // into it is halved, twice at most, and the parts that clear it stand.
+    const auto clear = [&](const Quad& q) {
+        // The strip along the narrowest river is 58 m wide.
+        const int64_t n = std::max({q.length(0), q.length(1), q.length(2), q.length(3)}) / 300 + 1;
+        for (int64_t w = 0; w <= n; ++w)
+            for (int64_t u = 0; u <= n; ++u) {
+                const auto at = [&](const int64_t (&v)[4]) { return (v[0] * (n - u) * (n - w) + v[1] * u * (n - w) + v[2] * u * w + v[3] * (n - u) * w) / (n * n); };
+                if (shore(at(q.x) + ox, at(q.z) + oz) >= 0) return false;
+            }
+        return true;
+    };
+    const auto place = [&](const auto& self, const Quad& q, int depth) -> void {
         const int64_t mx = (q.x[0] + q.x[1] + q.x[2] + q.x[3]) / 4 + ox, mz = (q.z[0] + q.z[1] + q.z[2] + q.z[3]) / 4 + oz;
+        if (!clear(q)) {
+            if (depth == 2) return;
+            Quad a, b;
+            const auto c = urban::cutAcross(q, StreetKind::Local, One / 2, One / 2, a, b);
+            d.cuts.push_back({c[0] + ox, c[1] + oz, c[2] + ox, c[3] + oz});
+            self(self, a, depth + 1);
+            self(self, b, depth + 1);
+            return;
+        }
         Region r = d.region;
-        const bool centre = urban::inside(q, d.cx - ox, d.cz - oz);
         const Town* t = urbanAt(mx, mz, r);
-        if (!centre && (!t || t->at.key() != d.settlement || sample(mx, mz).water)) continue;
-        if (centre) d.root = int(d.blocks.size());
+        if (!urban::inside(q, d.cx - ox, d.cz - oz) && (!t || t->at.key() != d.settlement || sample(mx, mz).still)) return;
         Block b;
         for (int e = 0; e < 4; ++e) b.x[size_t(e)] = q.x[e] + ox, b.z[size_t(e)] = q.z[e] + oz, b.edge[size_t(e)] = q.edge[e];
         d.blocks.push_back(b);
         d.regions.push_back(r);
-    }
+    };
+    for (const Quad& q : blocks) place(place, q, 0);
     const auto borders = [&](const Block& b, const std::array<int64_t, 4>& line) {
         for (int e = 0; e < 4; ++e) {
             const auto s = sideOf(b, e);
@@ -168,76 +188,136 @@ const Generator::Plan& Generator::plan(int64_t i, int64_t j) {
     d.group.assign(d.blocks.size(), -1);
     for (size_t k = 0; k < d.blocks.size(); ++k) {
         if (d.group[k] >= 0) continue;
-        const int g = int(d.touches.size());
-        d.touches.push_back({});
+        const int g = d.groups++;
         std::vector<size_t> open{k};
         d.group[k] = g;
         while (!open.empty()) {
             const size_t c = open.back();
             open.pop_back();
-            for (size_t e = 0; e < 4; ++e)
-                if (borders(d.blocks[c], {d.x[e], d.z[e], d.x[(e + 1) % 4], d.z[(e + 1) % 4]})) d.touches[size_t(g)][e] = true;
             for (size_t n = 0; n < d.blocks.size(); ++n)
                 if (d.group[n] < 0 && adjoin(d.blocks[c], d.blocks[n])) d.group[n] = g, open.push_back(n);
         }
     }
-    if (d.root >= 0) d.root = d.group[size_t(d.root)];
     return plans_.emplace(key, std::move(d)).first->second;
 }
 
+// Where blocks border a line, as stretches of it.
+void Generator::stretches(const std::array<int64_t, 4>& line, const std::vector<Block>& blocks, const std::function<int(size_t)>& owner,
+                          std::vector<Stretch>& out) {
+    for (size_t k = 0; k < blocks.size(); ++k)
+        for (int e = 0; e < 4; ++e) {
+            const auto s = sideOf(blocks[k], e);
+            if (!on(line, s[0], s[1]) || !on(line, s[2], s[3])) continue;
+            const int64_t p = apart(line[0], line[1], s[0], s[1]), q = apart(line[0], line[1], s[2], s[3]);
+            if (p == q) continue;
+            if (p < q) out.push_back({s, p, q, owner(k)});
+            else out.push_back({{s[2], s[3], s[0], s[1]}, q, p, owner(k)});
+        }
+}
+
+namespace {
+constexpr uint64_t sideKey(int64_t i, int64_t j, int side) { return det::child(det::child(uint64_t(side), i, j), 11); }
+}
+
+const std::vector<Generator::Run>& Generator::planned(int64_t i, int64_t j, int side) {
+    const uint64_t key = sideKey(i, j, side);
+    if (const auto it = planned_.find(key); it != planned_.end()) return it->second;
+    const Plan &here = plan(i, j), &beyond = side == 0 ? plan(i, j - 1) : plan(i - 1, j);
+    const size_t a = size_t(side), b = (a + 1) % 4;
+    const std::array<int64_t, 4> line = {here.x[a], here.z[a], here.x[b], here.z[b]};
+    std::vector<Stretch> parts;
+    stretches(line, here.blocks, [&](size_t k) { return here.group[k] * 2; }, parts);
+    const size_t own = parts.size();
+    if (beyond.settlement == here.settlement || own == 0) stretches(line, beyond.blocks, [&](size_t k) { return beyond.group[k] * 2 + 1; }, parts);
+    const bool arterial = own > 0 && parts.size() > own;
+    return planned_.emplace(key, runs(std::move(parts), arterial)).first->second;
+}
+
+const std::vector<Generator::Run>& Generator::along(int64_t i, int64_t j, int side) {
+    const uint64_t key = sideKey(i, j, side);
+    if (const auto it = along_.find(key); it != along_.end()) return it->second;
+    const District &here = district(i, j), &beyond = side == 0 ? district(i, j - 1) : district(i - 1, j);
+    const size_t a = size_t(side), b = (a + 1) % 4;
+    const std::array<int64_t, 4> line = {here.x[a], here.z[a], here.x[b], here.z[b]};
+    std::vector<Stretch> parts;
+    stretches(line, here.blocks, [](size_t) { return 0; }, parts);
+    stretches(line, beyond.blocks, [](size_t) { return 1; }, parts);
+    return along_.emplace(key, runs(std::move(parts), here.side[a] && beyond.side[a ^ 2])).first->second;
+}
+
+// Where a town's streets start from: the group of blocks nearest its centre,
+// in the first ring of cells around it that has any.
+const Generator::Group& Generator::rootOf(uint64_t settlement, int64_t cx, int64_t cz) {
+    if (const auto it = roots_.find(settlement); it != roots_.end()) return it->second;
+    const int64_t ni = floorDiv(cx, SuperblockSize), nj = floorDiv(cz, SuperblockSize);
+    Group root{ni, nj, -1};
+    int64_t best = INT64_MAX;
+    for (int64_t ring = 0; ring < 8 && best == INT64_MAX; ++ring)
+        for (int64_t j = nj - ring; j <= nj + ring; ++j)
+            for (int64_t i = ni - ring; i <= ni + ring; ++i) {
+                if (std::max(std::abs(i - ni), std::abs(j - nj)) != ring) continue;
+                const Plan& p = plan(i, j);
+                for (size_t k = 0; p.settlement == settlement && k < p.blocks.size(); ++k) {
+                    const Block& b = p.blocks[k];
+                    const int64_t d = apart((b.x[0] + b.x[2]) / 2, (b.z[0] + b.z[2]) / 2, cx, cz);
+                    if (d < best) best = d, root = {i, j, p.group[k]};
+                }
+            }
+    return roots_.emplace(settlement, root).first->second;
+}
+
 // Whether a group of blocks joins the middle of its town through other
-// blocks. Searches towards the centre first, so land inside the town is
-// settled quickly and an island is given up once it is all searched. The
-// answer belongs to the town, not to the order of the questions.
+// blocks and streets. Searches towards the centre first, so land inside the
+// town is settled quickly and an island is given up once it is all searched.
+// The answer belongs to the town, not to the order of the questions.
 bool Generator::joined(int64_t i, int64_t j, int group) {
-    struct Step { int64_t distance, i, j; int group; };
-    const auto id = [](int64_t i, int64_t j, int group) { return det::child(det::child(uint64_t(group), i, j), 7); };
-    if (const auto it = joined_.find(id(i, j, group)); it != joined_.end()) return it->second;
+    struct Step { int64_t distance; Group at; };
+    const auto id = [](const Group& g) { return det::child(det::child(uint64_t(g.group), g.i, g.j), 7); };
+    if (const auto it = joined_.find(id({i, j, group})); it != joined_.end()) return it->second;
     const uint64_t settlement = plan(i, j).settlement;
+    const uint64_t root = id(rootOf(settlement, plan(i, j).cx, plan(i, j).cz));
     const auto further = [](const Step& a, const Step& b) { return a.distance > b.distance; };
     std::vector<Step> open;
     std::vector<uint64_t> seen;
-    const auto visit = [&](int64_t i, int64_t j, int group) {
-        const uint64_t key = id(i, j, group);
-        if (std::ranges::find(seen, key) != seen.end()) return;
+    const auto visit = [&](const Group& g) {
+        const Plan& p = plan(g.i, g.j);
+        const uint64_t key = id(g);
+        if (p.settlement != settlement || std::ranges::find(seen, key) != seen.end()) return;
         seen.push_back(key);
-        const Plan& p = plan(i, j);
-        open.push_back({apart((p.x[0] + p.x[2]) / 2, (p.z[0] + p.z[2]) / 2, p.cx, p.cz), i, j, group});
+        open.push_back({apart((p.x[0] + p.x[2]) / 2, (p.z[0] + p.z[2]) / 2, p.cx, p.cz), g});
         std::ranges::push_heap(open, further);
     };
-    visit(i, j, group);
+    visit({i, j, group});
     bool found = false;
-    constexpr int64_t di[4] = {0, 1, 0, -1}, dj[4] = {-1, 0, 1, 0};
     while (!open.empty() && !found) {
         std::ranges::pop_heap(open, further);
-        const Step s = open.back();
+        const Group g = open.back().at;
         open.pop_back();
-        const Plan& p = plan(s.i, s.j);
-        if (p.root == s.group) {
+        if (id(g) == root) {
             found = true;
             break;
         }
-        if (const auto it = joined_.find(id(s.i, s.j, s.group)); it != joined_.end()) {
+        if (const auto it = joined_.find(id(g)); it != joined_.end()) {
             found = it->second;
             break; // Whatever is known of one group holds for all it joins.
         }
-        for (size_t e = 0; e < 4; ++e) {
-            if (!p.touches[size_t(s.group)][e]) continue;
-            // The street along a shared side joins every group on it.
-            for (size_t g = 0; g < p.touches.size(); ++g)
-                if (p.touches[g][e]) visit(s.i, s.j, int(g));
-            const Plan& o = plan(s.i + di[e], s.j + dj[e]);
-            if (o.settlement != settlement) continue;
-            for (size_t g = 0; g < o.touches.size(); ++g)
-                if (o.touches[g][(e + 2) % 4]) visit(s.i + di[e], s.j + dj[e], int(g));
-        }
+        // A street along a side joins every group that borders it.
+        const struct { int64_t i, j; int side, mine; } sides[4] = {{g.i, g.j, 0, 0}, {g.i, g.j, 3, 0}, {g.i, g.j + 1, 0, 1}, {g.i + 1, g.j, 3, 1}};
+        for (const auto& s : sides)
+            for (const Run& r : planned(s.i, s.j, s.side)) {
+                if (std::ranges::find(r.owners, g.group * 2 + s.mine) == r.owners.end()) continue;
+                for (const int o : r.owners) {
+                    if (o % 2 == 0) visit({s.i, s.j, o / 2});
+                    else visit(s.side == 0 ? Group{s.i, s.j - 1, o / 2} : Group{s.i - 1, s.j, o / 2});
+                }
+            }
     }
     for (const uint64_t key : seen) joined_[key] = found;
     return found;
 }
 
-// What stands in a cell: the blocks joined to the town, with every street
-// running from the first of them along it to the last.
+// What stands in a cell: the blocks joined to the town and the streets
+// between them.
 const Generator::District& Generator::district(int64_t i, int64_t j) {
     const uint64_t key = cellKey(i, j);
     if (const auto it = districts_.find(key); it != districts_.end()) return it->second;
@@ -247,25 +327,16 @@ const Generator::District& Generator::district(int64_t i, int64_t j) {
     for (size_t k = 0; k < p.blocks.size(); ++k)
         if (joined(i, j, p.group[k])) d.blocks.push_back(p.blocks[k]), d.regions.push_back(p.regions[k]);
     d.built = !d.blocks.empty();
-    const auto run = [&](const std::array<int64_t, 4>& line, std::array<int64_t, 4>& out) {
-        int64_t low = INT64_MAX, high = INT64_MIN;
-        for (const Block& b : d.blocks)
-            for (int e = 0; e < 4; ++e) {
-                const auto s = sideOf(b, e);
-                if (!on(line, s[0], s[1]) || !on(line, s[2], s[3])) continue;
-                for (size_t k = 0; k < 4; k += 2) {
-                    const int64_t t = apart(line[0], line[1], s[k], s[k + 1]);
-                    if (t < low) low = t, out[0] = s[k], out[1] = s[k + 1];
-                    if (t > high) high = t, out[2] = s[k], out[3] = s[k + 1];
-                }
-            }
-        return low < high;
-    };
-    std::array<int64_t, 4> out{};
-    for (const auto& c : p.cuts)
-        if (run(c, out)) d.streets.push_back(out);
-    for (size_t e = 0; e < 4; ++e)
-        if ((d.side[e] = run({d.x[e], d.z[e], d.x[(e + 1) % 4], d.z[(e + 1) % 4]}, out))) d.along[e] = out;
+    for (const auto& c : p.cuts) {
+        std::vector<Stretch> parts;
+        stretches(c, d.blocks, [](size_t) { return 0; }, parts);
+        for (const Run& r : runs(std::move(parts), false)) d.streets.push_back(r.line);
+    }
+    for (size_t e = 0; e < 4; ++e) {
+        std::vector<Stretch> parts;
+        stretches({d.x[e], d.z[e], d.x[(e + 1) % 4], d.z[(e + 1) % 4]}, d.blocks, [](size_t) { return 0; }, parts);
+        d.side[e] = !parts.empty();
+    }
     return districts_.emplace(key, std::move(d)).first->second;
 }
 
@@ -316,8 +387,10 @@ bool Generator::nearestStreet(int64_t& gx, int64_t& gz, uint64_t settlement) {
             const District& d = district(i, j);
             if (!d.built || d.settlement != settlement) continue;
             for (const auto& s : d.streets) consider(s);
-            for (size_t e = 0; e < 4; ++e)
-                if (d.side[e]) consider(d.along[e]);
+            for (const Run& r : along(i, j, 0)) consider(r.line);
+            for (const Run& r : along(i, j, 3)) consider(r.line);
+            for (const Run& r : along(i, j + 1, 0)) consider(r.line);
+            for (const Run& r : along(i + 1, j, 3)) consider(r.line);
         }
     gx = bx, gz = bz;
     return best != INT64_MAX;

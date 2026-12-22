@@ -130,8 +130,10 @@ std::vector<LinkPoint> Generator::throughTowns(const std::vector<LinkPoint>& lin
         const LinkPoint& q = line[std::min(first, n - 1)];
         return {onStreet(q, from), onStreet(q, to)};
     }
+    // A town whose middle is a green by the water still has streets near by.
+    const auto reaches = [&](LinkPoint q, uint64_t town) { return nearestStreet(q.gx, q.gz, town); };
     std::vector<LinkPoint> out;
-    if (first > 0) out.push_back(onStreet(line[first], from));
+    if (first > 0 || reaches(line.front(), from)) out.push_back(onStreet(line[first], from));
     for (size_t i = first; i < last;) {
         if (!in[i]) {
             out.push_back(line[i++]);
@@ -146,7 +148,7 @@ std::vector<LinkPoint> Generator::throughTowns(const std::vector<LinkPoint>& lin
         out.push_back(onStreet(line[std::min(end, n - 1)], town));
         i = end;
     }
-    if (last < n) out.push_back(onStreet(line[last - 1], to));
+    if (last < n || reaches(line.back(), to)) out.push_back(onStreet(line[last - 1], to));
     return out;
 }
 

@@ -25,6 +25,18 @@ Sample Generator::surface(int64_t gx, int64_t gz) {
         s.region = d->regions[block];
         return s;
     }
+    // Between a town and its water lies a green, not fields.
+    const int64_t i = floorDiv(gx, SuperblockSize), j = floorDiv(gz, SuperblockSize);
+    if (const District& d = district(i, j); !s.water && d.built && !shoreSquare(i, j).empty()) {
+        const bool beside = std::ranges::any_of(d.blocks, [&](const Block& b) {
+            constexpr int64_t near = 120 * Metre;
+            return std::ranges::min(b.x) - near < gx && std::ranges::max(b.x) + near > gx && std::ranges::min(b.z) - near < gz && std::ranges::max(b.z) + near > gz;
+        });
+        if (beside) {
+            s.region = Region::Wasteland;
+            return s;
+        }
+    }
     // Town and city land that is not built up is country.
     if (s.region == Region::NewCity || s.region == Region::OldCity || s.region == Region::Town || s.region == Region::Suburb) s.region = countryside(gx, gz);
     if (s.water || (s.region != Region::Wasteland && s.region != Region::Jungle) || s.height < 100 || s.height > 15000) return s;

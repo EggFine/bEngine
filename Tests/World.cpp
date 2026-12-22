@@ -424,7 +424,7 @@ void urban() {
     int64_t sharedEnds = 0;
     std::unordered_map<uint64_t, int64_t> perBlock;
     std::vector<int64_t> flatsWide;
-    int64_t shopWide = 0, emptyBlocks = 0, unexplained = 0, cutOff = 0;
+    int64_t lakeMetres = 0, riverMetres = 0, longest = 0, shopWide = 0, emptyBlocks = 0, unexplained = 0, cutOff = 0;
     double worst = 1;
     std::array<int64_t, StreetKindCount> steepKinds{};
     int64_t steepestStreet = 0;
@@ -460,6 +460,15 @@ void urban() {
                         const int64_t len = offStreet({s.ax, s.az, s.ax, s.az}, s.bx, s.bz);
                         streetMetres[size_t(s.kind)] += len;
                         ++streets;
+                        // Only arterials cross rivers, and lakes where they are narrow.
+                        int64_t lake = 0;
+                        for (int64_t t = 0; s.bridge && t <= len; t += 40) {
+                            const Sample w = g.sample(s.ax + (s.bx - s.ax) * t / std::max<int64_t>(len, 1), s.az + (s.bz - s.az) * t / std::max<int64_t>(len, 1));
+                            const bool deep = w.water && !w.culvertable();
+                            if (s.kind != StreetKind::Arterial) lakeMetres += deep && w.still ? 40 : 0, riverMetres += deep && !w.still ? 40 : 0;
+                            lake = w.still ? lake + 40 : 0;
+                            longest = std::max(longest, lake);
+                        }
                         steepStreets += s.grade > 80;
                         if (s.grade > 80) ++steepKinds[size_t(s.kind)];
                         check(s.grade <= StreetGrade || (s.stairs && s.kind != StreetKind::Arterial), "A street is too steep and is not stairs");
@@ -566,6 +575,10 @@ void urban() {
     // the rest further out seem cut off. With a window over the whole city
     // it is 99.7 %.
     check(worst > 0.98, "Part of a town has no way to the rest");
+    std::printf("Local streets and alleys over lakes %lld m, over rivers %lld m; the longest bridge of an arterial over a lake %lld m\n",
+                (long long)lakeMetres / 10, (long long)riverMetres / 10, (long long)longest / 10);
+    check(lakeMetres == 0 && riverMetres == 0, "A side street runs over water");
+    check(longest <= 1300, "A bridge over the wide part of a lake");
     check(unexplained * 200 < int64_t(blockAreas.size()), "Blocks stand empty without water or slopes");
     check(met * 2 > sharedEnds, "Most local streets do not line up across arterials");
     check(overlaps == 0, "Plots overlap");
@@ -603,6 +616,7 @@ void villages() {
                 check(!v.streets.empty(), "A village has no street");
                 // Every lane starts on the main street, the first street.
                 const Street& spine = v.streets.front();
+                for (const Street& st : v.streets) check(!st.bridge, "A village street runs over water");
                 for (size_t k = 1; k < v.streets.size(); ++k, ++lanes)
                     check(offStreet(spine, v.streets[k].ax, v.streets[k].az) <= 3, "A village lane does not start on the main street");
                 check(offStreet(spine, s.gx, s.gz) <= 3, "The main street misses the village centre where the roads end");
@@ -685,7 +699,7 @@ void determinism() {
                 if (s.kind == SettlementKind::Village)
                     for (const Plot& p : g.village(s).plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x829f35c694444482ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x907030285576ba45ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {

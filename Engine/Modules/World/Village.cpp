@@ -95,9 +95,22 @@ const Superblock& Generator::village(const Settlement& v) {
         out.streets.push_back(s);
     };
     const auto along = [&](const Frame& f, int64_t t, int64_t& x, int64_t& z) { x = f.x + f.ux * t / Unit, z = f.z + f.uz * t / Unit; };
-    int64_t ex, ez;
-    along(spine, 2 * half, ex, ez);
-    street(spine.x, spine.z, ex, ez, StreetKind::Local, SpineWidth);
+    // The main street runs both ways from the centre as far as the village
+    // goes, or to the water.
+    const auto dryTo = [&](int64_t towards) {
+        for (int64_t t = half;; t += towards * 40) {
+            int64_t x, z;
+            along(spine, t, x, z);
+            const Sample s = sample(x, z);
+            if (s.water && !s.culvertable()) return std::clamp<int64_t>(t - towards * 120, 0, 2 * half);
+            if (t <= 0 || t >= 2 * half) return std::clamp<int64_t>(t, 0, 2 * half);
+        }
+    };
+    const int64_t begin = std::min(dryTo(-1), half), finish = std::max(dryTo(1), half);
+    int64_t bx, bz, ex, ez;
+    along(spine, begin, bx, bz);
+    along(spine, finish, ex, ez);
+    street(bx, bz, ex, ez, StreetKind::Local, SpineWidth);
 
     std::vector<Plot> plots;
     const auto row = [&](const Frame& f, int side, int64_t from, int64_t to, int64_t offset) {
@@ -112,9 +125,9 @@ const Superblock& Generator::village(const Settlement& v) {
     // of them, and the houses of a lane start beyond the main street's row.
     for (int side = -1; side <= 1; side += 2) {
         std::vector<int64_t> lanes;
-        for (int64_t t = 300 + rng.range(0, 200); t < 2 * half - 300; t += rng.range(500, 700))
+        for (int64_t t = begin + 300 + rng.range(0, 200); t < finish - 300; t += rng.range(500, 700))
             if (rng.chance(2, 3)) lanes.push_back(t);
-        int64_t from = 20;
+        int64_t from = begin + 20;
         for (const int64_t t : lanes) {
             row(spine, side, from, t - LaneWidth / 2 - 10, SpineWidth / 2 + 10);
             from = t + LaneWidth / 2 + 10;
@@ -124,12 +137,15 @@ const Superblock& Generator::village(const Settlement& v) {
             const Frame lane{sx, sz, -spine.uz * side, spine.ux * side};
             int64_t lx, lz;
             along(lane, length, lx, lz);
-            street(sx, sz, lx, lz, StreetKind::Alley, LaneWidth);
+            Street way{sx, sz, lx, lz, StreetKind::Alley, LaneWidth, 0, false, false, false};
+            measure(way);
+            if (way.bridge) continue; // Not over a river.
+            out.streets.push_back(way);
             const int64_t start = SpineWidth / 2 + 10 + depth + 30;
             row(lane, 1, start, length - 10, LaneWidth / 2 + 10);
             row(lane, -1, start, length - 10, LaneWidth / 2 + 10);
         }
-        row(spine, side, from, 2 * half - 20, SpineWidth / 2 + 10);
+        row(spine, side, from, finish - 20, SpineWidth / 2 + 10);
     }
     const uint64_t block = det::child(det::child(seed_, Layout + 1), key);
     // Houses stand clear of the country roads and of water and steep ground.
