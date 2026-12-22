@@ -17,6 +17,7 @@ glm::vec3 lifted(glm::dvec2 q, double height) { return {float(q.x), float(height
 // What the ground of a cell is made of, from the layout at its middle and how
 // steeply it lies.
 Surface material(const Sample& s, const glm::vec3& normal) {
+    if (s.crop == Crop::FishPond) return Surface::Grass; // The banks; the bed is an area of its own.
     if (s.water) return Surface::Dirt;          // The bed.
     if (normal.y < 0.80f) return Surface::Rock; // Steeper than 37 degrees.
     switch (s.region) {
@@ -29,7 +30,7 @@ Surface material(const Sample& s, const glm::vec3& normal) {
         switch (s.crop) {
         case Crop::Field: return Surface::Field;
         case Crop::Orchard: return Surface::Orchard;
-        default: return Surface::Paddy; // Fish ponds too: their water lies on top.
+        default: return Surface::Paddy;
         }
     default: return s.height < 300 && s.height >= 0 ? Surface::Sand : Surface::Grass;
     }
@@ -51,11 +52,11 @@ bool alongGrid(const Patch& p, glm::dvec2 a, glm::dvec2 b) {
 
 // An upright face from a to b where the ground on this side, at `ha` and
 // `hb`, stands above what lies beyond.
-void step(Assembler& parts, glm::dvec2 a, glm::dvec2 b, double ha, double hb, double beyondA, double beyondB) {
+void step(Assembler& parts, glm::dvec2 a, glm::dvec2 b, double ha, double hb, double beyondA, double beyondB, Surface made = Surface::Concrete) {
     const double la = std::min(ha, beyondA), lb = std::min(hb, beyondB);
     if (ha - la < 0.01 && hb - lb < 0.01) return;
     const glm::vec3 wall[4] = {lifted(a, la), lifted(b, lb), lifted(b, hb), lifted(a, ha)};
-    parts.face(Surface::Concrete, true, wall);
+    parts.face(made, true, wall);
 }
 
 // One piece of ground: bare or part of an area, flat within a triangle of the
@@ -86,7 +87,8 @@ void piece(const Patch& p, Assembler& parts, const Polygon& ring, const Area* on
         const Area* beyond = p.area((a + b) * 0.5 + glm::dvec2(d.y, -d.x) * 0.01);
         if (beyond && beyond->portal >= 0 && glm::dot(glm::dvec2(d.y, -d.x), p.features.portals[size_t(beyond->portal)].in) > 0.9) continue; // The way in.
         const double ha = p.lie(on, a), hb = p.lie(on, b), ba = p.lie(beyond, a), bb = p.lie(beyond, b);
-        step(parts, a, b, ha, hb, ba, bb);
+        const Surface made = beyond && beyond->pad && beyond->surface == Surface::Dirt ? Surface::Dirt : Surface::Concrete;
+        step(parts, a, b, ha, hb, ba, bb, made);
         // A pad is one flat sheet and leaves the step up to it to the ground.
         if (beyond && beyond->pad) step(parts, b, a, bb, ba, hb, ha);
     }
@@ -196,6 +198,7 @@ void mouth(const Patch& p, Assembler& parts, const Portal& t) {
     // Inside: road, walls, ceiling and the end.
     const double in = PortalDepth, rise = t.rise * in;
     quad(t.surface, at(clear, 0, 0), at(-clear, 0, 0), at(-clear, in, rise), at(clear, in, rise));
+    quad(t.surface, at(clear, 0, -1), at(-clear, 0, -1), at(-clear, 0, 0), at(clear, 0, 0)); // Down to the road, which may lie a hair lower.
     quad(Surface::Concrete, at(clear, Out, 0), at(clear, in, rise), at(clear, in, PortalHeight), at(clear, Out, PortalHeight));
     quad(Surface::Concrete, at(-clear, in, rise), at(-clear, Out, 0), at(-clear, Out, PortalHeight), at(-clear, in, PortalHeight));
     quad(Surface::Concrete, at(-clear, Out, PortalHeight), at(clear, Out, PortalHeight), at(clear, in, PortalHeight), at(-clear, in, PortalHeight));
@@ -219,6 +222,18 @@ void river(const Patch& p, Assembler& parts, const Stream& w) {
         if (k == 0) first = n;
         if (k >= 2) parts.triangle(Surface::Water, false, first, n - 1, n);
     }
+}
+
+// The water of a pond, cut at the rim of the tile.
+void pool(const Patch& p, Assembler& parts, const Pond& pond) {
+    const double size = p.metres() * Patch::Cells;
+    const Polygon tile = {{0, 0}, {size, 0}, {size, size}, {0, size}};
+    Polygon q;
+    for (size_t e = 0; e < 4; ++e) q.push_back({double(pond.x[e] - p.ox) / 10, double(pond.z[e] - p.oz) / 10});
+    for (size_t k = 0; k < 4 && !q.empty(); ++k) q = leftOf(q, tile[k], tile[(k + 1) % 4]);
+    std::vector<glm::vec3> corners;
+    for (const glm::dvec2& c : q) corners.push_back(lifted(c, double(pond.level) / 100));
+    parts.face(Surface::Water, false, corners);
 }
 
 // Lakes and the sea lie level over every cell that has a wet corner; the
@@ -257,8 +272,12 @@ TileMesh Mesher::build(Tile tile) {
         for (int i = 0; i < Patch::Cells; i += coarse) {
             const Sample s = world_->surface(p.ox + (2 * i + coarse) * p.step / 2, p.oz + (2 * j + coarse) * p.step / 2);
             const Surface made = material(s, p.normal(i + coarse / 2, j + coarse / 2));
+            const bool fields = tile.level == 0 && s.region == Region::Farmland && !s.water;
             for (int b = 0; b < coarse; ++b)
-                for (int a = 0; a < coarse; ++a) surfaces[size_t((j + b) * Patch::Cells + i + a)] = made;
+                for (int a = 0; a < coarse; ++a) {
+                    const int64_t x = p.ox + (2 * (i + a) + 1) * p.step / 2, z = p.oz + (2 * (j + b) + 1) * p.step / 2;
+                    surfaces[size_t((j + b) * Patch::Cells + i + a)] = fields && world_->fieldBank(x, z) ? Surface::Grass : made;
+                }
         }
     for (int j = 0; j < Patch::Cells; ++j)
         for (int i = 0; i < Patch::Cells; ++i) {
@@ -281,6 +300,7 @@ TileMesh Mesher::build(Tile tile) {
     if (tile.level == 0)
         for (const Portal& t : p.features.portals) mouth(p, parts, t);
     for (const Stream& w : p.features.streams) river(p, parts, w);
+    for (const Pond& pond : p.features.ponds) pool(p, parts, pond);
     lakes(p, parts);
 
     // Skirts hang from the rim, facing out, in the colour of the cell inside.

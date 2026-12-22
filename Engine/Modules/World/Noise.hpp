@@ -74,6 +74,7 @@ int32_t townRadius(uint64_t seed, int64_t cellX, int64_t cellZ);
 // Coarse terrain fields that several layers read.
 int32_t continent(uint64_t seed, int64_t gx, int64_t gz);
 int32_t mountainMask(uint64_t seed, int64_t gx, int64_t gz);
+int32_t valleyNoise(uint64_t seed, int64_t gx, int64_t gz); // Zero along the floors of the broad valleys.
 
 constexpr int32_t clampFixed(int64_t v, int64_t low, int64_t high) {
     return int32_t(v < low ? low : v > high ? high : v);

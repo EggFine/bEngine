@@ -25,7 +25,9 @@ bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t
             const Sample s = g.surface(ox + x * pixel, oz + z * pixel);
             heights[size_t(z) * width + x] = s.height;
             regions[size_t(z) * width + x] = uint8_t(uint8_t(s.region) | (s.water ? 0x80 : 0));
-            crops[size_t(z) * width + x] = uint8_t(s.crop);
+            // The top bit marks the banks between fields.
+            const bool bank = pixel <= 50 && s.region == Region::Farmland && !s.water && g.fieldBank(ox + x * pixel, oz + z * pixel);
+            crops[size_t(z) * width + x] = uint8_t(uint8_t(s.crop) | (bank ? 0x80 : 0));
         }
     std::ofstream f(file, std::ios::binary);
     const int32_t head[4] = {0x4d574542, int32_t(GeneratorVersion), width, height};

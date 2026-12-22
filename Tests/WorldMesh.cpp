@@ -350,6 +350,30 @@ void water(Generator& g) {
     check(high * 5 < std::max<int64_t>(shores, 5), "Water spills over its banks");
 }
 
+// Ponds hold water between their bed and their banks.
+void ponds(Generator& g) {
+    Mesher m(g);
+    int64_t count = 0;
+    double off = 0, freeboard = 1e9;
+    for (int64_t cell = 0; cell < 1600 && count < 40; ++cell)
+        for (const Pond& p : g.ponds(cell % 40 - 20, cell / 40 - 20)) {
+            const int64_t cx = (p.x[0] + p.x[2]) / 2, cz = (p.z[0] + p.z[2]) / 2;
+            const WorldPos centre = WorldPos::at(cx, cz);
+            const TileMesh t = m.build(centre.chunk);
+            float y;
+            check(afloat(t, float(centre.x) / 10, -float(centre.z) / 10, y), "A pond without water");
+            off = std::max(off, double(std::abs(y - float(p.level) / 100)));
+            check(m.height(centre) < y - 1, "A pond is not dug out");
+            check(g.surface(cx, cz).crop == Crop::FishPond && g.surface(cx, cz).level == p.level, "The layout and the mesh disagree on a pond");
+            for (size_t e = 0; e < 4; ++e) // A metre outside each corner.
+                freeboard = std::min(freeboard, double(m.height(WorldPos::at(p.x[e] + (p.x[e] > cx ? 10 : -10), p.z[e] + (p.z[e] > cz ? 10 : -10)))) - double(y));
+            ++count;
+        }
+    std::printf("Ponds: %lld, the water at most %.3f m off its level, the lowest bank %.2f m above it\n", (long long)count, off, freeboard);
+    check(count > 10, "Too few ponds to tell");
+    check(off < 0.01 && freeboard > 0, "A pond does not hold its water");
+}
+
 void timing(Generator& g) {
     {
         // What a player waits for the first time: one tile, then the ring round it.
@@ -421,8 +445,13 @@ int main(int argc, char** argv) {
             for (int64_t k = 0; k < 225 && !at.gx; ++k)
                 for (const Link* l : g.links(k % 15 - 7, k / 15 - 7))
                     for (size_t i = 1; i + 1 < l->points.size(); ++i)
-                        if ((l->points[i].flags & Tunnel) && !(l->points[i - 1].flags & Tunnel) && l->points[i].gz > l->points[i - 1].gz + 300) at.gx = l->points[i].gx, at.gz = l->points[i].gz;
+                        if ((l->points[i].flags & Tunnel) && !(l->points[i - 1].flags & Tunnel) && l->points[i].gz - l->points[i - 1].gz > std::abs(l->points[i].gx - l->points[i - 1].gx)) at.gx = l->points[i].gx, at.gz = l->points[i].gz;
             obj(g, argv[2], "tunnel", at);
+            // Fish ponds between fields.
+            at = {};
+            for (int64_t k = 0; k < 1600 && !at.gx; ++k)
+                if (const auto& ponds = g.ponds(k % 40 - 20, k / 40 - 20); ponds.size() > 3) at.gx = ponds[0].x[2], at.gz = ponds[0].z[2];
+            obj(g, argv[2], "ponds", at);
             at = {};
             for (int64_t k = 0; k < 40000 && !at.gx; ++k) {
                 const int64_t x = (k % 200 - 100) * 3000, z = (k / 200 - 100) * 3000;
@@ -438,6 +467,7 @@ int main(int argc, char** argv) {
         plots(g);
         tunnels(g);
         water(g);
+        ponds(g);
         timing(g);
         std::printf("World mesh tests passed.\n");
         return 0;

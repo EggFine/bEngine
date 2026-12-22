@@ -112,7 +112,7 @@ def read_layer(path):
     crops = np.frombuffer(data, "u1", width * height, offset).reshape(height, width)
     # Rows run south to north; images run top to bottom.
     return dict(version=version, origin=(ox, oz), pixel=pixel, heights=heights[::-1], regions=(regions & 0x7F)[::-1],
-                water=(regions & 0x80).astype(bool)[::-1], crops=crops[::-1])
+                water=(regions & 0x80).astype(bool)[::-1], crops=(crops & 0x7F)[::-1], banks=(crops & 0x80).astype(bool)[::-1])
 
 
 def hillshade(heights, pixel_metres):
@@ -133,6 +133,7 @@ def region_panel(layer):
     if layer["pixel"] <= 100:  # Close enough to see the parcels.
         for k in range(1, len(CROPS)):
             rgb[layer["crops"] == k] = CROPS[k][1]
+        rgb[layer["banks"]] *= 0.82
     water = layer["water"]
     rgb[water] = WATER
     shade = hillshade(heights, layer["pixel"] / 10.0)

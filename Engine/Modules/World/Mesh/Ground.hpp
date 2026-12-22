@@ -39,6 +39,7 @@ struct Patch {
 
 // The mouth of a tunnel, metres: clearance beside the road, how far in it is
 // built, and its height.
+inline constexpr double PondDepth = 1.2; // From the water of a pond to its bed.
 inline constexpr double PortalGap = 0.8, PortalDepth = 14, PortalHeight = 5.6;
 
 // The ground of a tile with its roads. Plots wait for `place`, because their

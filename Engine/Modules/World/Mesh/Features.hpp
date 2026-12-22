@@ -71,6 +71,7 @@ struct Features {
     std::vector<Deck> decks;
     std::vector<Stream> streams; // At level 0; further off rivers are areas.
     std::vector<Portal> portals;
+    std::vector<Pond> ponds;     // At level 0; further off they are areas.
     std::vector<Plot> plots;     // At level 0, those that reach into the rectangle.
 };
 

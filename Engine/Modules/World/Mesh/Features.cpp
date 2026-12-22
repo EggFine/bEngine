@@ -239,6 +239,18 @@ Features gather(Generator& world, int64_t x0, int64_t z0, int64_t x1, int64_t z1
                 t = t1;
             }
         }
+    for (int64_t j = floorDiv(z0, SuperblockSize); j <= floorDiv(z1, SuperblockSize); ++j)
+        for (int64_t i = floorDiv(x0, SuperblockSize); i <= floorDiv(x1, SuperblockSize); ++i)
+            for (const Pond& p : world.ponds(i, j)) {
+                if (level == 0) {
+                    if (std::ranges::max(p.x) >= x0 && std::ranges::min(p.x) <= x1 && std::ranges::max(p.z) >= z0 && std::ranges::min(p.z) <= z1) out.ponds.push_back(p);
+                    continue;
+                }
+                Area a;
+                for (size_t e = 0; e < 4; ++e) a.ring.push_back(box.at(p.x[e], p.z[e]));
+                a.surface = Surface::Water;
+                water.push_back(std::move(a));
+            }
     // Plots. A park keeps the lie of the land.
     std::vector<Area> parks;
     for (const Superblock* s : places)

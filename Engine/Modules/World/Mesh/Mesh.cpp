@@ -49,6 +49,16 @@ std::shared_ptr<const Patch> Mesher::ground(ChunkPos c) {
         a.surface = Surface::Pad, a.pad = true, a.level = plotLevel(plot);
         areas.push_back(std::move(a));
     }
+    // The beds of ponds lie under everything a road brings.
+    std::vector<Area> beds;
+    for (const Pond& pond : p->features.ponds) {
+        Area a;
+        for (size_t e = 0; e < 4; ++e) a.ring.push_back({double(pond.x[e] - p->ox) / 10, double(pond.z[e] - p->oz) / 10});
+        a.low = a.high = a.ring.front();
+        for (const glm::dvec2& q : a.ring) a.low = glm::min(a.low, q), a.high = glm::max(a.high, q);
+        a.surface = Surface::Dirt, a.pad = true, a.level = double(pond.level) / 100 - PondDepth;
+        beds.push_back(std::move(a));
+    }
     // The mouth of a tunnel is roofed over, and the ground kept out of it.
     for (size_t k = 0; k < p->features.portals.size(); ++k) {
         const Portal& t = p->features.portals[k];
@@ -62,6 +72,7 @@ std::shared_ptr<const Patch> Mesher::ground(ChunkPos c) {
     }
     // Pads lie on top of everything.
     areas.insert(areas.end(), std::make_move_iterator(p->features.areas.begin()), std::make_move_iterator(p->features.areas.end()));
+    areas.insert(areas.end(), std::make_move_iterator(beds.begin()), std::make_move_iterator(beds.end()));
     p->features.areas = std::move(areas);
     p->levelled = true;
     sort(*p);

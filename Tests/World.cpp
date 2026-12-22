@@ -23,6 +23,7 @@ struct Digest {
     uint64_t value = 0;
     void add(uint64_t v) { value = be::det::hash(value ^ v); }
 };
+Digest cityPlots; // Every plot `urban` looks at, hillsides included.
 
 ChunkPos randomChunk(be::det::Rng& rng) {
     // Near the origin, and far out where 32-bit decimetre positions would overflow.
@@ -67,7 +68,7 @@ void statistics() {
             const Sample s = g.surface(x * step, z * step);
             ++count[size_t(s.region)];
             ++crops[size_t(s.crop)];
-            check(s.region != Region::Farmland || (!s.water && s.crop != Crop::None), "Farmland under water or without a crop");
+            check(s.region != Region::Farmland || (s.crop != Crop::None && s.water == (s.crop == Crop::FishPond)), "Farmland under water or without a crop");
             water += s.water;
             ++total;
             const Sample e = g.surface(x * step + 40, z * step);
@@ -81,6 +82,28 @@ void statistics() {
     std::printf("\nWater %.1f%%, steepest 4 m rise %.2f m, in cities %.2f m\n", 100.0 * double(water) / double(total),
                 double(steepest) / 100.0, double(urbanSteepest) / 100.0);
     for (int r = 1; r < RegionCount; ++r) check(count[size_t(r)] > 0, "A region type never appears");
+    // Whole stretches grow one crop: a field 200 m on is mostly the same.
+    int64_t alike = 0, pairsOf = 0, groups = 0, pondsFound = 0;
+    for (int64_t z = -half; z < half; z += 3)
+        for (int64_t x = -half; x < half; x += 3) {
+            const Sample s = g.surface(x * step, z * step), e = g.surface(x * step + 600, z * step);
+            if (s.region != Region::Farmland || e.region != Region::Farmland) continue;
+            ++pairsOf, alike += s.crop == e.crop;
+        }
+    for (int64_t j = -40; j < 40; ++j)
+        for (int64_t i = -40; i < 40; ++i) {
+            const auto& ponds = g.ponds(i, j);
+            groups += !ponds.empty(), pondsFound += int64_t(ponds.size());
+            for (const Pond& p : ponds)
+                for (size_t e = 0; e < 4; ++e) {
+                    check(be::world::floorDiv(p.x[e], SuperblockSize) == i && be::world::floorDiv(p.z[e], SuperblockSize) == j, "A pond reaches out of its cell");
+                    check(g.sample(p.x[e], p.z[e]).height > p.level && !g.sample(p.x[e], p.z[e]).water, "A pond stands above its banks");
+                }
+        }
+    std::printf("Fields 60 m apart grow the same crop %.0f%% of the time; %lld ponds in %lld groups over 41 km square\n", 100.0 * double(alike) / double(std::max<int64_t>(pairsOf, 1)),
+                (long long)pondsFound, (long long)groups);
+    check(alike * 10 > pairsOf * 8, "Crops change from field to field");
+    check(groups > 20 && pondsFound > groups * 2, "Too few groups of ponds");
     std::printf("Farmland by crop:");
     for (int c = 1; c < CropCount; ++c)
         std::printf(" %.*s %.0f%%", int(name(Crop(c)).size()), name(Crop(c)).data(), 100.0 * double(crops[size_t(c)]) / double(std::max<int64_t>(count[size_t(Region::Farmland)], 1)));
@@ -505,6 +528,8 @@ void urban() {
                     for (size_t a = 0; a < sb.plots.size(); ++a) {
                         const Plot& p = sb.plots[a];
                         ++plots, ++buildings[size_t(p.building)];
+                        cityPlots.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
+                        cityPlots.add(uint64_t(uint32_t(p.dirX)) << 32 | uint32_t(p.depth));
                         uses[size_t(p.use)] += int64_t(p.width) * p.depth;
                         check((p.frontage & Front) != 0, "A plot has no front on a street");
                         // What the building generator needs to build on it.
@@ -698,8 +723,19 @@ void determinism() {
             for (const Settlement& s : g.settlements(x, z))
                 if (s.kind == SettlementKind::Village)
                     for (const Plot& p : g.village(s).plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
+    // Fields, the banks between them and fish ponds.
+    for (int64_t z = -60; z < 60; ++z)
+        for (int64_t x = -60; x < 60; ++x) {
+            const Sample s = g.surface(x * 610, z * 610);
+            d.add(uint64_t(s.region) | uint64_t(s.crop) << 8 | uint64_t(g.fieldBank(x * 610, z * 610)) << 16 | uint64_t(uint32_t(s.level)) << 32);
+        }
+    for (int64_t j = -20; j < 20; ++j)
+        for (int64_t i = -20; i < 20; ++i)
+            for (const Pond& p : g.ponds(i, j)) d.add(uint64_t(p.x[0]) ^ uint64_t(p.z[2]) << 24 ^ uint64_t(uint32_t(p.level)) << 40);
+    check(cityPlots.value != 0, "The city plots were not looked at");
+    d.add(cityPlots.value);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x907030285576ba45ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x650fea4d00594c62ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {

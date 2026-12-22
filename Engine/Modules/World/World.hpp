@@ -19,7 +19,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 20;
+inline constexpr uint32_t GeneratorVersion = 21;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -70,6 +70,8 @@ struct Sample {
     // Water a road can cross on a culvert rather than a bridge.
     bool culvertable() const;
     Crop crop = Crop::None; // Set by `Generator::surface` on farmland.
+    // Fixed point: 0 on the floor of a broad valley, up to One on the land between.
+    int32_t valley = 0;
     // The region cell the point belongs to and what its site is. `region`
     // differs where a town does not fill its cell.
     Region cell = Region::Sea;
@@ -136,6 +138,14 @@ struct Link {
 // Steepest grade each kind of link may have, in parts per thousand.
 inline constexpr int32_t MaxGrade[LinkKindCount] = {60, 90, 25};
 
+// A fish pond, dug into flat farmland: a quadrilateral, counter-clockwise,
+// with its water at one level.
+struct Pond {
+    std::array<int64_t, 4> x{}, z{};
+    int32_t level = 0; // Centimetres.
+    friend bool operator==(const Pond&, const Pond&) = default;
+};
+
 // Generates the world of one seed. Caches what it has computed, so asking for
 // a place twice is cheap, but the result never depends on what was asked
 // before. Not thread safe: give each thread its own generator.
@@ -151,6 +161,12 @@ public:
     // layers that place settlements, roads and towns read `sample`; maps,
     // chunk terrain and vegetation read this.
     Sample surface(int64_t gx, int64_t gz);
+    // Whether a point of farmland lies on the bank between two fields. Banks
+    // follow the valleys, about 35 m apart, with cross banks every 75 m or so.
+    bool fieldBank(int64_t gx, int64_t gz);
+    // The fish ponds whose ground lies in a cell of the arterial lattice as
+    // it would be without jitter; none reaches out of it.
+    const std::vector<Pond>& ponds(int64_t i, int64_t j);
     ChunkTerrain terrain(ChunkPos);
     // Settlements owned by one region cell.
     const std::vector<Settlement>& settlements(int64_t cellX, int64_t cellZ);
@@ -189,6 +205,10 @@ private:
     // The ground before rivers carve it.
     Sample relief(int64_t gx, int64_t gz);
     Region countryside(int64_t gx, int64_t gz);
+    // Whether land is farmed, by the settlements around it and its lie;
+    // `here` is then the height of its relief.
+    bool farmed(const Sample&, int64_t gx, int64_t gz, int32_t& here);
+    int32_t slope(int64_t gx, int64_t gz, int32_t here, int64_t over);
     struct CityCentre { int64_t cellX, cellZ; int32_t radius; };
     CityCentre cityCentre(int64_t cellX, int64_t cellZ);
     // down: direction, -1 a hollow with no way out, -2 sea, -3 a hollow
@@ -316,6 +336,7 @@ private:
     std::unordered_map<uint64_t, Group> roots_;
     std::unordered_map<uint64_t, std::vector<Run>> planned_, along_;
     std::unordered_map<uint64_t, std::vector<int32_t>> shores_;
+    std::unordered_map<uint64_t, std::vector<Pond>> ponds_;
     std::unordered_map<uint64_t, District> districts_;
     std::unordered_map<uint64_t, Superblock> superblocks_;
     std::unordered_map<uint64_t, Superblock> villages_;

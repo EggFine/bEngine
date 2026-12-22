@@ -30,6 +30,7 @@ int32_t continent(uint64_t seed, int64_t gx, int64_t gz) {
     // Biased towards land: the coast is an edge of the world, not most of it.
     return fractal(det::child(seed, Continent), gx, gz, 48000 * Metre, 3) + fixed(3, 20);
 }
+int32_t valleyNoise(uint64_t seed, int64_t gx, int64_t gz) { return fractal(det::child(seed, Valleys), gx, gz, 6000 * Metre, 2); }
 int32_t mountainMask(uint64_t seed, int64_t gx, int64_t gz) {
     return clampFixed(2 * int64_t(fractal(det::child(seed, Mountains), gx, gz, 20000 * Metre, 2)), 0, One);
 }
@@ -164,13 +165,14 @@ Sample Generator::relief(int64_t gx, int64_t gz) {
     // about 6 km apart and gullies about 2 km apart. Water gathers in the gullies,
     // the gullies run into the valleys, and the streams form trees instead
     // of running side by side down a smooth slope. Shallower in towns.
-    const int64_t broad = fractal(det::child(seed_, Valleys), gx, gz, 6000 * Metre, 2);
+    const int64_t broad = valleyNoise(seed_, gx, gz);
     const int64_t narrow = valueNoise(det::child(seed_, Gullies), gx, gz, 2000 * Metre);
     // Troughs are rounded (the square of the noise), so their floors are
     // smooth at the scale of the river lattice. Gullies fade out near the
     // floor of a valley, so the floor runs on without steps that would dam
     // its river.
     const int64_t wide = (broad * broad) >> 16, small = (narrow * narrow) >> 16;
+    out.valley = int32_t(wide);
     const int64_t fade = wide * 6 < One ? wide * 6 : One;
     const int64_t valleys = (wide * 4000 + (small * fade >> 16) * 1500) / One;
     const int64_t carve = valleys * (fixed(7, 20) + (int64_t(rugged) * 13 / 20)) >> 16;
