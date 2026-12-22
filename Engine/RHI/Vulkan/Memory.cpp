@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <map>
 #include <stdexcept>
 
 namespace be::vulkan {
@@ -290,11 +292,27 @@ void DeviceTable::flush(vk::CommandBuffer cmd, Buffer& staging, vk::DeviceSize& 
     }
     if (!bytes_.empty()) staging.write(bytes_.data(),bytes_.size(),size_t(at));
     std::vector<vk::BufferCopy> copies;
+    const auto copy=[&] {
+        if (!copies.empty()) cmd.copyBuffer(staging.handle(),handle(),copies);
+        copies.clear();
+    };
+    // What was freed and given away again is written twice. Nothing orders the
+    // regions of one copy, so a later update waits for those it writes over.
+    std::map<vk::DeviceSize,vk::DeviceSize> written; // End of each range by its start, since the last barrier.
     for (const auto& op : ops_) {
+        const auto after=written.lower_bound(op.offset);
+        if ((after!=written.end() && after->first<op.offset+op.bytes) ||
+            (after!=written.begin() && std::prev(after)->second>op.offset)) {
+            copy();
+            const vk::MemoryBarrier2 before(Stage::eCopy|Stage::eClear,Mask::eTransferWrite,Stage::eCopy|Stage::eClear,Mask::eTransferWrite);
+            cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(before));
+            written.clear();
+        }
+        written.emplace(op.offset,op.offset+op.bytes);
         if (op.fill) cmd.fillBuffer(handle(),op.offset,op.bytes,op.value);
         else copies.emplace_back(at+op.from,op.offset,op.bytes);
     }
-    if (!copies.empty()) cmd.copyBuffer(staging.handle(),handle(),copies);
+    copy();
     at+=vk::DeviceSize(bytes_.size());
     at=(at+15)&~vk::DeviceSize(15);
     ops_.clear();
