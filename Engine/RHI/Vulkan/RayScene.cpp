@@ -12,7 +12,14 @@ Fn entry(vk::Device device, const char* name) {
     if (!p) throw std::runtime_error(std::string("Missing Vulkan entry point: ") + name);
     return p;
 }
+bool solid(const DrawRange& part, const Material& m) {
+    return !part.skipShadow&&!m.waterSurface&&!m.unlit&&!m.animatedCaster&&m.alpha==AlphaMode::Opaque;
+}
 } // namespace
+
+bool RayScene::holds(const Mesh& mesh) {
+    return !mesh.materials.empty()&&std::ranges::any_of(mesh.parts,[&](const DrawRange& p){return solid(p,mesh.materials.at(p.material));});
+}
 
 RayScene::Acceleration::~Acceleration() {
     if (handle) destroy(device,handle,nullptr);
@@ -130,7 +137,7 @@ RayScene::RayScene(Context& ctx, const Mesh& mesh, vk::Buffer vertices, vk::Buff
     const auto indexBase=addressOf(indexBuffer);
     for(const auto& range:mesh.parts){
         const auto& m=mesh.materials.at(range.material);
-        if(range.skipShadow||m.waterSurface||m.unlit||m.animatedCaster||m.alpha!=AlphaMode::Opaque)continue;
+        if(!solid(range,m))continue;
         if(range.drawDistance>0){
             auto [it,created]=shared.try_emplace(std::make_pair(range.firstIndex,range.indexCount),0);
             if(created){

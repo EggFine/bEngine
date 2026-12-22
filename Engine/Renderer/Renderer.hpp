@@ -119,6 +119,9 @@ public:
     [[nodiscard]] bool rayShadows() const;
     [[nodiscard]] bool rayReflections() const;
     [[nodiscard]] bool supportsRayQueries() const;
+    // Whether the scene has anything for rays to hit. Without, as when all of it
+    // is streamed in, shadow maps and mirrors stand in for the ray options.
+    [[nodiscard]] bool rayScene() const;
     [[nodiscard]] bool usingDlss() const;
     [[nodiscard]] DisplayOutput displayOutput() const;
     void displayChanged();

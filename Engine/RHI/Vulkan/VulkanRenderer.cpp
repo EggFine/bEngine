@@ -302,6 +302,7 @@ struct Renderer::Impl {
     bool rebuild{true};
     bool rayCapable{};
     bool shadowRays{},reflectionRays{};
+    bool rayScene{}; // The scene has something for rays to hit.
     // Timestamps around each pass, one block of queries per frame in flight.
     static constexpr uint32_t Marks=FrameTimings::Passes+1;
     vk::UniqueQueryPool timers,statistics;
@@ -473,13 +474,13 @@ struct Renderer::Impl {
         : window(owner), ctx(owner, log, validation, options), shaders(options.shaderDirectory) {
         if (!options.atlas.empty()) atlas = std::make_unique<vulkan::Atlas>(ctx, options.atlas);
         rayCapable = ctx.rayQueries;
-        ctx.rayQueries = rayCapable && (options.rayShadows||options.rayReflections);
+        ctx.rayQueries = rayCapable && raysFor(mesh,options.rayShadows||options.rayReflections);
         shadowRays=options.rayShadows;reflectionRays=options.rayReflections;
         streamCapacity=mesh.materials.empty()?0:options.streamedParts;
         reservedGeometry={options.streamedVertices,options.streamedIndices};
         textureUploadBytes=options.textureUploadBytes;
         adoptScene(makeStore(mesh));
-        if (ctx.rayQueries && !mesh.materials.empty()) {
+        if (ctx.rayQueries) {
             try {
                 rays = std::make_unique<vulkan::RayScene>(ctx,mesh,store->vertices->handle(),store->indices->handle());
             } catch (const std::exception& error) {
@@ -511,10 +512,18 @@ struct Renderer::Impl {
         }
     }
 
+    // A scene streamed in whole leaves nothing for rays to hit, and keeps its shadow maps.
+    bool raysFor(const Mesh& mesh,bool wanted){
+        rayScene=vulkan::RayScene::holds(mesh);
+        if(wanted&&!rayScene)ctx.log.info("Ray queries off: this scene has nothing for rays to hit");
+        return wanted&&rayScene;
+    }
+
     bool reconfigure(const RendererOptions& options, const Mesh& mesh) {
         if(!ctx.presentation.compatible(options))return false;
-        const bool needRays=options.rayShadows||options.rayReflections;
-        if (needRays && !rayCapable) throw std::runtime_error("Ray queries unavailable");
+        const bool wantRays=options.rayShadows||options.rayReflections;
+        if (wantRays && !rayCapable) throw std::runtime_error("Ray queries unavailable");
+        const bool needRays=raysFor(mesh,wantRays);
         vulkan::check(ctx.presentation.wsi.idle(*ctx.device),"Wait for graphics settings");
         ctx.presentation.release();
         pipeline.reset();
@@ -570,8 +579,9 @@ struct Renderer::Impl {
         if (mesh.materials.empty() || !materials) throw std::invalid_argument("Reload expects a material scene");
         const auto before=ctx.validation.errors.load();
         auto next=makeStore(mesh);
+        const bool needRays=raysFor(mesh,rayCapable&&(shadowRays||reflectionRays));
         std::unique_ptr<vulkan::RayScene> acceleration;
-        if (ctx.rayQueries) acceleration=std::make_unique<vulkan::RayScene>(ctx,mesh,next->vertices->handle(),next->indices->handle());
+        if (needRays) acceleration=std::make_unique<vulkan::RayScene>(ctx,mesh,next->vertices->handle(),next->indices->handle());
         auto surfaces=std::make_unique<vulkan::Materials>(
             ctx,mesh,acceleration?acceleration->handle():vk::AccelerationStructureKHR{});
         if (ctx.validation.errors.load()!=before) throw std::runtime_error("Replacement scene failed GPU validation");
@@ -580,10 +590,15 @@ struct Renderer::Impl {
         materials.swap(surfaces);
         rays.swap(acceleration);
         adoptScene(std::move(next));
-        makeOcclusion();
         lodStats={};
         shadowReady=false;
         history.invalidate();
+        if (ctx.rayQueries!=needRays) { // The shaders with ray queries are others.
+            ctx.rayQueries=needRays;
+            pipeline.reset();
+            rebuild=true;
+            prepare(window.pixelSize());
+        } else makeOcclusion();
     }
 
     void reloadAtlas(const std::filesystem::path& image) {
@@ -1740,6 +1755,7 @@ bool Renderer::supportsWireframe() const { return impl_->ctx.wireframe; }
 bool Renderer::rayShadows() const { return impl_->rays && impl_->shadowRays; }
 bool Renderer::rayReflections() const { return impl_->rays && impl_->reflectionRays; }
 bool Renderer::supportsRayQueries() const { return impl_->rayCapable; }
+bool Renderer::rayScene() const { return impl_->rayScene; }
 bool Renderer::usingDlss() const { return impl_->ctx.presentation.active() && !impl_->ctx.presentation.fsrActive(); }
 DisplayOutput Renderer::displayOutput() const {return impl_->swap?impl_->swap->output:DisplayOutput::SDR;}
 void Renderer::displayChanged(){impl_->rebuild=true;}
