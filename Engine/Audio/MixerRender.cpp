@@ -317,8 +317,8 @@ void Mixer::Impl::sing(Voice& v, const Voice::Glide& to) noexcept {
     constexpr int Past = int(std::tuple_size_v<decltype(v.past)>), Lead = 2;
     Channel plain{};
     int end = Block + 1;
-    const double last = v.at + double(from.step) * Block + double(stepUp) * (Block * (Block + 1) * .5);
-    if (first == 0 && v.slope == 0 && v.level == 1 && v.at >= 1 && last + 3 < double(frames)) {
+    const double after = v.at + double(from.step) * Block + double(stepUp) * (Block * (Block + 1) * .5);
+    if (first == 0 && v.slope == 0 && v.level == 1 && v.at >= 1 && after + 3 < double(frames)) {
         // Most blocks lie well inside the clip.
         const double begin = v.at, step = double(from.step), bend = double(stepUp) * .5;
         for (int n = 0; n < Block; ++n) {
@@ -327,7 +327,7 @@ void Mixer::Impl::sing(Voice& v, const Voice::Glide& to) noexcept {
             const int16_t* c = data + (i - 1) * channels;
             plain[size_t(n)] = between(c[0], c[channels], c[2 * channels], c[3 * channels], float(at - double(i))) * Scale;
         }
-        v.at = last;
+        v.at = after;
     } else {
         end = play([&](int n) { plain[size_t(n)] = sample(v.at, 0) * v.level; });
     }
