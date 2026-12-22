@@ -266,6 +266,8 @@ const std::vector<Fitting> outside = exterior(b); // Exterior.hpp：外墙和屋
 
 三级的三角形都在 `Shape::lodIndices` 里（某一级里没有的材质留一个面积为零的三角形），`Range::lods` 记着每级的范围和误差；`batch` 把它们一起排好，`draw` 的第二个重载填好 `DrawRange::lods`，渲染器按屏幕上的大小选。
 
+`batch` 排好以后，`Library::release(first)` 把从 `first` 起的形状的顶点和索引真正还给系统，只留 `ranges`、碰撞用的 `points` 和 `solid`，以及按尺寸找形状的索引，后来的楼照样共用这些形状。还过的形状再交给 `batch` 会抛异常。
+
 ## 合理性验证
 
 `validate` 对任意生成结果检查 18 条硬规则，测试批量跑，违规必须是 0：

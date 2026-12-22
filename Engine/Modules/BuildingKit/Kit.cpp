@@ -1,5 +1,7 @@
 #include "Modules/BuildingKit/Builder.hpp"
 
+#include <stdexcept>
+
 namespace be::building::kit {
 
 const char* name(Surface s) {
@@ -20,10 +22,21 @@ uint32_t Library::shape(const Key& key, const std::function<void(Builder&)>& mak
     return it->second;
 }
 
+void Library::release(size_t first) {
+    for (size_t k = first; k < shapes_.size(); ++k) {
+        Shape& s = shapes_[k];
+        std::vector<Vertex>().swap(s.vertices);
+        std::vector<uint32_t>().swap(s.indices);
+        std::vector<uint32_t>().swap(s.lodIndices);
+        s.released = true;
+    }
+}
+
 Batch batch(const Library& library, size_t first) {
     Batch out;
     const auto& shapes = library.shapes();
     for (size_t k = first; k < shapes.size(); ++k) {
+        if (shapes[k].released) throw std::logic_error("A building shape was batched after its release");
         const auto base = uint32_t(out.vertices.size());
         out.firstIndex.push_back(uint32_t(out.indices.size()));
         out.vertices.insert(out.vertices.end(), shapes[k].vertices.begin(), shapes[k].vertices.end());

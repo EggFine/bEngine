@@ -62,6 +62,7 @@ struct Shape {
     // stands in for thin bars.
     std::vector<glm::vec3> points;
     std::vector<uint32_t> solid;
+    bool released = false; // Its vertices and indices have been given back.
 };
 
 class Builder;
@@ -73,6 +74,10 @@ public:
     using Key = std::vector<int32_t>;
     uint32_t shape(const Key&, const std::function<void(Builder&)>& make);
     [[nodiscard]] const std::vector<Shape>& shapes() const { return shapes_; }
+    // Gives back the memory of the vertices and indices of the shapes from
+    // `first` on, once `batch` has laid them out. Their ranges and what is
+    // solid stay, and buildings go on sharing them.
+    void release(size_t first = 0);
 
 private:
     std::vector<Shape> shapes_;
@@ -144,7 +149,7 @@ struct StairPlan {
 std::vector<StairPlan> stairs(const Building&); // Every flight but the lifts.
 
 // Shapes from `first` on, laid out for one upload; shape first + k begins at
-// `firstIndex[k]`.
+// `firstIndex[k]`. Throws for shapes that have been released.
 struct Batch {
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices, firstIndex;
