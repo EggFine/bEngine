@@ -7,7 +7,7 @@
 #include <initializer_list>
 
 // Every word a name is made of. Change a list and the world is named anew:
-// raise GeneratorVersion. The pools must stay at least as large as the number
+// raise StreetscapeVersion. The pools must stay at least as large as the number
 // of slots Names.cpp hands out, which the test of the names checks.
 namespace be::world::lists {
 namespace {

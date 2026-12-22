@@ -1089,7 +1089,7 @@ void streetscape() {
     }
     std::printf("Of them %lld stand on or right before a plot, %lld on a carriageway; %lld bays on a plot, %lld off the kerb on a street, %lld wires without a pole; digest %016llx\n", (long long)onPlot, (long long)onRoad, (long long)crowded, (long long)blocked, (long long)unlinked, (unsigned long long)d.value);
     check(onPlot == 0 && onRoad == 0 && crowded == 0 && blocked == 0 && unlinked == 0, "Something along the streets stands where it must not");
-    check(d.value == 0x3ccceabdb9f80ff6ull, "The digest of what stands along the streets changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x3ccceabdb9f80ff6ull, "The digest of what stands along the streets changed: raise StreetscapeVersion and update the expected value");
 }
 
 // Places, roads and streets have names of their own, and signs tell the truth.
@@ -1245,12 +1245,12 @@ void names() {
         ++compared;
     }
     std::printf("Digest of the names %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0xf5d03440719301d1ull, "The digest of the names changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0xf5d03440719301d1ull, "The digest of the names changed: raise StreetscapeVersion and update the expected value");
 }
 
 int main(int argc, char** argv) {
     try {
-        check(be::world::generatorVersion() == GeneratorVersion, "Version");
+        check(be::world::generatorVersion() == GeneratorVersion && be::world::streetscapeVersion() == StreetscapeVersion, "Version");
         // One part that fails does not hide what the others find.
         int failed = 0;
         // Names on the command line run only those parts. `determinism` needs
