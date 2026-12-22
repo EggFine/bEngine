@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace be::building::kit {
 namespace {
@@ -36,6 +37,27 @@ void Builder::face(Surface surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::
 void Builder::quad(Surface surface, glm::vec3 corner, glm::vec3 right, glm::vec3 up, float width, float height) {
     if (width < Least || height < Least) return;
     face(surface, corner, corner + right * width, corner + right * width + up * height, corner + up * height, right);
+}
+
+void Builder::stop(glm::vec3 low, glm::vec3 high, uint32_t sides) {
+    const bool drew = std::exchange(drawn, false), stopped = std::exchange(solid, true);
+    box(Surface::Concrete, low, high, sides);
+    drawn = drew, solid = stopped;
+}
+
+void Builder::stop(glm::vec3 edge, glm::vec3 right, glm::vec3 down, float width, float length, float thick) {
+    const bool drew = std::exchange(drawn, false), stopped = std::exchange(solid, true);
+    const glm::vec3 x = right * width, z = down * length, y = glm::cross(right, down) * thick; // y leads into the slab.
+    const auto side = [&](glm::vec3 corner, glm::vec3 across, glm::vec3 up) {
+        face(Surface::Concrete, corner, corner + across, corner + across + up, corner + up, glm::normalize(across));
+    };
+    side(edge + z, x, -z);
+    side(edge + y, x, z);
+    side(edge + z + y, x, -y);
+    side(edge + x + y, -x, -y);
+    side(edge + y, z, -y);
+    side(edge + x + z + y, -z, -y);
+    drawn = drew, solid = stopped;
 }
 
 void Builder::panel(Surface surface, Surface low, float band, glm::vec3 corner, glm::vec3 right, glm::vec3 up, float width,

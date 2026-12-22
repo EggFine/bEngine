@@ -45,6 +45,7 @@ uint32_t unit(Library& library, uint8_t kind, int32_t width, int32_t height, int
     const float w = metres(width), h = metres(height), d = metres(depth), gap = .09f;
     if (kind == style::Bracket)
         return library.shape({UnitPiece, width, height, depth}, [&](Builder& b) {
+            b.stop({-w * .5f, 0, 0}, {w * .5f, h, d});
             b.solid = false;
             casing(b, w, h, gap, d - gap, 0);
             for (const float s : {-1.f, 1.f}) { // Angle irons under the feet, with a strut back to the wall.
@@ -64,6 +65,7 @@ uint32_t unit(Library& library, uint8_t kind, int32_t width, int32_t height, int
         });
     return library.shape({LedgePiece, width, height, depth}, [&](Builder& b) {
         // A concrete ledge with a screen of slats before the unit.
+        b.stop({-w * .5f, -.02f, 0}, {w * .5f, h, d});
         b.solid = false;
         b.box(Surface::Concrete, {-w * .5f, -.02f, 0}, {w * .5f, .06f, d}, Builder::All & ~uint32_t(Builder::Back));
         for (int level = 0; level < 2; ++level) {
@@ -95,6 +97,7 @@ uint32_t unit(Library& library, uint8_t kind, int32_t width, int32_t height, int
 uint32_t rack(Library& library, int32_t width, int32_t depth, int32_t height) {
     return library.shape({RackPiece, width, depth, height}, [&](Builder& b) {
         const float w = metres(width) * .5f, d = metres(depth), h = metres(height);
+        b.stop({-w, h - .05f, 0}, {w, h, d});
         b.solid = false;
         for (const float s : {-1.f, 1.f}) b.box(Surface::Grille, {s * (w - .1f) - .012f, h - .05f, 0}, {s * (w - .1f) + .012f, h - .02f, d});
         for (const float z : {.4f, .7f, .97f}) b.rod(Surface::Steel, {-w, h - .01f, d * z}, {w, h - .01f, d * z}, .013f, 5, true);
@@ -127,6 +130,7 @@ uint32_t sign(Library& library, uint8_t kind, int32_t width, int32_t height, int
         // The paint of each style, on a white board. By now all of it has faded.
         static constexpr glm::vec3 paints[style::Boards] = {{.82f, .15f, .10f}, {.10f, .25f, .55f}, {.13f, .38f, .24f}, {.95f, .88f, .70f}, {.90f, .58f, .12f}, {.30f, .20f, .14f}};
         const glm::vec3 paint = paints[kind % style::Boards];
+        b.stop({-w, 0, 0}, {w, h, d});
         b.solid = false;
         b.tint = paint;
         b.box(Surface::Signboard, {-w + f, f, 0}, {w - f, h - f, d - .015f}, Builder::Front);
@@ -183,11 +187,12 @@ uint32_t tank(Library& library, uint8_t kind, int32_t width, int32_t depth, int3
         if (kind == style::Concrete) {
             // On stub walls, with a manhole and an overflow.
             const float foot = std::min(.6f, h * .25f);
+            b.stop({-w, 0, -d}, {w, h, d});
+            b.solid = false;
             for (const float s : {-1.f, 0.f, 1.f}) b.box(Surface::Concrete, {s * (w - .15f) - .12f, 0, -d + .1f}, {s * (w - .15f) + .12f, foot, d - .1f}, Upright);
             b.box(Surface::Facade, {-w, foot, -d}, {w, h - .12f, d});
             b.box(Surface::Concrete, {-w - .06f, h - .12f, -d - .06f}, {w + .06f, h, d + .06f});
             b.box(Surface::Concrete, {w - 1.f, h, -.35f}, {w - .3f, h + .15f, .35f}, Builder::All & ~uint32_t(Builder::Bottom));
-            b.solid = false;
             b.rod(Surface::Pipe, {-w + .4f, 0, d + .05f}, {-w + .4f, foot + .5f, d + .05f}, .04f, 6, true);
             b.same(NearError);
             b.plainer(FarError);
@@ -223,6 +228,10 @@ uint32_t tank(Library& library, uint8_t kind, int32_t width, int32_t depth, int3
                 b.rod(Surface::Steel, {-w + .05f, foot + r, 0}, {w - .05f, foot + r, 0}, r, sides, true);
             }
         };
+        if (const float r = kind == style::Upright ? std::min(w, d) - .06f : (h - foot) * .5f; kind == style::Upright) b.stop({-r, foot, -r}, {r, h, r});
+        else b.stop({-w + .05f, foot, -r}, {w - .05f, h, r});
+        b.stop({-w, 0, -d}, {w, foot, d});
+        b.solid = false;
         frame();
         drum(20);
         b.plainer(NearError);
@@ -245,6 +254,8 @@ uint32_t solar(Library& library, int32_t width, int32_t depth, int32_t height) {
         const glm::vec3 top{0, h - 2 * r + .05f, -d + 2 * r}, foot{0, .18f, d - .05f}, down = glm::normalize(foot - top);
         const float run = glm::length(foot - top);
         const glm::vec3 out = glm::normalize(glm::cross(X, -down));
+        b.stop({-w, h - 2 * r, -d}, {w, h, -d + 2 * r});
+        b.stop(top - X * w, X, down, w * 2, run, .08f);
         b.solid = false;
         for (int level = 0; level < 2; ++level) {
             if (level) b.plainer(NearError);
@@ -276,6 +287,9 @@ uint32_t solar(Library& library, int32_t width, int32_t depth, int32_t height) {
 uint32_t coolingTower(Library& library, int32_t width, int32_t depth, int32_t height) {
     return library.shape({CoolingPiece, width, depth, height}, [&](Builder& b) {
         const float w = metres(width) * .5f, d = metres(depth) * .5f, h = metres(height), foot = .3f, ring = .5f, r = std::min(w, d) * .78f;
+        b.stop({-w, 0, -d}, {w, h - ring, d});
+        b.stop({-r, h - ring, -r}, {r, h, r});
+        b.solid = false;
         const auto shell = [&](int sides) {
             b.box(Surface::Appliance, {-w, foot, -d}, {w, h - ring, d});
             b.rod(Surface::Appliance, {0, h - ring, 0}, {0, h, 0}, r, sides, true);
@@ -284,7 +298,6 @@ uint32_t coolingTower(Library& library, int32_t width, int32_t depth, int32_t he
             for (const float t : {-1.f, 1.f}) b.box(Surface::Concrete, {s * (w - .2f) - .15f, 0, t * (d - .2f) - .15f}, {s * (w - .2f) + .15f, foot, t * (d - .2f) + .15f}, Upright);
         shell(20);
         // Louvres on two sides, where the air goes in, and the fan's guard.
-        b.solid = false;
         const float low = foot + .35f, high = h - ring - .25f;
         const int slats = std::max(1, int((high - low) / .16f));
         for (const float s : {-1.f, 1.f})
@@ -296,7 +309,6 @@ uint32_t coolingTower(Library& library, int32_t width, int32_t depth, int32_t he
             const float reach = std::sqrt(1 - s * s) * r;
             b.box(Surface::Grille, {s * r - .015f, h, -reach}, {s * r + .015f, h + .02f, reach});
         }
-        b.solid = true;
         b.plainer(NearError);
         shell(10);
         for (const float s : {-1.f, 1.f}) b.quad(Surface::Grille, {s * (w + .02f), low, s < 0 ? -d + .1f : d - .1f}, {0, 0, -s}, {0, 1, 0}, 2 * d - .2f, (high - low) * .56f);

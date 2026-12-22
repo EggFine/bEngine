@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Modules/Building/Exterior.hpp"
 #include "Modules/Building/Stairs.hpp"
 #include "Scene/Mesh.hpp"
 
@@ -116,6 +117,10 @@ struct Options {
     // windows, which are opaque.
     bool shell = false;
     int32_t footing = 100; // How far foundations reach below the street, millimetres.
+    // What hangs outside and stands on the roof, if not all of exterior(): a
+    // game changes that list to show what became of a building. Give a shell
+    // and its inside the same one. Only read during the call.
+    const std::vector<Fitting>* fittings = nullptr;
 };
 std::vector<Instance> assemble(Library&, const Building&, const Options& = {});
 

@@ -150,6 +150,7 @@ uint32_t grille(Library& library, uint8_t kind, int32_t width, int32_t height, i
         });
     return library.shape({CagePiece, width, height, depth}, [&](Builder& b) {
         const float w = metres(width), h = metres(height), d = metres(depth);
+        b.stop({-w * .5f, 0, 0}, {w * .5f, h, d});
         b.solid = false;
         for (int level = 0; level < 2; ++level) {
             if (level) b.plainer(NearError);
@@ -260,6 +261,10 @@ uint32_t awning(Library& library, uint8_t kind, int32_t width, int32_t depth, in
             // Straight down to the edge, or a quarter round.
             return kind == style::Arched ? glm::vec2(std::sin(t * 1.5708f) * d, .03f + std::cos(t * 1.5708f) * (h - .03f)) : glm::vec2(t * d, h - t * (h - .08f));
         };
+        for (int k = 0, of = std::min(steps, 2); k < of; ++k) {
+            const glm::vec2 a = profile(k, of), c = profile(k + 1, of);
+            b.stop({-w, a.y, a.x}, X, glm::normalize(glm::vec3(0, c.y - a.y, c.x - a.x)), w * 2, glm::length(c - a), .05f);
+        }
         for (int level = 0; level < 2; ++level) {
             if (level) b.plainer(NearError);
             const int of = level ? std::min(steps, 2) : steps;

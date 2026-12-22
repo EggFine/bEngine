@@ -21,6 +21,11 @@ public:
                std::span<const Cut>);
     enum Side : uint32_t { Left = 1, Right = 2, Bottom = 4, Top = 8, Back = 16, Front = 32, All = 63 }; // -X +X -Y +Y -Z +Z
     void box(Surface, glm::vec3 low, glm::vec3 high, uint32_t sides = All);
+    // What people bump into instead of all the small parts of a thing: nothing
+    // to see, and level where they may stand on it. A slab lies along `down`
+    // from its upper edge, `thick` below that face.
+    void stop(glm::vec3 low, glm::vec3 high, uint32_t sides = All);
+    void stop(glm::vec3 edge, glm::vec3 right, glm::vec3 down, float width, float length, float thick);
     // A rectangular bar about the line from a to b, which is not vertical.
     void bar(Surface, glm::vec3 a, glm::vec3 b, float width, float height);
     // A round bar along the line from a to b, with as many sides; `ends` closes it.

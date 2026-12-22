@@ -556,7 +556,7 @@ struct Assembler {
 
 std::vector<Instance> assemble(Library& library, const Building& building, const Options& options) {
     if (building.empty()) return {};
-    Assembler a{library, building, components(building), exterior(building), stairs(building), plinth(building), options, {}};
+    Assembler a{library, building, components(building), options.fittings ? *options.fittings : exterior(building), stairs(building), plinth(building), options, {}};
     a.run();
     return std::move(a.out);
 }
