@@ -28,7 +28,9 @@ Vec3 FootLock::update(Vec3 recorded, bool stands, float dt, const FootLockSettin
     decay(offset, offsetSpeed, settings.halfLife, dt);
     shown = (held ? point : recorded) + offset;
     const bool strayed = held && length(point - recorded) > settings.release;
-    if (stands && !stood) {
+    // Pulled off its spot, a foot that still stands takes a new one once it has caught up.
+    const bool caughtUp = !held && length(offset) < .1f * settings.release;
+    if (stands && (!stood || caughtUp)) {
         // Down: stay where the foot is shown now, easing out what speed it had.
         const Vec3 moving = held ? Vec3{} : speed + offsetSpeed;
         held = true;

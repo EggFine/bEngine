@@ -450,6 +450,20 @@ void testAdjust() {
     std::printf("Foot lock: standing feet slide %.1f cm/s, %.1f without it; largest move %.1f cm a frame\n", double(slid * 100),
                 double(raw * 100), double(step * 100));
     check(slid < raw * .25f && step < .12f, "Foot lock");
+    // Standing all along while the recording drifts off, as in turning on the spot, it
+    // takes a step now and then and rests in between.
+    FootLock turning;
+    was = {};
+    int still = 0;
+    float apart = 0;
+    for (int i = 0; i < 600; ++i) {
+        const Vec3 recorded{.2f * float(i) / 60, 0, 0};
+        const Vec3 shown = turning.update(recorded, true, 1.f / 60);
+        still += i > 0 && length(shown - was) < .0005f;
+        apart = std::max(apart, length(shown - recorded));
+        was = shown;
+    }
+    check(still > 330 && apart < .25f, "A foot that is pulled away steps and stands again");
 
     Turn turn;
     for (int i = 0; i < 120; ++i) turn.update(2, .9f, .15f, dt);
