@@ -11,6 +11,7 @@ add_library(bEngineBuildingKit STATIC EXCLUDE_FROM_ALL
     Furnishing.cpp
     Streetworks.cpp
     Vehicles.cpp
+    Signs.cpp
     Cabinets.cpp
     Comforts.cpp
     Workplaces.cpp
