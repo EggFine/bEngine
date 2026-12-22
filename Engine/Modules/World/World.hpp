@@ -3,6 +3,7 @@
 #include "Modules/World/Coord.hpp"
 #include "Modules/World/Urban.hpp"
 
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <cstdint>
@@ -233,12 +234,30 @@ private:
         bool flows = false;
         RiverSegment segment;
         int64_t x[5]{}, z[5]{};
+        int64_t minX = 0, minZ = 0, maxX = 0, maxZ = 0; // Bounds of the course.
         int32_t lake = INT32_MIN; // Water level of a lake around the node.
+        // Never more than the distance from a point to the course.
+        int64_t atLeast(int64_t gx, int64_t gz) const { return std::max({minX - gx, gx - maxX, minZ - gz, gz - maxZ, int64_t(0)}); }
     };
     const RiverInfo& riverInfo(int64_t ix, int64_t iz);
+    // The nodes that matter to a point in a river cell, and the sites that
+    // matter to one in a region cell, as last asked for: neighbouring points
+    // ask for the same ones over and over. A copy of the generator starts
+    // without them, as they point into the original's caches.
+    template <class T, size_t N> struct Around {
+        int64_t x = INT64_MIN, z = INT64_MIN;
+        std::array<const T*, N> all{};
+        Around() = default;
+        Around(const Around&) {}
+        Around& operator=(const Around&) { return x = z = INT64_MIN, *this; }
+        void set(int64_t cx, int64_t cz, const std::array<const T*, N>& found) { x = cx, z = cz, all = found; }
+    };
+    const std::array<const RiverInfo*, 16>& riversAround(int64_t ix, int64_t iz);
+    const std::array<const Site*, 25>& sitesAround(int64_t cx, int64_t cz);
     // Decimetres to the edge of the nearest river of at least a flow, negative
     // on it. INT32_MAX a kilometre or more away.
     int32_t riverBank(int64_t gx, int64_t gz, int32_t flow);
+    bool stillWater(int64_t gx, int64_t gz); // Sample::still, without the rest where that is quick to tell.
 
     struct Town {
         Settlement at;
@@ -329,6 +348,8 @@ private:
     std::unordered_map<uint64_t, int32_t> reliefs_;
     std::unordered_map<uint64_t, std::vector<int32_t>> flows_;
     std::unordered_map<uint64_t, RiverInfo> riverInfo_;
+    std::array<Around<RiverInfo, 16>, 16> riversAround_;
+    std::array<Around<Site, 25>, 16> sitesAround_;
     std::unordered_map<uint64_t, Basin> basins_;
     std::unordered_map<uint64_t, Town> towns_;
     std::unordered_map<uint64_t, Plan> plans_;

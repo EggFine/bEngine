@@ -3,7 +3,10 @@
 #include "Core/Deterministic.hpp"
 #include "Modules/World/Coord.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <type_traits>
 
 // Integer value noise. Every step is integer arithmetic on decimetre
 // positions, so any machine samples the same value at the same place.
@@ -49,7 +52,17 @@ constexpr int32_t fixed(int numerator, int denominator) { return int32_t(int64_t
 
 constexpr uint64_t cellKey(int64_t x, int64_t z) { return (uint64_t(uint32_t(x)) << 32) | uint32_t(z); }
 
+// The whole part of a square root. At run time the processor's square root is
+// only the first guess: integers correct it, so the result is exact and the
+// same on every machine.
 constexpr uint64_t isqrt(uint64_t v) {
+    if (!std::is_constant_evaluated()) {
+        constexpr uint64_t most = 0xFFFFFFFF;
+        uint64_t r = std::min(uint64_t(std::sqrt(double(v))), most);
+        while (r * r > v) --r;
+        while (r < most && (r + 1) * (r + 1) <= v) ++r;
+        return r;
+    }
     uint64_t r = 0, bit = uint64_t(1) << 62;
     while (bit > v) bit >>= 2;
     while (bit) {

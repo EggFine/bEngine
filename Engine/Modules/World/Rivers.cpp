@@ -157,13 +157,30 @@ const Generator::RiverInfo& Generator::riverInfo(int64_t ix, int64_t iz) {
     if (const auto it = riverInfo_.find(key); it != riverInfo_.end()) return it->second;
     RiverInfo info;
     info.flows = riverSegment(ix, iz, info.segment);
-    if (info.flows) meanders(seed_, info.segment, info.x, info.z);
+    if (info.flows) {
+        meanders(seed_, info.segment, info.x, info.z);
+        info.minX = std::ranges::min(info.x), info.maxX = std::ranges::max(info.x);
+        info.minZ = std::ranges::min(info.z), info.maxZ = std::ranges::max(info.z);
+    }
     info.lake = lakeAt(ix, iz);
     return riverInfo_.emplace(key, info).first->second;
 }
 
-// Distance to the course of a river segment, and how far along it the
-// nearest point lies, in quarters of it.
+// A lake ends at most 0.9 of a lattice cell from its nearest flooded node.
+static constexpr int64_t LakeReach2 = RiverCell * RiverCell * 81 / 100;
+
+const std::array<const Generator::RiverInfo*, 16>& Generator::riversAround(int64_t ix, int64_t iz) {
+    auto& slot = riversAround_[size_t(floorMod(ix, 4) * 4 + floorMod(iz, 4))];
+    if (slot.x != ix || slot.z != iz) {
+        std::array<const RiverInfo*, 16> all;
+        for (int64_t k = 0; k < 16; ++k) all[size_t(k)] = &riverInfo(ix - 1 + k % 4, iz - 1 + k / 4);
+        slot.set(ix, iz, all);
+    }
+    return slot.all;
+}
+
+// The square of the distance to the course of a river segment, and how far
+// along it the nearest point lies, in quarters of it.
 static int64_t offCourse(const int64_t (&x)[5], const int64_t (&z)[5], int64_t gx, int64_t gz, int64_t& along) {
     int64_t best = INT64_MAX;
     along = 0;
@@ -175,17 +192,32 @@ static int64_t offCourse(const int64_t (&x)[5], const int64_t (&z)[5], int64_t g
         const int64_t d2 = (gx - cx) * (gx - cx) + (gz - cz) * (gz - cz);
         if (d2 < best) best = d2, along = i * One + t;
     }
-    return int64_t(isqrt(uint64_t(best)));
+    return best;
 }
 
 int32_t Generator::riverBank(int64_t gx, int64_t gz, int32_t flow) {
     const int64_t ix = floorDiv(gx, RiverCell), iz = floorDiv(gz, RiverCell);
     int64_t best = INT32_MAX, along;
-    for (int64_t nz = iz - 1; nz <= iz + 2; ++nz)
-        for (int64_t nx = ix - 1; nx <= ix + 2; ++nx)
-            if (const RiverInfo& info = riverInfo(nx, nz); info.flows && info.segment.flow >= flow)
-                best = std::min(best, offCourse(info.x, info.z, gx, gz, along) - info.segment.width / 2);
+    for (const RiverInfo* info : riversAround(ix, iz)) {
+        const int64_t half = info->segment.width / 2;
+        if (!info->flows || info->segment.flow < flow || info->atLeast(gx, gz) - half >= best) continue;
+        best = std::min(best, int64_t(isqrt(uint64_t(offCourse(info->x, info->z, gx, gz, along)))) - half);
+    }
     return int32_t(best);
+}
+
+bool Generator::stillWater(int64_t gx, int64_t gz) {
+    const int64_t ix = floorDiv(gx, RiverCell), iz = floorDiv(gz, RiverCell);
+    const auto& around = riversAround(ix, iz);
+    bool lake = false;
+    for (int64_t n = 0; n < 16 && !lake; ++n) {
+        const int64_t ex = gx - nodeX(ix - 1 + n % 4), ez = gz - nodeX(iz - 1 + n / 4);
+        lake = around[size_t(n)]->lake != INT32_MIN && ex * ex + ez * ez < LakeReach2;
+    }
+    // Hills take at most 20 m off the broad shape of the land, so ground that
+    // starts higher is not under the sea.
+    if (!lake && int64_t(continent(seed_, gx, gz)) * 15000 / One > 2100) return false;
+    return sample(gx, gz).still;
 }
 
 Sample Generator::sample(int64_t gx, int64_t gz) {
@@ -199,24 +231,25 @@ Sample Generator::sample(int64_t gx, int64_t gz) {
     struct Lake { int64_t d2; int32_t level; };
     std::array<Lake, 16> lakes;
     size_t count = 0, pools = 0;
-    for (int64_t nz = iz - 1; nz <= iz + 2; ++nz)
-        for (int64_t nx = ix - 1; nx <= ix + 2; ++nx) {
-            const RiverInfo& info = riverInfo(nx, nz);
-            if (info.lake != INT32_MIN) {
-                const int64_t ex = gx - nodeX(nx), ez = gz - nodeX(nz);
-                const int64_t d2 = ex * ex + ez * ez;
-                size_t k = 0;
-                while (k < pools && lakes[k].level != info.lake) ++k;
-                if (k == pools) lakes[pools++] = {d2, info.lake};
-                else lakes[k].d2 = std::min(lakes[k].d2, d2);
-            }
-            if (!info.flows) continue;
-            const RiverSegment& s = info.segment;
-            int64_t along;
-            const int64_t d = offCourse(info.x, info.z, gx, gz, along);
-            if (d >= s.width / 2 + Reach) continue;
-            rivers[count++] = {d, s.levelA + int32_t(int64_t(s.levelB - s.levelA) * along / (4 * One)), s.width / 2, s.flow};
+    const auto& around = riversAround(ix, iz);
+    for (int64_t n = 0; n < 16; ++n) {
+        const RiverInfo& info = *around[size_t(n)];
+        if (info.lake != INT32_MIN) {
+            const int64_t ex = gx - nodeX(ix - 1 + n % 4), ez = gz - nodeX(iz - 1 + n / 4);
+            const int64_t d2 = ex * ex + ez * ez;
+            size_t k = 0;
+            while (k < pools && lakes[k].level != info.lake) ++k;
+            if (k == pools) lakes[pools++] = {d2, info.lake};
+            else lakes[k].d2 = std::min(lakes[k].d2, d2);
         }
+        const RiverSegment& s = info.segment;
+        const int64_t far = s.width / 2 + Reach;
+        if (!info.flows || info.atLeast(gx, gz) >= far) continue;
+        int64_t along;
+        const int64_t d2 = offCourse(info.x, info.z, gx, gz, along);
+        if (d2 >= far * far) continue;
+        rivers[count++] = {int64_t(isqrt(uint64_t(d2))), s.levelA + int32_t(int64_t(s.levelB - s.levelA) * along / (4 * One)), s.width / 2, s.flow};
+    }
 
     // First the ground rises to hold the water: levels come from the broad
     // shape of the land, and hills can leave the real ground below them. A
@@ -235,7 +268,7 @@ Sample Generator::sample(int64_t gx, int64_t gz) {
     }
     out.height = int32_t(ground);
     for (size_t k = 0; k < pools; ++k)
-        if (out.height < lakes[k].level && lakes[k].d2 < RiverCell * RiverCell * 81 / 100 && (!out.still || lakes[k].level > out.level))
+        if (out.height < lakes[k].level && lakes[k].d2 < LakeReach2 && (!out.still || lakes[k].level > out.level))
             out.level = lakes[k].level, out.water = out.still = true;
 
     // Then rivers cut their beds and valleys.

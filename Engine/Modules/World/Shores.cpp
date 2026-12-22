@@ -64,14 +64,19 @@ const std::vector<int32_t>& Generator::shoreSquare(int64_t i, int64_t j) {
         constexpr int64_t Wide = Side + 2 * Radius;
         std::vector<uint8_t> wet(size_t(Wide * Wide));
         bool any = false;
-        for (int64_t k = 0; k < Wide * Wide; ++k) any |= bool(wet[size_t(k)] = sample(ox + (k % Wide - Radius) * Pace, oz + (k / Wide - Radius) * Pace).still);
+        for (int64_t k = 0; k < Wide * Wide; ++k) any |= bool(wet[size_t(k)] = stillWater(ox + (k % Wide - Radius) * Pace, oz + (k / Wide - Radius) * Pace));
+        std::array<int64_t, size_t((2 * Radius + 1) * (2 * Radius + 1))> weights;
+        for (int64_t n = 0; n < int64_t(weights.size()); ++n) {
+            const int64_t a = n % (2 * Radius + 1) - Radius, b = n / (2 * Radius + 1) - Radius;
+            weights[size_t(n)] = 400 - int64_t(isqrt(uint64_t(a * a + b * b) * 10000));
+        }
         for (int64_t z = 0; any && z < Side; ++z)
             for (int64_t x = 0; x < Side; ++x) {
                 // Points weigh less the further off they are, so the line runs smooth.
                 int64_t under = 0, all = 0;
                 for (int b = -Radius; b <= Radius; ++b)
                     for (int a = -Radius; a <= Radius; ++a) {
-                        const int64_t weight = 400 - int64_t(isqrt(uint64_t(a * a + b * b) * 10000));
+                        const int64_t weight = weights[size_t((b + Radius) * (2 * Radius + 1) + a + Radius)];
                         if (weight <= 0) continue;
                         all += weight;
                         if (wet[size_t((z + b + Radius) * Wide + x + a + Radius)]) under += weight;

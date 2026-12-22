@@ -88,6 +88,17 @@ const Site& Generator::site(int64_t cx, int64_t cz) {
     return sites_.emplace(key, s).first->second;
 }
 
+// Row by row from the south-west, two cells to every side.
+const std::array<const Site*, 25>& Generator::sitesAround(int64_t cx, int64_t cz) {
+    auto& slot = sitesAround_[size_t(floorMod(cx, 4) * 4 + floorMod(cz, 4))];
+    if (slot.x != cx || slot.z != cz) {
+        std::array<const Site*, 25> all;
+        for (int64_t k = 0; k < 25; ++k) all[size_t(k)] = &site(cx + k % 5 - 2, cz + k / 5 - 2);
+        slot.set(cx, cz, all);
+    }
+    return slot.all;
+}
+
 Sample Generator::relief(int64_t gx, int64_t gz) {
     // Regions are looked up at a displaced point, so their borders wander like
     // real ones instead of running straight between sites.
@@ -97,18 +108,15 @@ Sample Generator::relief(int64_t gx, int64_t gz) {
     const int64_t cx = floorDiv(wx, RegionCell), cz = floorDiv(wz, RegionCell);
     // Sites keep a fifth of a cell from its border, so the nearest site and
     // every boundary that matters lie within two cells.
-    const Site* near[25];
-    int64_t dist[25];
-    int count = 0, best = 0;
-    for (int64_t dz = -2; dz <= 2; ++dz)
-        for (int64_t dx = -2; dx <= 2; ++dx) {
-            const Site& s = site(cx + dx, cz + dz);
-            const int64_t ex = s.gx - wx, ez = s.gz - wz;
-            near[count] = &s;
-            dist[count] = ex * ex + ez * ez;
-            if (dist[count] < dist[best]) best = count;
-            ++count;
-        }
+    const auto& near = sitesAround(cx, cz);
+    constexpr int count = 25;
+    int64_t dist[count];
+    int best = 0;
+    for (int k = 0; k < count; ++k) {
+        const int64_t ex = near[size_t(k)]->gx - wx, ez = near[size_t(k)]->gz - wz;
+        dist[k] = ex * ex + ez * ez;
+        if (dist[k] < dist[best]) best = k;
+    }
     // Half the difference of the distances to the own and another site, close
     // to the distance to their boundary and, unlike that distance, the same
     // seen from either side of a third boundary. Ruggedness is a weighted mean over
@@ -117,7 +125,7 @@ Sample Generator::relief(int64_t gx, int64_t gz) {
     // two sides of a boundary weigh the same on it, so the ground has no step
     // anywhere, even where three regions meet.
     constexpr int64_t blend = 400 * Metre;
-    const Site& own = *near[best];
+    const Site& own = *near[size_t(best)];
     const int64_t ownDistance = int64_t(isqrt(uint64_t(dist[best])));
     int64_t edge = INT64_MAX;
     int64_t weights = blend, sum = blend * ruggedness(own.region);
@@ -127,7 +135,7 @@ Sample Generator::relief(int64_t gx, int64_t gz) {
         if (e < edge) edge = e;
         if (e < blend) {
             weights += blend - e;
-            sum += (blend - e) * ruggedness(near[i]->region);
+            sum += (blend - e) * ruggedness(near[size_t(i)]->region);
         }
     }
     const int32_t rugged = int32_t(sum / weights);
