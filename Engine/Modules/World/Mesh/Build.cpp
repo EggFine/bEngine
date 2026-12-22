@@ -159,8 +159,10 @@ void sheet(const Patch& p, Assembler& parts, const Area& pad) {
             const glm::dvec2 from = a + d * stops[n], to = a + d * stops[n + 1], beside = out * Beside;
             const Area* beyond = p.area((from + to) * 0.5 + beside);
             if (beyond == &pad) continue;
-            const Surface made = pad.surface == Surface::Dirt || (beyond && beyond->surface == Surface::Dirt && beyond->pad) ? Surface::Dirt : Surface::Concrete;
             const double ha = p.lie(beyond, from), hb = p.lie(beyond, to);
+            // Round ponds they are earth, but for a bank high above a cutting.
+            const bool earth = pad.surface == Surface::Dirt || (beyond && beyond->surface == Surface::Dirt && beyond->pad) || (pad.surface == Surface::Grass && pad.level - std::min(ha, hb) < 1.5);
+            const Surface made = earth ? Surface::Dirt : Surface::Concrete;
             step(parts, from, to, pad.level, pad.level, ha, hb, made);
             if (!beyond || !beyond->pad) step(parts, to, from, hb, ha, pad.level, pad.level, made);
         }

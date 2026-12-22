@@ -463,11 +463,27 @@ void water(Generator& g) {
     check(high * 5 < std::max<int64_t>(shores, 5), "Water spills over its banks");
 }
 
+// What lies around a corner of a pond that does not hold its water.
+void lowBank(Generator& g, Mesher& m, const Pond& p, size_t e, double above) {
+    std::printf("  A bank %.2f m above the water, side %zu from %lld %lld, level %.2f m; bare ground there %.2f m, corners", above, e, (long long)(p.x[e] / 10), (long long)(p.z[e] / 10), p.level / 100.0,
+                g.sample(p.x[e], p.z[e]).height / 100.0);
+    for (size_t k = 0; k < 4; ++k) std::printf(" %.2f", double(m.height(WorldPos::at(p.x[k], p.z[k]))));
+    std::printf("\n");
+    for (const Link* l : g.linksNear(p.x[e] - 1000, p.z[e] - 1000, p.x[e] + 1000, p.z[e] + 1000))
+        for (size_t k = 0; k < l->points.size(); ++k) {
+            const LinkPoint q = g.laid(*l, k);
+            const double away = std::hypot(double(q.gx - p.x[e]), double(q.gz - p.z[e])) / 10;
+            if (away < 60) std::printf("    Link of kind %d, %.0f m away at %.2f m, flags %d, ground %.2f m\n", int(l->kind), away, q.height / 100.0, int(q.flags), g.sample(q.gx, q.gz).height / 100.0);
+        }
+}
+
 // Ponds hold water between their bed and their banks.
 void ponds(Generator& g) {
     Mesher m(g);
     int64_t count = 0;
     double off = 0, freeboard = 1e9;
+    size_t dry = 0; // Which has the lowest bank.
+    int64_t banks = 0; // Ponds with a bank built.
     // Those between the fields, and those of villages.
     std::vector<Pond> all;
     for (int64_t cell = 0; cell < 1600 && all.size() < 40; ++cell) all.append_range(g.ponds(cell % 40 - 20, cell / 40 - 20));
@@ -483,16 +499,73 @@ void ponds(Generator& g) {
         off = std::max(off, double(std::abs(y - float(p.level) / 100)));
         check(m.height(centre) < y - 1, "A pond is not dug out");
         check(g.surface(cx, cz).crop == Crop::FishPond && g.surface(cx, cz).level == p.level, "The layout and the mesh disagree on a pond");
-        for (size_t e = 0; e < 4; ++e) // A metre outside each corner.
-            freeboard = std::min(freeboard, double(m.height(WorldPos::at(p.x[e] + (p.x[e] > cx ? 10 : -10), p.z[e] + (p.z[e] > cz ? 10 : -10)))) - double(y));
+        bool made = false;
+        for (size_t e = 0; e < 4; ++e) { // A metre outside, all the way round.
+            const size_t next = (e + 1) % 4;
+            const glm::dvec2 a(p.x[e] - cx, p.z[e] - cz), b(p.x[next] - cx, p.z[next] - cz), d = glm::normalize(b - a), out(d.y, -d.x);
+            const int steps = int(glm::length(b - a) / 20) + 1;
+            double low = 1e9;
+            for (int k = 0; k <= steps; ++k) {
+                const glm::dvec2 q = a + (b - a) * (double(k) / steps) + out * 10.0;
+                const double above = double(m.height(WorldPos::at(cx + std::llround(q.x), cz + std::llround(q.y)))) - double(y);
+                low = std::min(low, above), made = made || std::abs(above - 0.3) < 0.002;
+            }
+            if (low < 0) lowBank(g, m, p, e, low);
+            if (low < freeboard) freeboard = low, dry = size_t(count);
+        }
+        banks += made;
         ++count;
     }
-    std::printf("Ponds: %lld, the water at most %.3f m off its level, the lowest bank %.2f m above it\n", (long long)count, off, freeboard);
+    std::printf("Ponds: %lld, the water at most %.3f m off its level, the lowest bank %.2f m above it, at %lld %lld; %lld with a bank built\n", (long long)count, off, freeboard, (long long)(all[dry].x[0] / 10),
+                (long long)(all[dry].z[0] / 10), (long long)banks);
     check(count > 40, "Too few ponds to tell");
     check(off < 0.01 && freeboard > 0, "A pond does not hold its water");
 }
 
+// Somebody walks into a place from open country, 64 m a step. How long the
+// tiles that come into view take on one thread, and which part of the work.
+void arrival(Generator& g, const char* what, Region region, SettlementKind kind) {
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    const Settlement at = place(g, region, kind);
+    const ChunkPos c = WorldPos::at(at.gx, at.gz).chunk;
+    constexpr int Ring = 3, Steps = 48;
+    Generator fresh(Seed);
+    Mesher m(fresh);
+    double roads = 0, plots = 0, mesh = 0, worst = 0, first = 0, worstTile = 0;
+    int worstStep = 0;
+    for (int step = 0; step <= Steps; ++step) {
+        const double before = roads + plots + mesh;
+        for (int side = -Ring; side <= Ring; ++side)
+            for (int ahead = step ? Ring : -Ring; ahead <= Ring; ++ahead) {
+                const ChunkPos t{c.x - Steps + step + ahead, c.z + side};
+                const int64_t x = int64_t(t.x) * ChunkSize, z = int64_t(t.z) * ChunkSize;
+                const auto t0 = Clock::now();
+                fresh.links(t);
+                for (const Link* l : fresh.linksNear(x - ChunkSize, z - ChunkSize, x + 2 * ChunkSize, z + 2 * ChunkSize)) fresh.laid(*l, 0);
+                const auto t1 = Clock::now();
+                fresh.plots(t);
+                const auto t2 = Clock::now();
+                m.build(t);
+                const auto t3 = Clock::now();
+                roads += ms(t0, t1), plots += ms(t1, t2), mesh += ms(t2, t3);
+                worstTile = std::max(worstTile, ms(t0, t3));
+            }
+        const double took = roads + plots + mesh - before;
+        if (!step) {
+            std::printf("Outside %s, the 49 tiles at the start: %.0f ms roads, %.0f ms plots, %.0f ms the rest\n", what, roads, plots, mesh);
+            first = took, roads = plots = mesh = 0;
+        }
+        else if (took > worst) worst = took, worstStep = step;
+    }
+    std::printf("Into %s: %.0f ms for the 49 tiles at the start, then %d steps of 7 tiles: %.0f ms roads, %.0f ms plots, %.0f ms the rest; the worst step %.0f ms, %d m before the centre, the worst tile %.0f ms\n", what,
+                first, Steps, roads, plots, mesh, worst, (Steps - worstStep) * 64, worstTile);
+}
+
 void timing(Generator& g) {
+    arrival(g, "a new city", Region::NewCity, SettlementKind::City);
+    arrival(g, "an old city", Region::OldCity, SettlementKind::City);
+    arrival(g, "a town", Region::Town, SettlementKind::Town);
     {
         // What a player waits for the first time: one tile, then the ring round it.
         const Settlement town = place(g, Region::Town, SettlementKind::Town);
@@ -585,7 +658,11 @@ int main(int argc, char** argv) {
         }
         // One part that fails does not hide what the others find.
         int failed = 0;
-        for (void (*part)(Generator&) : {shape, seams, heights, roads, plots, walls, tunnels, water, ponds, timing}) try {
+        // Names on the command line run only those parts.
+        const std::pair<const char*, void (*)(Generator&)> parts[] = {{"shape", shape}, {"seams", seams}, {"heights", heights}, {"roads", roads}, {"plots", plots},
+                                                                      {"walls", walls}, {"tunnels", tunnels}, {"water", water}, {"ponds", ponds}, {"timing", timing}};
+        for (const auto& [what, part] : parts) try {
+                if (argc > 1 && std::none_of(argv + 1, argv + argc, [&](const char* a) { return std::string_view(a) == what; })) continue;
                 part(g);
             } catch (const std::exception& e) {
                 std::printf("FAIL %s\n", e.what());

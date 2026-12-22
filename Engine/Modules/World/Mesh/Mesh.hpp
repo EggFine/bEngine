@@ -148,6 +148,9 @@ private:
     std::shared_ptr<Patch> bare(ChunkPos);
     std::shared_ptr<const Patch> ground(ChunkPos);
     double plotLevel(const Plot&);
+    // Sides of a pond where the ground outside is too low to hold the water,
+    // one bit each: a road in a cutting took the bank away.
+    unsigned leaks(const Pond&);
     void trim();
 
     Generator* world_;

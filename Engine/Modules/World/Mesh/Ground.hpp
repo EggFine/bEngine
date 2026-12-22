@@ -38,6 +38,10 @@ struct Patch {
 };
 
 inline constexpr double PondDepth = 1.2; // From the water of a pond to its bed.
+// A bank built where the ground does not hold a pond, metres: how far it stands
+// above the water, and its width. Ponds lie further than that from any plot,
+// street or other pond.
+inline constexpr double BankHeight = 0.3, BankWidth = 2;
 // The mouth of a tunnel, metres: clearance beside the road, how far in it is
 // built, its height, and how far beside the road the roof reaches, which
 // covers the ground that is cut away there.
