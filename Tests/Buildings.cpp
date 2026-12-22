@@ -215,7 +215,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x733c4133de539a26;
+    constexpr uint64_t expected = 0x099cdb21950dbc2d;
     std::printf("Digest of 16 walk-ups, 8 self-built houses, 4 shophouses, 4 towers and 4 offices: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -588,7 +588,7 @@ int plans(const std::filesystem::path& dir) {
         {"office_slab_shops", Kind::Office, {520 * Grid, 190 * Grid, bit(Side::Front)}, [](const Building& b) { return hasShop(b); }},
         {"office_block", Kind::Office, {400 * Grid, 330 * Grid, bit(Side::Front)}, [](const Building& b) { return b.floors.size() > 11; }},
         {"shophouse_three_rows", Kind::Shophouse, {70 * Grid, 125 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
-        {"shophouse_shallow", Kind::Shophouse, {55 * Grid, 95 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
+        {"shophouse_shallow", Kind::Shophouse, {55 * Grid, 100 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
     };
     int written = 0;
     for (const Sample& sample : samples)

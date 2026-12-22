@@ -5,8 +5,9 @@
 // Self-built town houses: two to four storeys of brick and concrete on a
 // narrow plot, three rows deep. The front row faces the street (a shop or the
 // main room with a bedroom), the middle row is the dining room or upstairs
-// hall, the back row holds kitchen and bath. A straight stair runs along one
-// side wall behind the front row. One family owns the whole house, or the
+// hall, the back row holds kitchen and bath. A stair that doubles back runs
+// along one side wall behind the front row, and every storey is entered at its
+// front end. One family owns the whole house, or the
 // ground floor and the floors above are let apart; then the stair gets its
 // own street door and belongs to the upper household.
 //
@@ -18,16 +19,18 @@
 // plan: a public walkway three to four metres deep, its street side a beam on
 // columns and its sides arches through the party walls into the neighbours'
 // arcades. The shop opens onto the arcade, and the floors above reach over it
-// to the street line.
+// to the street line. On a narrow or shallow plot its stair stands across the
+// house between the shop and the back rooms, with a hall beside it where there
+// is room for one; else its landing is the way from front to back.
 namespace be::building {
 namespace {
 
 enum class Mode : uint8_t { House, Tenement, Shophouse };
 
 struct House {
-    int32_t width = 0, front = 0, middle = 0, back = 0, stair = 0, arcade = 0;
+    int32_t width = 0, front = 0, middle = 0, back = 0, stair = 0, arcade = 0; // `stair` is what it takes of the width.
     int32_t storeys = 0, balcony = 0;
-    bool stairLeft = true, split = false, shop = false, tenement = false;
+    bool stairLeft = true, split = false, shop = false, tenement = false, across = false;
     std::vector<int32_t> frontBays, upperBays;
     std::vector<NorthRoom> backRooms;
     int32_t depth() const { return arcade + front + middle + back; }
@@ -39,21 +42,21 @@ House house(det::Rng& village, det::Rng& rng, const Plot& plot, Mode mode) {
     h.tenement = tenement;
     // A house fills its plot from side to side, or leaves a side yard wide enough to use.
     h.width = (plot.width <= 12000 ? plot.width : 10800) / Grid * Grid;
-    h.stair = gridRange(rng, 1100, 1300);
-    // A back row narrower than a 2.1 m kitchen and a 1.5 m bath goes deeper
-    // where it can, so the kitchen has wall enough for its stove and sink.
-    const bool tight = h.width - h.stair < 3600;
-    const auto back = [&](int32_t most) { return gridRange(rng, std::min(tight ? 3000 : 2400, most), most); };
+    h.across = mode == Mode::Shophouse && (h.width < TenementWidth || plot.depth < ShophouseDepth);
+    h.stair = gridRange(rng, HouseStair, std::clamp(h.width - 4200, HouseStair, 2100));
+    if (h.across) h.stair = h.width < HouseStairLength + 1500 ? h.width : HouseStairLength;
+    const auto back = [&](int32_t most) { return gridRange(rng, 2400, most); };
     // Depth the rows may use: back rooms look onto a yard at least 1.2 m
     // deep where the least rows leave room for one.
     const auto usable = [&](int32_t least) { return plot.depth - (plot.depth >= least + YardDepth ? YardDepth : 0); };
-    if (mode == Mode::Shophouse && plot.depth < ShophouseDepth) {
-        // A shallow shophouse: a narrower arcade and no middle row, at least 8.1 m deep.
+    if (h.across) {
+        // The middle row is as deep as the stair is wide. At least 9.9 m deep.
         const int32_t depth = usable(ShallowShophouse);
-        h.arcade = gridRange(rng, 2400, std::min(3000, depth - 5700));
-        const int32_t room = depth - h.arcade;
-        h.back = back(std::min(3300, room - 3300));
-        h.front = gridRange(rng, 3300, std::min(5100, room - h.back));
+        h.middle = HouseStair;
+        h.arcade = gridRange(rng, 2400, std::min(3600, depth - ShallowShophouse + 2400));
+        const int32_t room = depth - h.arcade - h.middle;
+        h.back = back(std::min(3600, room - 3300));
+        h.front = gridRange(rng, 3300, std::min(5400, room - h.back));
     } else if (mode == Mode::Shophouse) {
         // The arcade, then rows that use the plot's depth: a deep shop, a long
         // middle room; what is left is a back yard. The plot is at least 11.4 m deep.
@@ -87,7 +90,7 @@ House house(det::Rng& village, det::Rng& rng, const Plot& plot, Mode mode) {
         h.storeys = std::clamp(h.storeys, 2, 4);
     }
     h.stairLeft = rng.chance(1, 2);
-    h.split = rng.chance(2, 5) || tenement;
+    h.split = (rng.chance(2, 5) && !h.across) || tenement;
     h.shop = mode == Mode::Shophouse || (!tenement && (plot.streets & bit(Side::Front)) && rng.chance(3, 5));
     // Ground front row: in a split house the stair passage takes one side,
     // and in a shallow one it does on every floor.
@@ -96,19 +99,40 @@ House house(det::Rng& village, det::Rng& rng, const Plot& plot, Mode mode) {
     // A shallow house keeps its front room whole, since every back room opens off it.
     // A wide house has three bays, the main room (tangwu) in the middle; a
     // narrower one the main room and a bedroom.
+    // The bay before the stair reaches past it, to meet the middle row along 1.3 m.
     const auto frontage = [&](int32_t width) {
-        std::vector<int32_t> out = bays(rng, width, width >= 8400 ? 3 : 2, 2700);
+        const int32_t past = width == h.width ? h.stair + 1300 - 2700 : 0;
+        std::vector<int32_t> out = bays(rng, width - past, width - past >= 8400 ? 3 : 2, 2700);
         const size_t main = out.size() == 3 ? 1 : 0;
         std::swap(out[main], *std::max_element(out.begin(), out.end()));
+        out[0] += past;
         return out;
     };
-    if (!h.shop && groundFront >= 6000 && h.middle > 0) {
+    if (!h.shop && groundFront >= 6000 && h.middle > 0) { // Never with the stair across, in a shophouse.
         h.frontBays = frontage(groundFront);
     } else {
         h.frontBays = {groundFront};
     }
-    h.upperBays = upperFront >= 6000 && h.middle > 0 ? frontage(upperFront) : std::vector{upperFront};
-    h.backRooms = northRooms(rng, h.width - h.stair, h.back);
+    h.upperBays = upperFront >= 6000 && h.middle > 0 && !h.across ? frontage(upperFront) : std::vector{upperFront};
+    h.backRooms = northRooms(rng, h.across ? h.width : h.width - h.stair, h.back);
+    if (h.across) {
+        // One room leads to the next from the landing's side: bath last, kitchen before it.
+        std::ranges::stable_sort(h.backRooms, {}, [](const NorthRoom& r) { return r.type == RoomType::Bath ? 0 : r.type == RoomType::Kitchen ? 1 : 2; });
+        // Under 5.7 m the row holds two rooms, both within reach of the landing.
+        if (h.backRooms.size() > 2 && h.stair == h.width) {
+            h.backRooms[1].width += h.backRooms.back().width;
+            h.backRooms.pop_back();
+        }
+        // People go to the kitchen by the room before it, so that is no bedroom,
+        // and with a door in either side the kitchen wants more wall between them.
+        if (h.backRooms.size() > 2) {
+            h.backRooms[2].type = RoomType::Dining;
+            for (const auto& [from, least] : {std::pair{2, 1800}, {0, 1500}}) {
+                const int32_t more = std::clamp(h.backRooms[size_t(from)].width - least, 0, std::max(0, 2700 - h.backRooms[1].width));
+                h.backRooms[1].width += more, h.backRooms[size_t(from)].width -= more;
+            }
+        }
+    }
     // A shophouse stands on the street line, with no room for balconies.
     h.balcony = rng.chance(1, 2) && !h.arcade ? gridRange(rng, 1000, 1200) : 0;
     return h;
@@ -120,7 +144,7 @@ struct Layout {
     Rect shaft;
 };
 
-// Lays one storey with the stair on the left; `mirror` flips it.
+// Lays one storey with the stair on the left; the caller flips it.
 Layout storey(Floor& f, const House& h, int32_t level, int32_t ox, int32_t oy, int32_t upper) {
     const int32_t cx = ox + h.stair, x1 = ox + h.width;
     const int32_t yf = oy + h.arcade + h.front, ym = yf + h.middle, yb = oy + h.depth();
@@ -136,7 +160,7 @@ Layout storey(Floor& f, const House& h, int32_t level, int32_t ox, int32_t oy, i
     // floor, so its walls stand on walls; upstairs the corner over the arcade
     // in front of it is a store room.
     const int32_t stairFrom = passage ? oy + h.arcade : yf;
-    l.stair = addRoom(f, RoomType::Stair, h.tenement ? -1 : ground ? upper : owner, {ox, stairFrom, cx, yb});
+    l.stair = addRoom(f, RoomType::Stair, h.tenement ? -1 : ground ? upper : owner, {ox, stairFrom, cx, h.across ? ym : yb});
     if (!ground && passage && h.arcade) l.nook = addRoom(f, RoomType::Storage, owner, {ox, oy, cx, stairFrom});
     // Front row. Upstairs in a shophouse it reaches over the arcade; too deep
     // for its street windows, it parts into rooms on the street and an
@@ -154,17 +178,21 @@ Layout storey(Floor& f, const House& h, int32_t level, int32_t ox, int32_t oy, i
     }
     if (part < yf) {
         // Every front room meets the anteroom beside the store room along 1.3 m.
-        const int32_t store = h.middle > 0 && bays.back() - 1300 >= 1200 && x1 - from >= 5400 ? std::min(2000, bays.back() - 1300) : 0;
+        const int32_t store = h.middle > 0 && !h.across && bays.back() - 1300 >= 1200 && x1 - from >= 5400 ? std::min(2000, bays.back() - 1300) : 0;
         l.ante = addRoom(f, RoomType::Hall, owner, {from, part, x1 - store, yf});
         if (store) l.front.push_back(addRoom(f, RoomType::Storage, owner, {x1 - store, part, x1, yf}));
     }
     // Middle row: the main room downstairs, a hall upstairs. Without one the
     // front room is the way in and the back rooms open off it.
-    l.middle = h.middle ? addRoom(f, ground ? RoomType::Dining : RoomType::Hall, owner, {cx, yf, x1, ym}) : l.ante >= 0 ? l.ante : l.front[0];
+    // Nor is there one beside a stair that fills it: then all open off its landing.
+    const bool dining = ground && !(h.across && x1 - cx < 2400);
+    l.middle = !h.middle   ? l.ante >= 0 ? l.ante : l.front[0]
+               : cx < x1 ? addRoom(f, dining ? RoomType::Dining : RoomType::Hall, owner, {cx, yf, x1, ym})
+                           : l.stair;
     // Back row: kitchen and bath below and on the upper household's first
     // floor; above that the kitchen's place becomes a bedroom or a store room.
     const bool kitchens = ground || h.tenement || (h.split && level == 1);
-    l.back = wetRow(f, h.backRooms, owner, {cx, ym, x1, yb}, kitchens, l.shaft);
+    l.back = wetRow(f, h.backRooms, owner, {h.across ? ox : cx, ym, x1, yb}, kitchens, l.shaft);
     return l;
 }
 
@@ -174,7 +202,7 @@ namespace {
 Building lay(const Request& req, Mode mode) {
     const Plot& plot = req.plot;
     const bool tenement = mode == Mode::Tenement;
-    if (plot.width < (mode == Mode::House ? 5400 : TenementWidth)) return refuse(Refusal::Narrow);
+    if (plot.width < (mode == Mode::House ? 5400 : tenement ? TenementWidth : ShophouseWidth)) return refuse(Refusal::Narrow);
     if (plot.depth < (tenement ? TenementDepth : mode == Mode::Shophouse ? ShallowShophouse : 9000)) return refuse(Refusal::Shallow);
     det::Rng village(det::child(req.estate, uint64_t(Kind::SelfBuilt)));
     det::Rng rng(det::child(req.building, 1));
@@ -216,7 +244,7 @@ Building lay(const Request& req, Mode mode) {
         const int32_t yf = oy + h.arcade + h.front, ym = yf + h.middle;
         auto stair = [&](int32_t room) { return room >= 0 && f.rooms[size_t(room)].type == RoomType::Stair; };
         for (Wall& w : f.walls) {
-            const bool row = !w.vertical() && (w.y0 == yf || w.y0 == ym) && !stair(w.low) && !stair(w.high);
+            const bool row = !w.vertical() && (w.y0 == yf || w.y0 == ym) && (h.across || (!stair(w.low) && !stair(w.high)));
             w.bearing = f.facade(w) || row || (w.vertical() && (stair(w.low) || stair(w.high)));
             w.thickness = w.bearing ? BrickWall : Partition;
             // The arcade's street side: no wall, a beam carrying the front wall above.
@@ -229,10 +257,15 @@ Building lay(const Request& req, Mode mode) {
             return wall < 0 ? Outside : f.walls[size_t(wall)].low == room ? f.walls[size_t(wall)].high : f.walls[size_t(wall)].low;
         };
 
+        // Whatever opens onto the stair does so at its landing: the front end,
+        // or the side of the hall when it stands across the house.
+        const DoorAt landing = !h.across ? DoorAt::Start : l.middle != l.stair ? DoorAt::Middle : h.stairLeft ? DoorAt::End : DoorAt::Start;
         auto door = [&](int32_t a, int32_t c, RoomType t) {
-            return addDoor(f, a, c, doorWidth(t), true, doors.chance(1, 2) ? DoorAt::Start : DoorAt::End);
+            const bool any = doors.chance(1, 2);
+            return addDoor(f, a, c, doorWidth(t), true, stair(a) || stair(c) ? landing : any ? DoorAt::Start : DoorAt::End);
         };
         auto arch = [&](int32_t a, int32_t c) {
+            if (stair(a) || stair(c)) return addDoorOn(f, findWall(f, a, c, 1400), a, c, 1000, false, landing);
             return addArch(f, a, c, 1800);
         };
         if (level == 0 && l.arcade >= 0) {
@@ -240,7 +273,7 @@ Building lay(const Request& req, Mode mode) {
             const int32_t shopWall = findWall(f, l.arcade, l.front[0], 1300);
             const int32_t length = shopWall < 0 ? 0 : f.walls[size_t(shopWall)].length();
             b.households[0].entrance = addDoorOn(f, shopWall, l.arcade, l.front[0], std::min(3600, length - 6 * Grid), false, DoorAt::Middle);
-            if (h.split) b.households[1].entrance = addDoor(f, l.arcade, l.stair, std::min(900, h.stair - 4 * Grid), true, DoorAt::Middle);
+            if (h.split) b.households[1].entrance = addDoor(f, l.arcade, l.stair, 900, true, DoorAt::Middle);
         } else if (level == 0) {
             // The main door opens into the living room, or the shop.
             int32_t main = l.front[0];
@@ -257,9 +290,8 @@ Building lay(const Request& req, Mode mode) {
                                         : addDoorOn(f, mainWall, yard, main, 1000, true, DoorAt::Start);
             if (yard == Outside) b.entrances.push_back(b.households[0].entrance);
             if (h.split) {
-                const int32_t width = std::min(900, h.stair - 4 * Grid);
                 const int32_t wall = facadeWall(f, l.stair, Side::Front, b.footprint);
-                const int32_t street = addDoorOn(f, wall, yard, l.stair, width, true, DoorAt::Middle);
+                const int32_t street = addDoorOn(f, wall, yard, l.stair, 900, true, DoorAt::Middle);
                 if (!h.tenement) b.households[1].entrance = street;
                 if (yard == Outside) b.entrances.push_back(street);
             }
@@ -285,28 +317,33 @@ Building lay(const Request& req, Mode mode) {
         if (l.nook >= 0) door(l.front[0], l.nook, RoomType::Storage);
         if (h.tenement && level > 0)
             b.households[size_t(level)].entrance = addDoor(f, l.stair, l.middle, 900, true, DoorAt::Start);
-        else if (level > 0 || !h.split)
+        else if (l.middle != l.stair && (level > 0 || !h.split))
             arch(l.middle, l.stair);
         // Back rooms open off the middle row, or in a shallow house off the
         // front room they stand behind.
+        int32_t beside = -1; // With the stair across, those out of the hall's reach open off the next one.
+        if (h.across) std::ranges::reverse(l.back);
         for (int32_t r : l.back) {
             const RoomType t = f.rooms[size_t(r)].type;
             auto connect = [&](int32_t from) { return t == RoomType::Dining ? arch(from, r) : door(from, r, t); };
-            if (connect(l.middle) < 0)
+            const bool off = l.middle != l.stair || beside < 0;
+            if (h.across) {
+                // Beside the front wall: at the other end the pipes come down between kitchen and bath.
+                if (!off || connect(l.middle) < 0) addDoor(f, beside, r, doorWidth(t), true, DoorAt::Start);
+                beside = r;
+            } else if (connect(l.middle) < 0)
                 for (int32_t fr : l.front)
                     if (fr != l.middle && connect(fr) >= 0) break;
         }
         if (below >= 0) b.flights.push_back({level - 1, below, l.stair});
         below = l.stair;
         if (level == 0) {
-            // The back door: through the stair passage where it is the ground
-            // floor's own, else through the back rooms.
+            // The back door goes through the back rooms: the half landing is
+            // too low over that end of the stair.
             std::vector<int32_t> backs;
-            if (f.rooms[size_t(l.stair)].household <= 0) backs.push_back(l.stair);
-            for (const RoomType t : {RoomType::Dining, RoomType::Storage, RoomType::Kitchen, RoomType::Bedroom})
+            for (const RoomType t : {RoomType::Dining, RoomType::Storage, RoomType::Kitchen, RoomType::Bedroom, RoomType::Bath})
                 for (int32_t r : l.back)
                     if (f.rooms[size_t(r)].type == t) backs.push_back(r);
-            backs.push_back(l.stair);
             openYards(b, f, plot.streets, backs);
         }
         // Upper rooms step out onto balconies over the yard, or at the back

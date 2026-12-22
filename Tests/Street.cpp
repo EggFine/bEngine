@@ -192,7 +192,7 @@ void street() {
         const Tally& t = tally[k];
         check(t.plots > 0, "No plots of a kind in the sample");
         check(t.violations == 0, "A building on a real plot breaks a hard rule");
-        // Shophouse plots under 8.1 m deep hold no arcade and stair; the world should not lay them out.
+        // Shophouse plots under 9.9 m deep hold no arcade and stair; the world should not lay them out.
         const int64_t allowed = k == int(bb::Kind::Shophouse) ? t.refused[size_t(bb::Refusal::Shallow)] : 0;
         check(t.built + allowed == t.plots, "A real plot was refused");
         check(t.sunny == t.sunnyCould, "A building that could face south does not");

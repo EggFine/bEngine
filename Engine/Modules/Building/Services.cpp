@@ -1,4 +1,5 @@
 #include "Modules/Building/Facade.hpp"
+#include "Modules/Building/Plan.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -232,13 +233,16 @@ struct Terrace {
             const Room& r = f.rooms[size_t(i)];
             const bool lift = r.type == RoomType::Lift;
             if ((r.type != RoomType::Stair && !lift) || !m.heads) continue;
-            // A stair along a whole side wall comes up at its far end.
+            // A straight stair along a whole side wall comes up at its far
+            // end, one that doubles back where it began.
             Rect box = r.box;
             const bool tall = box.depth() >= box.width();
             if (std::max(box.width(), box.depth()) > 5400) {
-                const bool low = b.front == Side::Back || b.front == Side::Right;
-                if (tall) (low ? box.y1 : box.y0) = low ? box.y0 + 3600 : box.y1 - 3600;
-                else (low ? box.x1 : box.x0) = low ? box.x0 + 3600 : box.x1 - 3600;
+                const bool twin = std::min(box.width(), box.depth()) >= HouseStair;
+                const bool low = (b.front == Side::Back || b.front == Side::Right) != twin;
+                const int32_t length = twin ? HouseStairLength : 3600;
+                if (tall) (low ? box.y1 : box.y0) = low ? box.y0 + length : box.y1 - length;
+                else (low ? box.x1 : box.x0) = low ? box.x0 + length : box.x1 - length;
             }
             // Its door opens where the roof reaches furthest.
             Side best = Side::Front;

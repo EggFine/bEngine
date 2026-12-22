@@ -190,9 +190,9 @@ void checkStairs(const Building& b, Report& rep) {
         };
         if (const int32_t head = headroom(s, above(b, all, s)); head < StairHeadroom) fail("of headroom", head, StairHeadroom);
         if (s.lane < StairLane) fail("of width", s.lane, StairLane);
-        if (s.second && s.length - s.turnAt() < HalfLanding) fail("to turn round in", s.length - s.turnAt(), HalfLanding);
+        if (s.length - s.turnAt() < HalfLanding) fail("to turn round in", s.length - s.turnAt(), HalfLanding);
         for (const bool up : {false, true})
-            if (s.second && !open(b, s, up)) rep.add(Rule::Stairs, std::format("floor {} flight {} {} has a door on the steps, or none at the landing", s.floor, s.flight, up ? "where it arrives" : "where it begins"));
+            if (!open(b, s, up)) rep.add(Rule::Stairs, std::format("floor {} flight {} {} no landing with a door", s.floor, s.flight, up ? "arrives at" : "begins at"));
     }
 }
 

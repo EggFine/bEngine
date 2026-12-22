@@ -20,10 +20,10 @@ inline constexpr int32_t StairHeadroom = 2000, Shoulder = 300, StairLane = 750, 
 // Lengths are measured down the clear well from its end at the floor landing.
 struct Staircase {
     int32_t flight = -1, floor = 0; // Index into Building::flights, and the storey it starts from.
-    Rect well;                      // Clear of the walls.
+    Rect well;                      // What the rooms of both storeys share, clear of the walls.
     bool alongY = false, highEnd = false; // The axis it runs along, and whether the floor landing is at the high end.
     int32_t width = 0, length = 0;
-    int32_t landing = 0;           // Depth of the floor landing.
+    int32_t landing = 0, end = 0;  // Depth of the floor landing, and of the least one at the far end of a straight flight.
     int32_t lane = 0, tread = 0;   // Width of a run, and going of a step.
     int32_t first = 0, second = 0; // Risers in the runs. No second run: straight.
     int32_t storey = 0;            // Height climbed.
@@ -45,8 +45,8 @@ const Staircase* above(const Building&, std::span<const Staircase>, const Stairc
 // in from a sunken street door, under its own parts and those of the `next`
 // flight up.
 int32_t headroom(const Staircase&, const Staircase* next);
-// Whether a door leads to the landing where the flight begins, or with `up`
-// where it arrives, and none opens onto the steps of a stair that doubles back.
+// Whether a door leads to where the flight begins, or where it arrives with
+// `up`, and none opens onto its steps.
 bool open(const Building&, const Staircase&, bool up);
 
 } // namespace be::building

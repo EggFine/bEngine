@@ -256,6 +256,12 @@ struct Assembler {
             const StairPlan* p = below ? below : from(floor, c.source);
             if (p) {
                 put(landing(library, *p, below != nullptr), p->at(0, below ? metres(p->storey) : 0.f, 0), p->turn, InsideReach);
+                // The rest of the room is a passage, at either end of the well.
+                const Rect w{p->well.x0 - HalfWall, p->well.y0 - HalfWall, p->well.x1 + HalfWall, p->well.y1 + HalfWall};
+                const Rect ends[] = {p->alongY ? Rect{c.box.x0, c.box.y0, c.box.x1, w.y0} : Rect{c.box.x0, c.box.y0, w.x0, c.box.y1},
+                                     p->alongY ? Rect{c.box.x0, w.y1, c.box.x1, c.box.y1} : Rect{w.x1, c.box.y0, c.box.x1, c.box.y1}};
+                for (const Rect& r : ends)
+                    if (!r.empty()) slabPiece(r, c.top, {r.width(), r.depth(), Surface::FloorStair, Surface::Ceiling, floor == 0, 0}, InsideReach);
                 return;
             }
         }

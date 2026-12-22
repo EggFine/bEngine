@@ -85,13 +85,17 @@ void orient(Building&, Side front, const Plot&);
 // A walk-up plot narrower than this, less its side margins, holds no stair
 // unit with flats either side; it gets a narrow walk-up with one flat a floor.
 inline constexpr int32_t StairUnitWidth = 5400 + 2700 + 6000 + 2000;
-inline constexpr int32_t TenementWidth = 4500, TenementDepth = 5700;
+inline constexpr int32_t TenementWidth = 5400, TenementDepth = 5700;
+// A stair of two runs beside each other in a house, axis to axis, and the
+// least well it turns round in, with a shop's taller storey to climb.
+inline constexpr int32_t HouseStair = 1800, HouseStairLength = 4200;
 // The least yard kept behind a house for its back rooms' light.
 inline constexpr int32_t YardDepth = 1200;
 Building generateTenement(const Request&);
-// A shophouse needs the arcade and three rows behind it; a shallow one a
-// narrower arcade and two rows.
-inline constexpr int32_t ShophouseDepth = 3000 + 3600 + 2400 + 2400, ShallowShophouse = 2400 + 3300 + 2400;
+// A shophouse needs the arcade and three rows behind it; a shallow or narrow
+// one puts the stair across the house, between the shop and the back rooms.
+inline constexpr int32_t ShophouseWidth = 4500, ShophouseDepth = 3000 + 3600 + 2400 + 2400;
+inline constexpr int32_t ShallowShophouse = 2400 + 3300 + HouseStair + 2400;
 Building generateShophouse(const Request&);
 PlotSize leastTower();
 Building generateTower(const Request&);

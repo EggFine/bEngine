@@ -47,7 +47,7 @@ Side facing(const Request& req) {
             return (p.streets & bit(Side::Front)) && !(p.streets & bit(Side::Back)) ? Side::Back : Side::Front;
     }
     // A shophouse keeps its arcade on the main street, the plot's front.
-    if (req.kind == Kind::Shophouse && (p.streets & bit(Side::Front)) && p.width >= TenementWidth && p.depth >= ShallowShophouse)
+    if (req.kind == Kind::Shophouse && (p.streets & bit(Side::Front)) && p.width >= ShophouseWidth && p.depth >= ShallowShophouse)
         return Side::Front;
     if (req.kind == Kind::Tower) {
         // Towers stand free on estate land: living rooms to the sun, wherever that is.
@@ -65,7 +65,7 @@ Side facing(const Request& req) {
         }
         return Side::Front;
     }
-    const int32_t least = req.kind == Kind::SelfBuilt ? 5400 : TenementWidth;
+    const int32_t least = req.kind == Kind::SelfBuilt ? 5400 : req.kind == Kind::Shophouse ? ShophouseWidth : TenementWidth;
     const int32_t shallowest = req.kind == Kind::WalkUp ? TenementDepth : req.kind == Kind::Shophouse ? ShallowShophouse : 9000;
     for (Side side : bySun(p.south)) {
         const Plot c = canonical(p, side);
@@ -78,7 +78,7 @@ Side facing(const Request& req) {
 PlotSize leastPlot(Kind kind) {
     switch (kind) {
     case Kind::WalkUp: return {TenementWidth, TenementDepth};
-    case Kind::Shophouse: return {TenementWidth, ShallowShophouse};
+    case Kind::Shophouse: return {ShophouseWidth, ShallowShophouse};
     case Kind::Tower: return leastTower();
     case Kind::Office: return leastOffice();
     default: return {5400, 9000};

@@ -3,6 +3,7 @@
 #include "Modules/BuildingKit/Kit.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <format>
@@ -18,7 +19,7 @@ namespace {
 
 // The capsule of be::character::Motor. It climbs a step by rising in front of
 // it, so for that moment its head is one riser higher.
-inline constexpr float Radius = .285f, Height = 1.78f, StepUp = .325f, StepDown = .345f, Riser = .18f;
+inline constexpr float Radius = .285f, Height = 1.78f, StepUp = .325f, StepDown = .345f, Riser = .195f, Hair = 1e-4f;
 
 struct Triangle {
     glm::vec3 a, b, c, low, high;
@@ -112,13 +113,14 @@ private:
     std::optional<float> ground(glm::vec2 p) const {
         std::optional<float> best;
         for (const Triangle& t : near_) {
-            if (p.x < t.low.x || p.x > t.high.x || p.y < t.low.z || p.y > t.high.z) continue;
+            // Pieces that meet may round a hair apart.
+            if (p.x < t.low.x - Hair || p.x > t.high.x + Hair || p.y < t.low.z - Hair || p.y > t.high.z + Hair) continue;
             const glm::vec3 n = glm::cross(t.b - t.a, t.c - t.a);
             if (std::abs(n.y) < .7f * glm::length(n)) continue;
             const glm::vec3 up = n.y > 0 ? n : -n, over{p.x, 0, p.y};
             const float y = t.a.y - (n.x * (p.x - t.a.x) + n.z * (p.y - t.a.z)) / n.y;
             const float turn = n.y > 0 ? 1.f : -1.f;
-            const auto inside = [&](glm::vec3 a, glm::vec3 b) { return turn * ((b.z - a.z) * (over.x - a.x) - (b.x - a.x) * (over.z - a.z)) >= -1e-5f; };
+            const auto inside = [&](glm::vec3 a, glm::vec3 b) { return turn * ((b.z - a.z) * (over.x - a.x) - (b.x - a.x) * (over.z - a.z)) >= -Hair; };
             if (up.y <= 0 || !inside(t.a, t.b) || !inside(t.b, t.c) || !inside(t.c, t.a)) continue;
             if (y > feet.y + StepUp || y < feet.y - StepDown) continue;
             if (!best || y > *best) best = y;
@@ -131,6 +133,31 @@ private:
     std::vector<Triangle> near_;
 };
 
+// Where a straight flight arrives, out through the opening there, back along
+// the passage beside the well and in again to the foot of the next flight.
+std::vector<glm::vec3> across(const Building& b, const kit::StairPlan& p, const kit::StairPlan& next) {
+    const Floor& f = b.floors[size_t(next.floor)];
+    const int32_t room = b.flights[size_t(next.flight)].lower;
+    const glm::vec3 arrival = p.path().back(), foot = next.path().front();
+    // The opening nearest to a place in the well: a point inside, one in it and one beyond.
+    const auto opening = [&](glm::vec3 at) {
+        std::array<glm::vec3, 3> best{};
+        float least = 1e9f;
+        for (const Door& d : f.doors) {
+            const Wall& w = f.walls[size_t(d.wall)];
+            if ((d.from != room && d.to != room) || w.vertical() != p.alongY) continue;
+            const float along = kit::metres(d.offset + d.width / 2);
+            const glm::vec3 in = w.vertical() ? glm::vec3(kit::metres(w.x0), at.y, -kit::metres(w.y0) - along) : glm::vec3(kit::metres(w.x0) + along, at.y, -kit::metres(w.y0));
+            const glm::vec3 inside = w.vertical() ? glm::vec3(at.x, at.y, in.z) : glm::vec3(in.x, at.y, at.z);
+            if (const float far = glm::length(inside - at); far < least) least = far, best = {inside, in, in + (in - inside) * (.75f / glm::length(in - inside))};
+        }
+        check(least < 1e9f, "No opening into a straight stair");
+        return best;
+    };
+    const auto out = opening(arrival), in = opening(foot);
+    return {arrival, out[0], out[1], out[2], in[2], in[1], in[0], foot};
+}
+
 // From the street door, or the landing of the ground floor, to the top and
 // down again, along the middle of every run.
 int32_t climb(const Building& b, const std::string& which) {
@@ -138,6 +165,20 @@ int32_t climb(const Building& b, const std::string& which) {
     const std::vector<kit::Instance> placed = kit::assemble(library, b);
     const std::vector<kit::StairPlan> plans = kit::stairs(b);
     Walker walker(library, placed);
+    const auto walk = [&](std::vector<glm::vec3> way, int32_t floor, const char* what) {
+        glm::vec3 low = way[0], high = way[0];
+        for (const glm::vec3& at : way) low = glm::min(low, at), high = glm::max(high, at);
+        walker.look(floor, low - glm::vec3(.6f, .6f, .6f), high + glm::vec3(.6f, 2.6f, .6f));
+        for (const bool down : {false, true}) {
+            if (down) std::ranges::reverse(way);
+            walker.feet = way[0];
+            for (size_t k = 1; k < way.size(); ++k) {
+                const std::string trouble = walker.walk(way[k]);
+                check(trouble.empty(), std::format("{}: {} {} from floor {}: {}", which, down ? "down" : "up", what, floor, trouble));
+            }
+            check(std::abs(walker.feet.y - way.back().y) < .01f, std::format("{}: ends {:.2f} m off the floor", which, walker.feet.y - way.back().y));
+        }
+    };
     for (const kit::StairPlan& p : plans) {
         std::vector<glm::vec3> way = p.path();
         if (p.sunken) {
@@ -147,18 +188,10 @@ int32_t climb(const Building& b, const std::string& which) {
             const glm::vec3 in[] = {p.at(kit::metres(p.length) - .4f, pit, back), p.at(steps + .3f, pit, back), p.at(kit::metres(p.landing) - .35f, 0, back)};
             way.insert(way.begin(), std::begin(in), std::end(in));
         }
-        glm::vec3 low = way[0], high = way[0];
-        for (const glm::vec3& at : way) low = glm::min(low, at), high = glm::max(high, at);
-        walker.look(p.floor, low - glm::vec3(.6f, .6f, .6f), high + glm::vec3(.6f, 2.6f, .6f));
-        for (const bool down : {false, true}) {
-            if (down) std::ranges::reverse(way);
-            walker.feet = way[0];
-            for (size_t k = 1; k < way.size(); ++k) {
-                const std::string trouble = walker.walk(way[k]);
-                check(trouble.empty(), std::format("{}: {} from floor {}: {}", which, down ? "down" : "up", p.floor, trouble));
-            }
-            check(std::abs(walker.feet.y - way.back().y) < .01f, std::format("{}: ends {:.2f} m off the floor", which, walker.feet.y - way.back().y));
-        }
+        walk(way, p.floor, "the stair");
+        if (p.second || p.top) continue;
+        for (const kit::StairPlan& next : plans)
+            if (next.floor == p.floor + 1 && b.flights[size_t(next.flight)].lower == b.flights[size_t(p.flight)].upper) walk(across(b, p, next), next.floor, "the passage");
     }
     return int32_t(plans.size());
 }
@@ -175,6 +208,9 @@ int main() {
     const uint8_t street = bit(Side::Front);
     const Case cases[] = {
         {"walk-up", Kind::WalkUp, {200 * Grid, 120 * Grid, street}, {600 * Grid, 180 * Grid, street}, 60},
+        {"narrow walk-up", Kind::WalkUp, {54 * Grid, 57 * Grid, street}, {160 * Grid, 260 * Grid, street}, 60},
+        {"self-built house", Kind::SelfBuilt, {54 * Grid, 90 * Grid, street}, {140 * Grid, 160 * Grid, street}, 80},
+        {"shophouse", Kind::Shophouse, {45 * Grid, 99 * Grid, street}, {90 * Grid, 260 * Grid, street}, 80},
         {"tower", Kind::Tower, {230 * Grid, 200 * Grid, street}, {360 * Grid, 300 * Grid, street}, 12},
         {"office", Kind::Office, {228 * Grid, 150 * Grid, street}, {620 * Grid, 420 * Grid, street}, 30},
     };

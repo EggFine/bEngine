@@ -7,15 +7,9 @@ namespace be::building {
 namespace {
 
 // Old walk-ups climb in steps of 175 mm. Going under 220 mm is a ladder.
-inline constexpr int32_t Rise = 175, LeastTread = 220, MostTread = 280, LeastLanding = 1080, Gap = 60;
+inline constexpr int32_t Rise = 175, OwnRise = 190, LeastTread = 220, MostTread = 280, LeastLanding = 1080, Gap = 60;
 inline constexpr int32_t BehindLeaf = 650; // Between an open door and the first step.
-
-struct Well {
-    Rect clear; // Inside the walls.
-    bool alongY = false, highEnd = false; // The run's axis, and whether the flats' doors are at its high end.
-    bool doubled = false, sunken = false;
-    int32_t landing = LeastLanding;
-};
+inline constexpr int32_t Doubled = 2 * StairLane + Gap; // Wide enough to turn back beside itself.
 
 // How far a door reaches from the low end of the clear well.
 struct Reach {
@@ -24,42 +18,18 @@ struct Reach {
 };
 
 // The doors of a well on one storey: of rooms off it, and to the open air.
-void doors(const Floor& f, int32_t room, const Rect& clear, bool alongY, std::vector<Reach>& homes, std::vector<Reach>& street) {
-    const int32_t low = alongY ? clear.y0 : clear.x0;
+void doors(const Floor& f, int32_t room, const Staircase& s, std::vector<Reach>& homes, std::vector<Reach>& street) {
+    const int32_t low = s.alongY ? s.well.y0 : s.well.x0;
     for (const Door& d : f.doors) {
         if (d.from != room && d.to != room) continue;
         const Wall& wall = f.walls[size_t(d.wall)];
-        const bool across = wall.vertical() != alongY; // On an end wall.
-        const int32_t line = alongY ? wall.y0 : wall.x0;
+        const bool across = wall.vertical() != s.alongY; // On an end wall.
+        const int32_t line = s.alongY ? wall.y0 : wall.x0;
         const int32_t from = across ? line : line + d.offset, to = across ? line : from + d.width;
         // Doors from 1.2 m on have two leaves.
         const int32_t leaf = !across || !d.leaf || d.to != room ? 0 : d.width < 1200 ? d.width : d.width / 2;
         (d.from == Outside || d.to == Outside ? street : homes).push_back({from - low, to - low, leaf});
     }
-}
-
-Well well(const Building& b, int32_t floor, int32_t room) {
-    const Floor& f = b.floors[size_t(floor)];
-    const Rect r = f.rooms[size_t(room)].box;
-    Well w;
-    w.clear = {r.x0 + HalfWall, r.y0 + HalfWall, r.x1 - HalfWall, r.y1 - HalfWall};
-    w.alongY = r.depth() >= r.width();
-    const int32_t low = w.alongY ? w.clear.y0 : w.clear.x0, high = w.alongY ? w.clear.y1 : w.clear.x1;
-    w.doubled = (w.alongY ? w.clear.width() : w.clear.depth()) >= 1900;
-    // Doors to homes gather at the floor landing; the way in from the street
-    // is at the other end when the stair doubles back.
-    std::vector<Reach> homes, street;
-    doors(f, room, w.clear, w.alongY, homes, street);
-    const int32_t length = high - low;
-    int64_t sum = 0;
-    for (const Reach& h : homes) sum += h.near + h.far;
-    w.highEnd = !homes.empty() ? sum > int64_t(homes.size()) * length : !street.empty() && street[0].near + street[0].far < length;
-    for (const Reach& h : homes) {
-        const int32_t reach = w.highEnd ? length - h.near : h.far;
-        if (reach < length / 2) w.landing = std::max(w.landing, h.leaf ? h.leaf + BehindLeaf : reach + 80);
-    }
-    w.sunken = w.doubled && floor == 0 && !street.empty() && (street[0].near + street[0].far > length) != w.highEnd;
-    return w;
 }
 
 // Something underfoot or overhead along a stretch of the well, in the lane of
@@ -134,13 +104,19 @@ const Staircase* above(const Building& b, std::span<const Staircase> all, const 
 bool open(const Building& b, const Staircase& s, bool up) {
     const Flight& f = b.flights[size_t(s.flight)];
     std::vector<Reach> homes, street;
-    doors(b.floors[size_t(f.floor + up)], up ? f.upper : f.lower, s.well, s.alongY, homes, street);
+    doors(b.floors[size_t(f.floor + up)], up ? f.upper : f.lower, s, homes, street);
+    // A straight flight arrives at the far end, one that doubles back where it began.
+    const bool far = up && !s.second;
+    const auto on = [&](const Reach& d, bool end) {
+        const int32_t near = s.highEnd ? s.length - d.far : d.near, reach = s.highEnd ? s.length - d.near : d.far;
+        return end ? near >= s.turnAt() : reach <= s.landing;
+    };
     homes.insert(homes.end(), street.begin(), street.end());
     bool reached = false;
     for (const Reach& d : homes) {
-        const int32_t near = s.highEnd ? s.length - d.far : d.near, far = s.highEnd ? s.length - d.near : d.far;
-        reached = reached || far <= s.landing;
-        if (far > s.landing && !(!up && s.sunken && near >= s.turnAt())) return false;
+        reached = reached || on(d, far);
+        // Any other door leads to a landing too, not onto the steps.
+        if (!on(d, false) && !(on(d, true) && (!s.second || (!up && s.sunken)))) return false;
     }
     return reached;
 }
@@ -150,22 +126,64 @@ std::vector<Staircase> staircases(const Building& b) {
     for (int32_t i = 0; i < int32_t(b.flights.size()); ++i) {
         const Flight& f = b.flights[size_t(i)];
         if (f.lift) continue;
-        // The landing serves the doors of both storeys.
-        Well w = well(b, f.floor, f.lower);
-        w.landing = std::max(w.landing, well(b, f.floor + 1, f.upper).landing);
-        const Rect& c = w.clear;
-        Staircase s;
+        const Floor &here = b.floors[size_t(f.floor)], &next = b.floors[size_t(f.floor) + 1];
+        // Downstairs the well may go on as a passage to the street.
+        const Rect r = intersect(here.rooms[size_t(f.lower)].box, next.rooms[size_t(f.upper)].box);
+        Staircase& s = out.emplace_back();
         s.flight = i, s.floor = f.floor;
-        s.well = c, s.alongY = w.alongY, s.highEnd = w.highEnd;
-        s.width = w.alongY ? c.width() : c.depth();
-        s.length = w.alongY ? c.depth() : c.width();
-        s.landing = std::min(w.landing, s.length / 2);
-        s.storey = b.floors[size_t(f.floor)].height;
-        s.sunken = w.sunken ? SunkenDepth : 0;
-        s.top = std::ranges::none_of(b.flights, [&](const Flight& o) { return o.floor == f.floor + 1 && o.lower == f.upper; });
-        const int32_t risers = (s.storey + Rise / 2) / Rise;
+        s.well = {r.x0 + HalfWall, r.y0 + HalfWall, r.x1 - HalfWall, r.y1 - HalfWall};
+        s.alongY = r.depth() >= r.width();
+        s.width = s.alongY ? s.well.width() : s.well.depth();
+        s.length = s.alongY ? s.well.depth() : s.well.width();
+        s.storey = here.height;
+        s.top = std::ranges::none_of(b.flights, [&](const Flight& o) { return !o.lift && o.floor == f.floor + 1 && o.lower == f.upper; });
+        // Doors to homes gather at the floor landing, which serves those of
+        // both storeys; the way in from the street is at the other end when
+        // the stair doubles back.
+        std::vector<Reach> homes, street, above;
+        doors(here, f.lower, s, homes, street);
+        doors(next, f.upper, s, homes, above);
+        int64_t sum = 0;
+        for (const Reach& h : homes) sum += h.near + h.far;
+        s.highEnd = !homes.empty() ? sum > int64_t(homes.size()) * s.length : !street.empty() && street[0].near + street[0].far < s.length;
+        if (s.width < Doubled) {
+            // A straight flight has doors at both ends upstairs. On the ground
+            // they are where it begins, and the ones above begin there too.
+            const auto under = std::ranges::find_if(out, [&](const Staircase& o) {
+                const Flight& p = b.flights[size_t(o.flight)];
+                return p.floor + 1 == f.floor && p.upper == f.lower;
+            });
+            std::vector<Reach> foot;
+            doors(here, f.lower, s, foot, foot);
+            if (under != out.end()) s.highEnd = under->highEnd;
+            else if (!foot.empty()) s.highEnd = foot[0].near + foot[0].far > s.length;
+        }
+        s.landing = LeastLanding, s.end = 800;
+        std::vector<Reach> all = homes;
+        all.insert(all.end(), street.begin(), street.end());
+        for (const Reach& h : all) {
+            const int32_t near = s.highEnd ? s.length - h.far : h.near, far = s.highEnd ? s.length - h.near : h.far;
+            if (far < -HalfWall) continue; // At the street end of a passage to the well.
+            if (far < s.length / 2) s.landing = std::max(s.landing, h.leaf ? h.leaf + BehindLeaf : far + 80);
+            else if (near > s.length / 2) s.end = std::max(s.end, s.length - near + 80);
+        }
+        s.landing = std::min(s.landing, s.length / 2);
+        const bool behind = !street.empty() && (street[0].near + street[0].far > s.length) != s.highEnd;
+        s.sunken = f.floor == 0 && s.width >= Doubled && behind ? SunkenDepth : 0;
+    }
+    // One depth of landing from the ground to the roof, or a flight would
+    // begin where the floor is still open.
+    const auto level = [&](Staircase& s) {
+        if (const Staircase* n = above(b, out, s)) s.landing = out[size_t(n - out.data())].landing = std::max(s.landing, n->landing);
+    };
+    for (Staircase& s : out) level(s);
+    for (size_t i = out.size(); i-- > 0;) level(out[i]);
+    for (Staircase& s : out) {
+        // A family's own straight stair is a little steeper.
+        const int32_t rise = s.width >= Doubled ? Rise : OwnRise;
+        const int32_t risers = (s.storey + rise / 2) / rise;
         const int32_t run = s.length - s.landing;
-        if (w.doubled) {
+        if (s.width >= Doubled) {
             // Over a street door the first run climbs higher, to clear its head.
             s.lane = (s.width - Gap) / 2;
             s.first = s.sunken ? risers / 2 + 2 : (risers + 1) / 2;
@@ -175,9 +193,8 @@ std::vector<Staircase> staircases(const Building& b) {
         } else {
             s.lane = s.width;
             s.first = risers;
-            s.tread = std::clamp((run - 800) / (risers - 1) / 5 * 5, 160, MostTread);
+            s.tread = std::clamp((run - s.end) / (risers - 1) / 5 * 5, LeastTread, MostTread);
         }
-        out.push_back(s);
     }
     // A half landing higher than usual would bring people's heads up against
     // the next one, so that one keeps its distance. From storey to storey they
