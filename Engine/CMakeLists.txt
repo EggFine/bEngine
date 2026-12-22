@@ -85,6 +85,7 @@ target_sources(bEngine PRIVATE
     Renderer/LodSelection.cpp
     Scene/Merge.cpp
     Renderer/Daylight.cpp
+    Renderer/RoomLight.cpp
     Renderer/TemporalHistory.cpp
     RHI/Vulkan/Context.cpp
     RHI/Vulkan/Compositor.cpp
@@ -96,6 +97,7 @@ target_sources(bEngine PRIVATE
     RHI/Vulkan/Textures.cpp
     RHI/Vulkan/Occlusion.cpp
     RHI/Vulkan/Parts.cpp
+    RHI/Vulkan/Rooms.cpp
     RHI/Vulkan/Culling.cpp
     RHI/Vulkan/Atmosphere.cpp
     RHI/Vulkan/Pipeline.cpp

@@ -7,6 +7,7 @@
 #include "RHI/Vulkan/RayScene.hpp"
 #include "RHI/Vulkan/Occlusion.hpp"
 #include "RHI/Vulkan/Parts.hpp"
+#include "RHI/Vulkan/Rooms.hpp"
 #include "RHI/Vulkan/Culling.hpp"
 #include "Renderer/Daylight.hpp"
 
@@ -157,6 +158,7 @@ struct Renderer::Impl {
     std::unique_ptr<vulkan::CloudView> cloudView;
     // Every part the renderer draws: the scene mesh's, then streamed chunks'.
     std::unique_ptr<vulkan::PartStore> store;
+    std::unique_ptr<vulkan::RoomTable> rooms; // With materials.
     uint32_t streamCapacity{};
     std::array<uint32_t,2> reservedGeometry{}; // Vertices and indices for uploads.
     uint64_t frameCount{};
@@ -478,6 +480,7 @@ struct Renderer::Impl {
         }
         if (!mesh.materials.empty()) materials = std::make_unique<vulkan::Materials>(
             ctx,mesh,rays?rays->handle():vk::AccelerationStructureKHR{});
+        if (materials) rooms = std::make_unique<vulkan::RoomTable>(ctx);
         const auto bits=ctx.gpu.getQueueFamilyProperties()[ctx.graphicsFamily].timestampValidBits;
         if(bits&&ctx.gpu.getProperties().limits.timestampComputeAndGraphics){
             timers=ctx.device->createQueryPoolUnique({{},vk::QueryType::eTimestamp,Marks*vulkan::FramesInFlight});
@@ -583,6 +586,7 @@ struct Renderer::Impl {
         materials.swap(surfaces);
         rays.swap(acceleration);
         adoptScene(std::move(next));
+        rooms->clear();
         lodStats={};
         shadowReady=false;
         history.invalidate();
@@ -1071,14 +1075,15 @@ struct Renderer::Impl {
     void flushStore(vk::CommandBuffer cmd){
         if(!store->records)return;
         auto& staging=uploads[current];
-        const auto need=std::max<vk::DeviceSize>(store->staged()+materials->staged(),256);
+        const auto need=std::max<vk::DeviceSize>(store->staged()+materials->staged()+rooms->staged(),256);
         if(!staging||uploadBytes[current]<need){
             uploadBytes[current]=std::max(need,uploadBytes[current]+uploadBytes[current]/2);
             staging=std::make_unique<vulkan::Buffer>(ctx,uploadBytes[current],vk::BufferUsageFlagBits::eTransferSrc,vulkan::Access::Upload);
         }
         vk::DeviceSize at=0;
         const bool stored=store->flush(cmd,*staging,at,frameCount);
-        if(materials->flush(cmd,*staging,at,frameCount)||stored){
+        const bool lit=rooms->flush(cmd,*staging,at,frameCount);
+        if(materials->flush(cmd,*staging,at,frameCount)||stored||lit){
             const vk::MemoryBarrier2 written(Stage::eCopy|Stage::eClear,Mask::eTransferWrite,
                 Stage::eVertexShader|Stage::eFragmentShader|Stage::eComputeShader|Stage::eDrawIndirect|Stage::eCopy|Stage::eClear,
                 Mask::eShaderStorageRead|Mask::eShaderStorageWrite|Mask::eIndirectCommandRead|Mask::eTransferRead|Mask::eTransferWrite);
@@ -1136,6 +1141,7 @@ struct Renderer::Impl {
 
             } else reserveCommands();
             materials->bindRecords(current,store->records->handle());
+            rooms->bind(current,materials->skySets[current]);
             if(occlusion)occlusion->bind(current,{driven?culling->commands(current):indirect[current]->handle(),store->records->handle(),
                                                   store->visible->handle(),store->clusterTable->handle(),
                                                   driven?culling->draws(current):vk::Buffer{}});
@@ -1493,6 +1499,7 @@ struct Renderer::Impl {
         ++frameCount;
         advance();
         store->recycle(frameCount);
+        if(rooms)rooms->recycle(frameCount);
         overflowed=false;
         if (ctx.presentation.generationRequested()) {
             ctx.device->resetCommandPool(*frame.pool);
@@ -1577,6 +1584,11 @@ void Renderer::removeChunk(uint32_t chunk, bool fade) { impl_->removeChunk(chunk
 GeometryPlace Renderer::addGeometry(const GeometryUpload& geometry) { return impl_->addGeometry(geometry); }
 void Renderer::removeGeometry(uint32_t id) { impl_->store->removeGeometry(id,impl_->frameCount); }
 size_t Renderer::uploadedGeometry() const { return impl_->store->geometryCount(); }
+uint32_t Renderer::addRooms(const RoomLight& light) {
+    if (!impl_->rooms) throw std::logic_error("Rooms are lit only in material scenes");
+    return impl_->rooms->add(light);
+}
+void Renderer::removeRooms(uint32_t building) { if (impl_->rooms) impl_->rooms->remove(building,impl_->frameCount); }
 size_t Renderer::streamedParts() const { return impl_->store->streamedParts(); }
 uint32_t Renderer::addTexture(Texture texture) { return impl_->sceneMaterials().addTexture(std::move(texture)); }
 void Renderer::removeTexture(uint32_t slot) { impl_->sceneMaterials().removeTexture(slot,impl_->frameCount); }

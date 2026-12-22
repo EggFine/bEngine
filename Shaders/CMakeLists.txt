@@ -29,6 +29,7 @@ function(bengine_shader source stage entry)
     if(source MATCHES "^(Model|RayModel|Sun|Mirror|Clouds|CloudMarch|CloudResolve|Rain|RainVelocity)$")
         list(APPEND includes "${CMAKE_CURRENT_SOURCE_DIR}/Material.slang" "${CMAKE_CURRENT_SOURCE_DIR}/Environment.slang"
             "${CMAKE_CURRENT_SOURCE_DIR}/SunVisibility.slang" "${CMAKE_CURRENT_SOURCE_DIR}/RainSurface.slang"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Rooms.slang"
             ${BENGINE_SHADER_Vegetation} ${BENGINE_SHADER_INCLUDES})
     endif()
     if(source STREQUAL "RayModel")

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Renderer/Display.hpp"
+#include "Renderer/RoomLight.hpp"
 #include "Renderer/SceneView.hpp"
 #include "Scene/Mesh.hpp"
 #include "Platform/Window.hpp"
@@ -194,6 +195,12 @@ public:
     [[nodiscard]] TextureStreaming textureStreaming() const;
     uint32_t addMaterial(const Material&);
     void removeMaterial(uint32_t material);
+    // Daylight in the rooms of a building, for shaders that ask by position
+    // (Rooms.slang). It reaches the GPU at the start of the next frame. Up to
+    // 255 buildings are lit at a time. reconfigure keeps them; reloadScene
+    // removes them all.
+    uint32_t addRooms(const RoomLight&);
+    void removeRooms(uint32_t building);
     [[nodiscard]] size_t streamedParts() const; // Parts in chunks now.
     [[nodiscard]] uint64_t presentedFrames() const;
     [[nodiscard]] uint64_t renderedFrames() const;

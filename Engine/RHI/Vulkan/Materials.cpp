@@ -279,10 +279,13 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
 
     std::vector<vk::DescriptorSetLayoutBinding> shared{{0,Type::eUniformBuffer,1,both},
                                                         {1,Type::eCombinedImageSampler,1,StageBit::eFragment},
-                                                        {16,Type::eStorageBuffer,1,both}};
+                                                        {16,Type::eStorageBuffer,1,both},
+                                                        // The light in rooms, which RoomTable writes each frame.
+                                                        {17,Type::eStorageBuffer,1,StageBit::eFragment},
+                                                        {18,Type::eStorageBuffer,1,StageBit::eFragment}};
     std::vector<vk::DescriptorPoolSize> counts{{Type::eUniformBuffer,FramesInFlight},
                                                 {Type::eCombinedImageSampler,FramesInFlight},
-                                                {Type::eStorageBuffer,FramesInFlight}};
+                                                {Type::eStorageBuffer,3*FramesInFlight}};
     if (acceleration) {
         shared.emplace_back(2,Type::eAccelerationStructureKHR,1,StageBit::eFragment);
         counts.emplace_back(Type::eAccelerationStructureKHR,FramesInFlight);
