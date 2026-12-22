@@ -1,5 +1,6 @@
 #include "RHI/Vulkan/Parts.hpp"
 #include "RHI/Vulkan/Swapchain.hpp"
+#include "RHI/Vulkan/Vertices.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -131,16 +132,23 @@ PartStore::PartStore(Context& ctx, const Mesh& mesh, std::vector<uint32_t> mater
     {
         // The scene mesh's geometry arrives whole with the scene, as before.
         const vk::BufferUsageFlags rays=rayInput?Use::eShaderDeviceAddress|Use::eAccelerationStructureBuildInputReadOnlyKHR:vk::BufferUsageFlags{};
-        const auto vertexBytes=mesh.vertices.size()*sizeof(Vertex);
+        const auto vertexBytes=mesh.vertices.size()*sizeof(PackedVertex);
         const auto indexBytes=(mesh.indices.size()+mesh.lodIndices.size())*sizeof(uint32_t);
-        vertices=std::make_unique<DeviceTable>(ctx_,Use::eVertexBuffer|rays,vertexCapacity_*sizeof(Vertex),VertexReach);
+        vertices=std::make_unique<DeviceTable>(ctx_,Use::eVertexBuffer|rays,vertexCapacity_*sizeof(PackedVertex),VertexReach);
         indices=std::make_unique<DeviceTable>(ctx_,Use::eIndexBuffer|rays,indexCapacity_*sizeof(uint32_t),IndexReach);
-        vertices->uploadNow(0,mesh.vertices.data(),vertexBytes);
+        const VertexPacking pack(ctx_.gpu);
+        constexpr size_t Batch=1u<<18; // Copying all of a large scene at once would take twice its memory.
+        std::vector<PackedVertex> packed;
+        for (size_t v=0;v<mesh.vertices.size();v+=Batch) {
+            packed.clear();
+            for (size_t k=v;k<std::min(v+Batch,mesh.vertices.size());++k) packed.push_back(pack(mesh.vertices[k]));
+            vertices->uploadNow(v*sizeof(PackedVertex),packed.data(),packed.size()*sizeof(PackedVertex));
+        }
         indices->uploadNow(0,mesh.indices.data(),mesh.indices.size()*sizeof(uint32_t));
         indices->uploadNow(mesh.indices.size()*sizeof(uint32_t),mesh.lodIndices.data(),mesh.lodIndices.size()*sizeof(uint32_t));
         // Streaming scenes keep room bound for the first uploads.
         if (streaming_) {
-            vertices->prebind((vertexCapacity_+(1u<<17))*sizeof(Vertex));
+            vertices->prebind((vertexCapacity_+(1u<<17))*sizeof(PackedVertex));
             indices->prebind((indexCapacity_+(1u<<19))*sizeof(uint32_t));
         }
         ctx_.log.info("Uploaded {} vertices, {} base and {} LOD indices ({} bytes)",mesh.vertices.size(),mesh.indices.size(),
@@ -300,8 +308,8 @@ void PartStore::growSlots(size_t slots) {
 // Sparse geometry binds a quarter more ahead of each growth, so the next
 // one finds its memory ready instead of waiting behind the frames in flight.
 void PartStore::growVertices(size_t count) {
-    vertices->reserve(count*sizeof(Vertex));
-    vertices->prebind(count*sizeof(Vertex)*5/4);
+    vertices->reserve(count*sizeof(PackedVertex));
+    vertices->prebind(count*sizeof(PackedVertex)*5/4);
     positions_.resize(count);
     vertexCapacity_=count;
 }
@@ -355,7 +363,13 @@ PartStore::Placed PartStore::addGeometry(std::span<const Vertex> vs, std::span<c
     const auto vertexFirst=take(freeVertices_,vertexCount,vertexCapacity_,meshVertices_,1u<<16,[&](size_t c){growVertices(c);});
     const auto indexFirst=take(freeIndices_,indexCount,indexCapacity_,size_t(meshIndices_)+meshLodIndices_,1u<<18,
                                [&](size_t c){growIndices(c);});
-    vertices->write(vertexFirst*sizeof(Vertex),vs.data(),vs.size_bytes());
+    {
+        const VertexPacking pack(ctx_.gpu);
+        std::vector<PackedVertex> packed;
+        packed.reserve(vs.size());
+        for (const auto& v : vs) packed.push_back(pack(v));
+        vertices->write(vertexFirst*sizeof(PackedVertex),packed.data(),packed.size()*sizeof(PackedVertex));
+    }
     // Indices name vertices of the shared space, so every draw keeps a zero vertex offset.
     std::vector<uint32_t> placed(indexCount);
     for (size_t k=0;k<is.size();++k) placed[k]=is[k]+vertexFirst;

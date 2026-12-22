@@ -1,5 +1,6 @@
 #include "RHI/Vulkan/RayScene.hpp"
 #include "Assets/TextureCook.hpp"
+#include "RHI/Vulkan/Vertices.hpp"
 #include <algorithm>
 #include <map>
 #include <stdexcept>
@@ -90,8 +91,8 @@ RayScene::RayScene(Context& ctx, const Mesh& mesh, vk::Buffer vertices, vk::Buff
         auto& tr=shape.geometry.triangles;
         tr.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         tr.vertexFormat=VK_FORMAT_R32G32B32_SFLOAT;
-        tr.vertexData.deviceAddress=addressOf(vertices)+offsetof(Vertex,position);
-        tr.vertexStride=sizeof(Vertex);
+        tr.vertexData.deviceAddress=addressOf(vertices)+offsetof(PackedVertex,position);
+        tr.vertexStride=sizeof(PackedVertex);
         tr.maxVertex=uint32_t(mesh.vertices.size()-1);
         tr.indexType=VK_INDEX_TYPE_UINT32;
         tr.indexData.deviceAddress=indexAddress;

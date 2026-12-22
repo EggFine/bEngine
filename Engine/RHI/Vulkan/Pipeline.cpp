@@ -1,6 +1,7 @@
 #include "RHI/Vulkan/Pipeline.hpp"
 #include "RHI/Vulkan/RollingShadow.hpp"
 #include "RHI/Vulkan/Swapchain.hpp"
+#include "RHI/Vulkan/Vertices.hpp"
 #include <array>
 #include <fstream>
 #include <stdexcept>
@@ -35,14 +36,15 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eVertex, *vert, "main"),
         vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eFragment, *frag, "main")
     };
-    const vk::VertexInputBindingDescription binding(0, sizeof(Vertex), vk::VertexInputRate::eVertex);
+    const vk::VertexInputBindingDescription binding(0, sizeof(PackedVertex), vk::VertexInputRate::eVertex);
+    const auto direction = VertexPacking(ctx.gpu).format();
     const std::array attributes{
-        vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, position)),
-        vk::VertexInputAttributeDescription(1, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, normal)),
-        vk::VertexInputAttributeDescription(2, 0, vk::Format::eR32G32B32A32Sfloat, offsetof(Vertex, color)),
-        vk::VertexInputAttributeDescription(3, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, uv)),
-        vk::VertexInputAttributeDescription(4, 0, vk::Format::eR32G32B32A32Sfloat, offsetof(Vertex, tangent)),
-        vk::VertexInputAttributeDescription(5, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, uv1))
+        vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, offsetof(PackedVertex, position)),
+        vk::VertexInputAttributeDescription(1, 0, direction, offsetof(PackedVertex, normal)),
+        vk::VertexInputAttributeDescription(2, 0, vk::Format::eR32G32B32A32Sfloat, offsetof(PackedVertex, color)),
+        vk::VertexInputAttributeDescription(3, 0, vk::Format::eR32G32Sfloat, offsetof(PackedVertex, uv)),
+        vk::VertexInputAttributeDescription(4, 0, direction, offsetof(PackedVertex, tangent)),
+        vk::VertexInputAttributeDescription(5, 0, vk::Format::eR32G32Sfloat, offsetof(PackedVertex, uv1))
     };
     vk::PipelineVertexInputStateCreateInfo vertex;
     vertex.setVertexBindingDescriptions(binding).setVertexAttributeDescriptions(attributes);
