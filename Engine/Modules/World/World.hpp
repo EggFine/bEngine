@@ -222,13 +222,22 @@ private:
     // The ground before rivers carve it.
     Sample relief(int64_t gx, int64_t gz);
     Region countryside(int64_t gx, int64_t gz);
+    // Where a point lies among the regions, and how rugged that makes the land.
+    struct Lie {
+        const Site* site;
+        int64_t cellX, cellZ;
+        int32_t rugged;
+        int64_t edge; // Decimetres to the nearest other region cell.
+    };
+    Lie lie(int64_t gx, int64_t gz);
+    int32_t drain(int64_t gx, int64_t gz); // Sample::drain alone.
     // Whether land is farmed, by the settlements around it and its lie;
     // `here` is then the height of its relief.
     bool farmed(const Sample&, int64_t gx, int64_t gz, int32_t& here);
     int32_t slope(int64_t gx, int64_t gz, int32_t here, int64_t over);
     const Pond* pondAt(int64_t gx, int64_t gz);
     struct CityCentre { int64_t cellX, cellZ; int32_t radius; };
-    CityCentre cityCentre(int64_t cellX, int64_t cellZ);
+    const CityCentre& cityCentre(int64_t cellX, int64_t cellZ);
     // down: direction, -1 a hollow with no way out, -2 sea, -3 a hollow
     // that fills and spills over its lowest rim.
     struct RiverNode { int32_t level; int32_t flow; int8_t down; };
@@ -240,6 +249,18 @@ private:
         std::vector<uint64_t> members; // Sorted node keys under the lake.
     };
     const Basin& basin(int64_t ix, int64_t iz);
+    // What water follows at the river nodes, kept in squares. A node that
+    // nobody asked for yet is Unknown.
+    static constexpr int64_t ReliefSide = 16;
+    static constexpr int32_t Unknown = INT32_MIN;
+    struct ReliefSquare {
+        std::array<int32_t, size_t(ReliefSide * ReliefSide)> at;
+        ReliefSquare() { at.fill(Unknown); }
+        void learn(const ReliefSquare& other) {
+            for (size_t k = 0; k < at.size(); ++k)
+                if (at[k] == Unknown) at[k] = other.at[k];
+        }
+    };
     int32_t nodeRelief(int64_t ix, int64_t iz);
     int8_t downhill(int64_t ix, int64_t iz);
     int32_t flowAt(int64_t ix, int64_t iz);
@@ -404,7 +425,8 @@ private:
     std::unordered_map<uint64_t, Link> routes_; // Element references stay valid as it grows.
     std::unordered_map<const Link*, Laying> laid_;
     std::unordered_map<uint64_t, std::vector<Leg>> legs_;
-    std::unordered_map<uint64_t, int32_t> reliefs_;
+    std::unordered_map<uint64_t, CityCentre> centres_;
+    std::unordered_map<uint64_t, ReliefSquare> reliefs_;
     std::unordered_map<uint64_t, std::vector<int32_t>> flows_;
     std::unordered_map<uint64_t, RiverInfo> riverInfo_;
     std::array<Around<RiverInfo, 16>, 16> riversAround_;

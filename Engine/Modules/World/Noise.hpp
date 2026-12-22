@@ -89,6 +89,15 @@ int32_t continent(uint64_t seed, int64_t gx, int64_t gz);
 int32_t mountainMask(uint64_t seed, int64_t gx, int64_t gz);
 int32_t valleyNoise(uint64_t seed, int64_t gx, int64_t gz); // Zero along the floors of the broad valleys.
 
+// The height of the ground before water shapes it is, in centimetres,
+//   baseHeight + valleyHeight + (hillHeight * ruggedness >> 16).
+// The second is never negative and the third no less than LowestHill, so a
+// lower bound is known early.
+inline constexpr int64_t LowestHill = -2000;
+int64_t baseHeight(uint64_t seed, int64_t gx, int64_t gz);
+int64_t valleyHeight(uint64_t seed, int64_t gx, int64_t gz, int32_t rugged, int32_t& valley); // Also Sample::valley.
+int64_t hillHeight(uint64_t seed, int64_t gx, int64_t gz, int64_t mask);                      // By the mountain mask.
+
 constexpr int32_t clampFixed(int64_t v, int64_t low, int64_t high) {
     return int32_t(v < low ? low : v > high ? high : v);
 }

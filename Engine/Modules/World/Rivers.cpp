@@ -32,24 +32,28 @@ int64_t nodeX(int64_t ix) { return ix * RiverCell; }
 } // namespace
 
 int32_t Generator::nodeRelief(int64_t ix, int64_t iz) {
-    const uint64_t key = cellKey(ix, iz);
-    if (const auto it = reliefs_.find(key); it != reliefs_.end()) return it->second;
-    const int32_t h = relief(nodeX(ix), nodeX(iz)).drain;
-    reliefs_.emplace(key, h);
+    const int64_t sx = floorDiv(ix, ReliefSide), sz = floorDiv(iz, ReliefSide);
+    int32_t& h = reliefs_[cellKey(sx, sz)].at[size_t((iz - sz * ReliefSide) * ReliefSide + (ix - sx * ReliefSide))];
+    if (h == Unknown) h = drain(nodeX(ix), nodeX(iz));
     return h;
 }
 
-int8_t Generator::downhill(int64_t ix, int64_t iz) {
-    const int64_t here = nodeRelief(ix, iz);
+// The neighbour that water at a node runs to, by the heights around it.
+template <class Height> static int8_t descent(int64_t ix, int64_t iz, const Height& height) {
+    const int64_t here = height(ix, iz);
     if (here < 0) return -2;
     int8_t best = -1;
     int64_t steepest = 0;
     for (int k = 0; k < 8; ++k) {
         // Drop over distance, compared without division: diagonals are longer.
-        const int64_t drop = (here - nodeRelief(ix + dxs[k], iz + dzs[k])) * (k < 4 ? 14142 : 10000);
+        const int64_t drop = (here - height(ix + dxs[k], iz + dzs[k])) * (k < 4 ? 14142 : 10000);
         if (drop > steepest) steepest = drop, best = int8_t(k);
     }
     return best;
+}
+
+int8_t Generator::downhill(int64_t ix, int64_t iz) {
+    return descent(ix, iz, [&](int64_t x, int64_t z) { return nodeRelief(x, z); });
 }
 
 const std::vector<int32_t>& Generator::flowBlock(int64_t bx, int64_t bz) {
@@ -57,18 +61,35 @@ const std::vector<int32_t>& Generator::flowBlock(int64_t bx, int64_t bz) {
     if (const auto it = flows_.find(key); it != flows_.end()) return it->second;
     std::vector<int32_t> flow(size_t(FlowBlock * FlowBlock), 0);
     const int64_t x0 = bx * FlowBlock, z0 = bz * FlowBlock;
+    // The land around as far as water comes from, close at hand.
+    constexpr int64_t Wide = FlowBlock + 2 * MaxSteps;
+    constexpr int8_t NotYet = -9;
+    const auto place = [&](int64_t x, int64_t z) { return size_t((z - z0 + MaxSteps) * Wide + (x - x0 + MaxSteps)); };
+    std::vector<int32_t> land(size_t(Wide * Wide));
+    for (int64_t z = z0 - MaxSteps; z < z0 + FlowBlock + MaxSteps; ++z)
+        for (int64_t x = x0 - MaxSteps; x < x0 + FlowBlock + MaxSteps; ++x) land[place(x, z)] = nodeRelief(x, z);
+    std::vector<int8_t> ways(land.size(), NotYet);
+    const auto within = [&](int64_t x, int64_t z) { return x >= x0 - MaxSteps && x < x0 + FlowBlock + MaxSteps && z >= z0 - MaxSteps && z < z0 + FlowBlock + MaxSteps; };
+    const auto way = [&](int64_t x, int64_t z) {
+        int8_t& d = ways[place(x, z)];
+        if (d == NotYet) d = descent(x, z, [&](int64_t nx, int64_t nz) { return within(nx, nz) ? land[place(nx, nz)] : nodeRelief(nx, nz); });
+        return d;
+    };
+    // Steps from a node to the block at least. Water that has fewer left
+    // never gets there, so nothing leaves the land around.
+    const auto off = [&](int64_t x, int64_t z) { return std::max({x0 - x, x - (x0 + FlowBlock - 1), z0 - z, z - (z0 + FlowBlock - 1), int64_t(0)}); };
     for (int64_t sz = z0 - MaxSteps; sz < z0 + FlowBlock + MaxSteps; ++sz)
         for (int64_t sx = x0 - MaxSteps; sx < x0 + FlowBlock + MaxSteps; ++sx) {
             // Springs rise in the hills, more of them where the ground is high.
-            const int32_t h = nodeRelief(sx, sz);
+            const int32_t h = land[place(sx, sz)];
             if (h < 4000 || !det::Rng(det::child(det::child(seed_, Sources), sx, sz)).chance(h > 20000 ? 2 : 1, 5)) continue;
             // A hollow passes the water on to its outlet; the jump counts as
             // many steps as it spans, so no source further than MaxSteps
             // nodes can reach the block.
             int64_t x = sx, z = sz;
-            for (int step = 0; step <= MaxSteps;) {
-                if (x >= x0 && x < x0 + FlowBlock && z >= z0 && z < z0 + FlowBlock) ++flow[size_t((z - z0) * FlowBlock + (x - x0))];
-                const int8_t d = downhill(x, z);
+            for (int step = 0; step + off(x, z) <= MaxSteps;) {
+                if (off(x, z) == 0) ++flow[size_t((z - z0) * FlowBlock + (x - x0))];
+                const int8_t d = way(x, z);
                 if (d >= 0) {
                     x += dxs[d], z += dzs[d], ++step;
                     continue;
@@ -209,15 +230,24 @@ int32_t Generator::riverBank(int64_t gx, int64_t gz, int32_t flow) {
 bool Generator::stillWater(int64_t gx, int64_t gz) {
     const int64_t ix = floorDiv(gx, RiverCell), iz = floorDiv(gz, RiverCell);
     const auto& around = riversAround(ix, iz);
-    bool lake = false;
-    for (int64_t n = 0; n < 16 && !lake; ++n) {
+    // The highest water that may stand here: a lake within reach, or the sea.
+    int64_t level = 0;
+    for (int64_t n = 0; n < 16; ++n) {
+        const int32_t lake = around[size_t(n)]->lake;
         const int64_t ex = gx - nodeX(ix - 1 + n % 4), ez = gz - nodeX(iz - 1 + n / 4);
-        lake = around[size_t(n)]->lake != INT32_MIN && ex * ex + ez * ez < LakeReach2;
+        if (lake > level && ex * ex + ez * ez < LakeReach2) level = lake;
     }
-    // Hills take at most 20 m off the broad shape of the land, so ground that
-    // starts higher is not under the sea.
-    if (!lake && int64_t(continent(seed_, gx, gz)) * 15000 / One > 2100) return false;
-    return sample(gx, gz).still;
+    // Lakes and rivers only raise the ground they stand in, so land that
+    // starts above the water stays dry. Most of it shows before all of its
+    // height is known.
+    const int64_t base = baseHeight(seed_, gx, gz);
+    if (base + LowestHill >= level) return false;
+    const int32_t rugged = lie(gx, gz).rugged;
+    int32_t valley;
+    const int64_t broad = base + valleyHeight(seed_, gx, gz, rugged, valley);
+    if (broad + (LowestHill * rugged >> 16) >= level) return false;
+    const int64_t height = broad + (hillHeight(seed_, gx, gz, mountainMask(seed_, gx, gz)) * rugged >> 16);
+    return height < 0 || (height < level && sample(gx, gz).still);
 }
 
 Sample Generator::sample(int64_t gx, int64_t gz) {

@@ -317,7 +317,9 @@ void Generator::ahead(const std::vector<CellPos>& all, const std::function<bool(
     }
     // What they learnt about the land on the way is needed here as well.
     for (const auto& own : hands) {
-        sites_.merge(own->sites_), settlements_.merge(own->settlements_), reliefs_.merge(own->reliefs_);
+        for (const auto& [key, square] : own->reliefs_)
+            if (const auto [it, fresh] = reliefs_.try_emplace(key, square); !fresh) it->second.learn(square);
+        sites_.merge(own->sites_), settlements_.merge(own->settlements_), centres_.merge(own->centres_);
         flows_.merge(own->flows_), basins_.merge(own->basins_), towns_.merge(own->towns_), wards_.merge(own->wards_), plans_.merge(own->plans_);
         planned_.merge(own->planned_), along_.merge(own->along_), joined_.merge(own->joined_), roots_.merge(own->roots_), districts_.merge(own->districts_);
         shores_.merge(own->shores_);
