@@ -109,6 +109,7 @@ struct Motor::Impl {
     Motion state;
     glm::vec2 horizontal{},surge{}; // Speed along the ground, and how fast it changes.
     float spin{};                   // Turning speed in rad/s.
+    float twist{};                  // How far it has turned since it left the ground.
     Movement ways;
     double accumulator{};
     float jumpBuffer{},windup{},coyote{},climbSeconds{},climbHeading{};
@@ -351,15 +352,22 @@ struct Motor::Impl {
             horizontal+=delta*std::min(1.f,accel*dt/std::max(.0001f,glm::length(delta)));
             surge={};
         }
-        if(!afoot&&!ways.steerInAir){
-            p.facing+=spin*dt;
-            spin*=std::exp(-dt/.06f);
-        }else if(drive.face){
+        const float faced=p.facing,rate=std::abs(spin);
+        if(drive.face){
             // Where turns take time, one that begins from rest gathers speed too, as after a landing.
             const float most=ways.turnTime>0?std::min(14.f,std::abs(spin)+56.f/ways.turnTime*dt):14.f;
             const float by=glm::clamp(std::remainder(drive.heading-p.facing,6.2831853f),-dt*most,dt*most);
             p.facing+=by;spin=by/dt;
         }else turn(glm::length(dir)>.05f?std::atan2(dir.x,-dir.y):p.facing,dt);
+        if(afoot)twist=0;
+        else if(std::min(ways.turnInAir,ways.twistInAir)<Movement{}.turnInAir){
+            // Gathers speed, eases out at the end, and a faster turn from the ground soon dies away.
+            float by=p.facing-faced;
+            const float left=std::max(0.f,ways.twistInAir-(by<0?-twist:twist));
+            const float most=std::min({std::max(ways.turnInAir,rate*std::exp(-dt/.06f)),rate+ways.turnInAir/.12f*dt,left/.1f});
+            by=glm::clamp(by,-dt*most,dt*most);
+            p.facing=faced+by;twist+=by;spin=by/dt;
+        }
         if(p.grounded)coyote=.083f;
         else coyote=std::max(0.f,coyote-dt);
         // Jump doubles as the climb button, checked once per press. Standing still,
@@ -735,7 +743,7 @@ bool Motor::beginClimb(float heading){
 void Motor::setMovement(const Movement& m){
     for(const auto* g:{&m.walk,&m.run,&m.sprint,&m.crouch,&m.crouchSprint})
         if(!(g->forward>0&&g->sideways>0&&g->backward>0&&g->start>=0&&g->stop>=0))throw std::invalid_argument("Invalid gait");
-    if(!(m.push>0&&m.brake>0&&m.turn>0&&m.turnSprinting>0&&m.turnTime>=0&&m.backing>=0&&m.backing<=1))
+    if(!(m.push>0&&m.brake>0&&m.turn>0&&m.turnSprinting>0&&m.turnTime>=0&&m.backing>=0&&m.backing<=1&&m.drift>=0&&m.turnInAir>=0&&m.twistInAir>=0))
         throw std::invalid_argument("Invalid movement");
     impl->ways=m;
 }

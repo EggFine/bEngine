@@ -44,7 +44,9 @@ struct Movement {
     float turnTime=0; // Seconds until nearly come round. Zero turns at the fastest rate at once.
     float backing=1;  // Share of the speed kept while the back is still turned to the way to go.
     float drift=4.8f; // m/s² the controls give in the air.
-    bool steerInAir=true; // Off, a jump keeps the turn it took off with, which soon dies away.
+    // Fastest turn in the air in rad/s, and how far one jump turns the body at most, in
+    // rad. As they are, the air turns it like the ground.
+    float turnInAir=1e3f,twistInAir=1e3f;
 };
 struct Motion {
     glm::vec3 feet{}, velocity{};

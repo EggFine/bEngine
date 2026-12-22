@@ -147,13 +147,15 @@ void testMovement(){
               ceiling?"crouched sprint under a ceiling":"crouched sprint stays low",quick);
     }
     m.unload(3);
-    // In the air: no steering beyond a little drift, whichever way the controls and the view go.
-    const auto leap=[&](const Movement& how,Drive aloft,glm::vec3& landed,float& snap){
+    // In the air: a jump can be cut short and bent, but not flown back, and the body comes round a little.
+    glm::vec3 from{};
+    const auto leap=[&](const Movement& how,Drive aloft,glm::vec3& landed,float& snap,const Drive& run){
         m.setMovement(how);
-        still();walk(m,on,1);
-        Drive jump=on;jump.jump=true;
+        still();walk(m,run,1);
+        Drive jump=run;jump.jump=true;
         m.update(1./60,jump);
-        for(int k=0;k<20&&s.grounded;++k)m.update(1./60,on);
+        for(int k=0;k<20&&s.grounded;++k)m.update(1./60,run);
+        from=s.feet;
         const float before=s.facing;
         float turned=0;
         while(!s.grounded){m.update(1./60,aloft);if(!s.grounded)turned=std::max(turned,std::abs(s.facing-before));}
@@ -163,15 +165,24 @@ void testMovement(){
         snap=std::abs(s.facing-was);
         return glm::degrees(turned);
     };
-    ways.drift=1.1f;ways.steerInAir=false;
+    ways.drift=3.5f;ways.turnInAir=2.1f;ways.twistInAir=1.05f;
     glm::vec3 straight{},landed{};float snap=0;
-    leap(ways,on,straight,snap);
+    leap(ways,on,straight,snap,on);
+    const float whole=glm::distance(from,straight);
+    float least=9;
+    for(int k=0;k<20;++k){m.update(1./60,on);least=std::min(least,s.speed);}
+    check(least>2.7f,"lands running",least);
     for(Drive d:{away,Drive{{1,0}},Drive{{0,1},3.14159f,false,false,false,false,true},Drive{{0,1},1.5708f,false,false,false,false,true}}){
-        const float turned=leap(ways,d,landed,snap);
-        const float shift=glm::distance(landed,straight);
-        check(turned<10&&snap<.06f&&shift>.05f&&shift<.9f,"no turning in the air",turned);
+        const float turned=leap(ways,d,landed,snap,on);
+        const float shift=glm::distance(landed,straight),ahead=glm::dot(landed-from,straight-from)/whole;
+        check(turned>30&&turned<61&&snap<.08f,"turns a little in the air",turned);
+        check(shift>.5f&&ahead>.35f*whole,"bends a jump",shift);
     }
-    check(leap(Movement{},away,landed,snap)>90,"steers in the air unless told otherwise");
+    for(Drive d:{on,away,Drive{{1,0}}}){
+        leap(ways,d,landed,snap,{});
+        check(glm::distance(landed,from)>.3f,"goes somewhere from a jump on the spot",glm::distance(landed,from));
+    }
+    check(leap(Movement{},away,landed,snap,on)>90,"steers in the air unless told otherwise");
     m.setMovement(ways);
     // Round: the turn gathers and settles, keeps its side, and the feet wait for it.
     still();
