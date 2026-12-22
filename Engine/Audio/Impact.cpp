@@ -325,4 +325,31 @@ float loudness(const Footstep& s) { return decibels(plan(s)); }
 Clip render(const Impact& i) { return samples(plan(i), i.seed); }
 Clip render(const Footstep& s) { return samples(plan(s), s.seed); }
 
+float loudness(const Swing& s) {
+    // A rod of a centimetre by half a metre at 12 m/s, and the sixth power of the speed for the energy.
+    return 46 + 60 * std::log10(std::max(s.speed, .1f) / 12) + 10 * std::log10(std::max(s.length * s.width, 1e-5f) / .005f);
+}
+Clip render(const Swing& s) {
+    Random r(s.seed);
+    const float time = std::clamp(s.time, .05f, 2.f), late = r.between(.52f, .64f);
+    Track out(size_t(time * Rate));
+    float a = 0, b = 0, c = 0, d = 0, up = 0, down = 0;
+    for (size_t i = 0; i < out.size(); ++i) {
+        // Gathers speed, is fastest past the middle, and is stopped sooner than it began.
+        const float t = float(i) / float(out.size());
+        const float share = std::pow(std::sin(.5f * Pi * (t < late ? t / late : (1 - t) / (1 - late))), 1.5f);
+        if (i % 32 == 0) {
+            const float hz = std::clamp(.2f * s.speed * share / std::max(s.width, .001f), 20.f, 4000.f);
+            up = opening(hz * 7), down = opening(hz * .8f);
+        }
+        a += up * (r.noise() - a);
+        b += up * (a - b);
+        c += down * (b - c);
+        d += down * (b - c - d);
+        // Less of the noise gets through a narrow filter, whatever the wake does.
+        out[i] = (b - c - d) / std::sqrt(up) * share * share * share;
+    }
+    return finish(out);
+}
+
 } // namespace be::audio

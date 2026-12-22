@@ -38,6 +38,7 @@ inline constexpr Material Ceramic{"ceramic", 2400, 65, .0045f, .005f, .02f, 8000
 inline constexpr Material Plastic{"plastic", 1000, 1.8f, .06f, .003f, .03f, 4500};
 inline constexpr Material Rubber{"rubber", 1150, .02f, .35f, .015f, .02f, 1800};
 inline constexpr Material Flesh{"flesh", 1050, .0008f, .9f, .1f, 0, 900};
+inline constexpr Material Bone{"bone", 1900, 15, .05f, .006f, .3f, 2600};
 inline constexpr Material Cloth{"cloth", 300, .001f, .9f, .004f, .1f, 2600, .3f, .09f};
 inline constexpr Material Earth{"earth", 1500, .06f, .5f, .3f, .3f, 1500, .35f, .06f};
 inline constexpr Material Gravel{"gravel", 1700, 3, .2f, .2f, .9f, 2900, .9f, .11f};
@@ -91,5 +92,17 @@ struct Footstep {
 };
 float loudness(const Footstep&);
 Clip render(const Footstep&);
+
+// Something swung through the air that meets nothing. What is heard is the wake
+// behind it: thin is high, and twice as fast is eighteen decibels louder.
+struct Swing {
+    float speed = 12;   // Metres per second where it is fastest.
+    float length = .3f; // Metres of it that go about that fast.
+    float width = .02f; // Metres across the way it goes.
+    float time = .25f;  // Seconds from the first move to the end.
+    uint32_t seed = 1;
+};
+float loudness(const Swing&);
+Clip render(const Swing&);
 
 } // namespace be::audio
