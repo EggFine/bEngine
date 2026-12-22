@@ -250,7 +250,8 @@ struct Motor::Impl {
         now.velocity={horizontal.x,0,horizontal.y}; // Without what a slope or a wall takes away.
         const auto want=wish(ways,drive,now);
         const auto delta=want.velocity-horizontal;
-        if(p.grounded&&want.seconds>0){
+        const bool afoot=p.grounded||coyote>0; // A step down a curb is no jump.
+        if(afoot&&want.seconds>0){
             // Critically damped, so it eases in, never overshoots and takes up new wishes midway.
             const float w=Settled/want.seconds,e=std::exp(-w*dt);
             const auto pull=surge-delta*w;
@@ -258,12 +259,17 @@ struct Motor::Impl {
             surge=(surge-pull*w*dt)*e;
             if(glm::length(input)<.01f&&glm::length(horizontal)<.04f)horizontal=surge={};
         }else{
-            const float accel=!p.grounded?4.8f:(glm::dot(dir,horizontal)<=0?ways.brake:ways.push);
+            const float accel=!p.grounded?ways.drift:(glm::dot(dir,horizontal)<=0?ways.brake:ways.push);
             horizontal+=delta*std::min(1.f,accel*dt/std::max(.0001f,glm::length(delta)));
             surge={};
         }
-        if(drive.face){
-            const float by=glm::clamp(std::remainder(drive.heading-p.facing,6.2831853f),-dt*14.f,dt*14.f);
+        if(!afoot&&!ways.steerInAir){
+            p.facing+=spin*dt;
+            spin*=std::exp(-dt/.06f);
+        }else if(drive.face){
+            // Where turns take time, one that begins from rest gathers speed too, as after a landing.
+            const float most=ways.turnTime>0?std::min(14.f,std::abs(spin)+56.f/ways.turnTime*dt):14.f;
+            const float by=glm::clamp(std::remainder(drive.heading-p.facing,6.2831853f),-dt*most,dt*most);
             p.facing+=by;spin=by/dt;
         }else turn(glm::length(dir)>.05f?std::atan2(dir.x,-dir.y):p.facing,dt);
         if(p.grounded)coyote=.083f;

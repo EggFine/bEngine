@@ -94,7 +94,7 @@ void boxMesh(std::vector<glm::vec3>& p,std::vector<uint32_t>& t,glm::vec3 lo,glm
 void testMovement(){
     Motor m;
     const auto& s=m.state();
-    const Drive on{{0,1}};
+    const Drive on{{0,1}},away{{0,-1}};
     m.load(0,std::array{ground});
     const auto still=[&]{m.reset({});walk(m,{},.2f);};
     const auto speed=[&](Drive d,float seconds=1.5f){still();walk(m,d,seconds);return s.speed;};
@@ -145,9 +145,34 @@ void testMovement(){
               ceiling?"crouched sprint under a ceiling":"crouched sprint stays low",quick);
     }
     m.unload(3);
+    // In the air: no steering beyond a little drift, whichever way the controls and the view go.
+    const auto leap=[&](const Movement& how,Drive aloft,glm::vec3& landed,float& snap){
+        m.setMovement(how);
+        still();walk(m,on,1);
+        Drive jump=on;jump.jump=true;
+        m.update(1./60,jump);
+        for(int k=0;k<20&&s.grounded;++k)m.update(1./60,on);
+        const float before=s.facing;
+        float turned=0;
+        while(!s.grounded){m.update(1./60,aloft);if(!s.grounded)turned=std::max(turned,std::abs(s.facing-before));}
+        landed=s.feet;
+        const float was=s.facing;
+        m.update(1./60,aloft);
+        snap=std::abs(s.facing-was);
+        return glm::degrees(turned);
+    };
+    ways.drift=1.1f;ways.steerInAir=false;
+    glm::vec3 straight{},landed{};float snap=0;
+    leap(ways,on,straight,snap);
+    for(Drive d:{away,Drive{{1,0}},Drive{{0,1},3.14159f,false,false,false,false,true},Drive{{0,1},1.5708f,false,false,false,false,true}}){
+        const float turned=leap(ways,d,landed,snap);
+        const float shift=glm::distance(landed,straight);
+        check(turned<10&&snap<.06f&&shift>.05f&&shift<.9f,"no turning in the air",turned);
+    }
+    check(leap(Movement{},away,landed,snap)>90,"steers in the air unless told otherwise");
+    m.setMovement(ways);
     // Round: the turn gathers and settles, keeps its side, and the feet wait for it.
     still();
-    const Drive away{{0,-1}};
     float fastest=0,last=s.facing,first=0,wait=0;
     for(int k=0;k<90;++k){
         m.update(1./60,away);

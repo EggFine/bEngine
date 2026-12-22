@@ -40,6 +40,8 @@ struct Movement {
     float turn=9.6f,turnSprinting=9.6f; // Fastest turn in rad/s, up to a walk and at a sprint.
     float turnTime=0; // Seconds until nearly come round. Zero turns at the fastest rate at once.
     float backing=1;  // Share of the speed kept while the back is still turned to the way to go.
+    float drift=4.8f; // m/s² the controls give in the air.
+    bool steerInAir=true; // Off, a jump keeps the turn it took off with, which soon dies away.
 };
 struct Motion {
     glm::vec3 feet{}, velocity{};
