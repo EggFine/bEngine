@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <glm/gtc/matrix_transform.hpp>
 #include <optional>
+#include <utility>
 
 // What closes windows and balconies: sashes, burglar bars, glazing, fronts
 // and the sheets that keep the rain off. Every shape stands on the bottom of
@@ -17,7 +19,7 @@ namespace be::building::kit {
 namespace {
 
 const glm::vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
-enum Kind : int32_t { SashPiece = 60, GrillePiece, CagePiece, EnclosurePiece, ApronPiece, AwningPiece, CanopyPiece, CrestPiece, SliderPiece };
+enum Kind : int32_t { SashPiece = 60, GrillePiece, CagePiece, EnclosurePiece, ApronPiece, AwningPiece, CanopyPiece, CrestPiece, SliderPiece, SootPiece, PlanksPiece, SheetPiece, CurtainPiece };
 
 inline constexpr uint32_t Upright = Builder::Left | Builder::Right | Builder::Front | Builder::Back;
 inline constexpr uint32_t Level = Builder::Top | Builder::Bottom | Builder::Front | Builder::Back;
@@ -59,8 +61,37 @@ void strips(Builder& b, const Sheet& s, float pitch, float size) {
     b.quad(Surface::Grille, corner + Y * ((s.height - rails) * .5f) + s.out * .01f, s.right, Y, s.width, rails);
 }
 
+// From 0 to 1, always the same for the same two.
+float shake(uint64_t seed, int k) { return float(det::Rng(det::child(seed, uint64_t(k))).below(1000)) / 999.f; }
+
+// What the putty still holds of a broken pane: points all round it, up to so
+// much of its shorter side long.
+void splinters(Builder& b, const Sheet& s, Surface glass, float longest, uint64_t seed) {
+    const float w = s.width, h = s.height, reach = std::min(w, h);
+    int n = 0;
+    const auto side = [&](glm::vec2 from, glm::vec2 along, glm::vec2 in, float length) {
+        const int teeth = std::max(2, int(std::lround(length / .24f)));
+        for (int k = 0; k < teeth; ++k) {
+            const float deep = shake(seed, n++), lean = shake(seed, n++) * 1.6f - .3f;
+            const float a = length * float(k) / float(teeth), c = length * float(k + 1) / float(teeth);
+            const auto at = [&](glm::vec2 v) { return s.corner + s.right * std::clamp(v.x, 0.f, w) + Y * std::clamp(v.y, 0.f, h); };
+            const glm::vec3 tip = at(from + along * (a + (c - a) * lean) + in * (reach * (.04f + longest * deep * deep)));
+            b.face(glass, at(from + along * a), at(from + along * c), tip, tip, s.right);
+        }
+    };
+    side({0, 0}, {1, 0}, {0, 1}, w);
+    side({w, 0}, {0, 1}, {-1, 0}, h);
+    side({w, h}, {-1, 0}, {0, -1}, w);
+    side({0, h}, {0, -1}, {1, 0}, h);
+}
+// How much is left of a light. They count from the left, first the one below
+// the transom and then the one above it.
+enum class Left : uint8_t { Whole, Splinters, Gone };
+using Remains = std::function<Left(int light)>;
+
 // Panes in a frame, from `corner` along `right`. Lights above `transom`, if there are any.
-void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, std::optional<Surface> glass, int level) {
+void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, std::optional<Surface> glass, int level, const Remains& remains = {},
+             glm::vec3 tone = glm::vec3(1)) {
     const auto strip = [&](float x, float y, float w, float h, float lift) {
         const glm::vec3 a = s.corner + s.right * x + Y * y + s.out * -.025f, c = a + s.right * w + Y * h + s.out * (.05f + lift);
         if (level) b.quad(Surface::WindowFrame, s.corner + s.right * x + Y * y + s.out * .025f, s.right, Y, w, h);
@@ -70,7 +101,9 @@ void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, 
         // One pane as large as all of them before one sheet of frame.
         const float side = frame * float(panes + 1) * .5f, sill = frame * (transom > 0 ? 1.4f : 1.f);
         b.quad(Surface::WindowFrame, s.corner, s.right, Y, s.width, s.height);
+        const glm::vec3 paint = std::exchange(b.tint, tone);
         if (glass) b.quad(*glass, s.corner + s.right * side + Y * sill + s.out * .025f, s.right, Y, s.width - 2 * side, s.height - 2 * sill);
+        b.tint = paint;
         return;
     }
     strip(0, 0, s.width, frame, 0);
@@ -79,8 +112,24 @@ void glazing(Builder& b, const Sheet& s, int panes, float frame, float transom, 
     strip(s.width - frame, frame, frame, s.height - 2 * frame, 0);
     if (transom > 0) strip(frame, transom, s.width - 2 * frame, frame * .8f, 0);
     for (int k = 1; k < panes; ++k) strip(s.width * float(k) / float(panes) - frame * .45f, frame, frame * .9f, s.height - 2 * frame, .004f);
-    if (glass) b.quad(*glass, s.corner + s.right * frame + Y * frame, s.right, Y, s.width - 2 * frame, s.height - 2 * frame);
+    if (!glass) return;
+    const glm::vec3 paint = std::exchange(b.tint, tone);
+    if (!remains) b.quad(*glass, s.corner + s.right * frame + Y * frame, s.right, Y, s.width - 2 * frame, s.height - 2 * frame);
+    for (int k = 0; remains && k < 2 * panes; ++k) {
+        const bool above = k & 1;
+        const Left left = remains(k);
+        if ((above && transom <= 0) || left == Left::Gone) continue;
+        const float x0 = std::max(frame, s.width * float(k / 2) / float(panes)), x1 = std::min(s.width - frame, s.width * float(k / 2 + 1) / float(panes));
+        const float y0 = above ? transom : frame, y1 = above || transom <= 0 ? s.height - frame : transom;
+        const Sheet pane{s.corner + s.right * x0 + Y * y0, s.right, s.out, x1 - x0, y1 - y0};
+        if (left == Left::Whole) b.quad(*glass, pane.corner, pane.right, Y, pane.width, pane.height);
+        else splinters(b, pane, *glass, .42f, uint64_t(k) * 31 + uint64_t(s.width * 1000));
+    }
+    b.tint = paint;
 }
+
+// What people hang before their windows and out of them, washed out.
+constexpr glm::vec3 Cloths[] = {{.46f, .43f, .37f}, {.30f, .36f, .42f}, {.44f, .27f, .22f}, {.33f, .37f, .27f}, {.50f, .42f, .27f}};
 
 // The three free sides of a balcony, seen from outside.
 std::array<Sheet, 3> sides(float w, float d, float h, float inset) {
@@ -88,17 +137,19 @@ std::array<Sheet, 3> sides(float w, float d, float h, float inset) {
             Sheet{{w * .5f - inset, 0, d - inset}, -Z, X, d - inset, h},
             Sheet{{-w * .5f + inset, 0, 0}, Z, -X, d - inset, h}};
 }
-
-// From 0 to 1, always the same for the same two.
-float shake(uint64_t seed, int k) { return float(det::Rng(det::child(seed, uint64_t(k))).below(1000)) / 999.f; }
 } // namespace
 
 // A window somebody can climb through keeps its shape in a shell, which fills
 // it. Then its leaves stand open into the room, or the frame is empty but for
 // some glass in the corners.
-uint32_t sash(Library& library, uint8_t kind, Pane pane, int32_t width, int32_t height, int32_t wall, bool opaque) {
+uint32_t sash(Library& library, uint8_t kind, Pane pane, uint8_t make, uint8_t wear, int32_t width, int32_t height, int32_t wall, bool opaque) {
+    // Nobody climbs in between bars, so there the fire may take all the glass.
+    const bool charred = wear == wear::Burnt && pane == Pane::Barred;
     if (pane == Pane::Barred) pane = Pane::Shut; // The bars are a piece of their own.
-    return library.shape({SashPiece, kind, width, height, wall, opaque, int32_t(pane)}, [&](Builder& b) {
+    // Curtains hang behind the glass, but a shell has nothing there and shows them by its panes.
+    if (wear == wear::Sheeted || (wear == wear::Drawn && !opaque)) wear = wear::Plain;
+    make = wear == wear::Drawn ? uint8_t(make % 5) : wear == wear::Smashed ? uint8_t(make & 1) : uint8_t(0);
+    return library.shape({SashPiece, kind, width, height, wall, opaque, int32_t(pane), wear, make, charred}, [&](Builder& b) {
         const float w = metres(width), h = metres(height), t = metres(wall) * .5f;
         const Surface glass = opaque ? Surface::Pane : Surface::Glass;
         const bool casement = kind == style::Casement, fixed = kind == style::Curtain;
@@ -108,29 +159,55 @@ uint32_t sash(Library& library, uint8_t kind, Pane pane, int32_t width, int32_t 
         // A glass front has a light to open at the height of a hand.
         const float transom = fixed ? std::min(1.1f, h * .5f) : h >= 1.2f && kind != style::Replaced ? h - .4f : 0;
         const Sheet s{{-w * .5f, 0, 0}, X, Z, w, h};
+        const bool burnt = wear == wear::Burnt;
+        Remains remains;
+        if (charred) remains = [](int k) { return k % 5 == 3 ? Left::Splinters : Left::Gone; };
+        if (wear == wear::Smashed) remains = [=](int k) {
+            const float r = shake(uint64_t(991 + make), k);
+            return k == 2 * (make ? panes / 2 : 0) || r < .3f ? Left::Splinters : r < .42f ? Left::Gone : Left::Whole;
+        };
+        const glm::vec3 paint = burnt ? glm::vec3(.13f, .11f, .11f) : glm::vec3(1);
+        const glm::vec3 tone = wear == wear::Drawn ? Cloths[make] * glm::vec3(7.5f, 5.6f, 5.1f) : burnt ? glm::vec3(.3f) : glm::vec3(1);
+        // Where glass is missing a shell is dark, as there is no room behind.
+        const auto dark = [&] {
+            b.tint = glm::vec3(.22f);
+            if (opaque) b.quad(glass, {-w * .5f + frame, frame, -.05f}, X, Y, w - 2 * frame, h - 2 * frame);
+            b.tint = paint;
+        };
         b.solid = false;
         const auto close = [&](int level) {
-            if (pane == Pane::Shut) return glazing(b, s, panes, frame, transom, glass, level);
+            if (remains) dark();
+            b.tint = paint;
+            if (pane == Pane::Shut) {
+                glazing(b, s, panes, frame, transom, glass, level, remains, tone);
+                if (!burnt || remains) return;
+                // Whole, but black with smoke.
+                const float x = w * .5f - frame, y = h - frame;
+                b.tint = {.022f, .020f, .019f};
+                b.stain({glm::vec3(-x, frame, .004f), {x, frame, .004f}, {x, y, .004f}, {-x, y, .004f}}, {.55f, .7f, .97f, .97f}, X);
+                b.stain({glm::vec3(x, frame, -.004f), {-x, frame, -.004f}, {-x, y, -.004f}, {x, y, -.004f}}, {.7f, .55f, .97f, .97f}, -X);
+                return;
+            }
+            dark();
             // The frame alone, with its lights above if they are left.
             glazing(b, s, 1, frame, transom, std::nullopt, level);
-            if (opaque) b.quad(glass, s.corner + X * frame + Y * frame, X, Y, w - 2 * frame, h - 2 * frame);
             const float opening = (transom > 0 ? transom : h - frame) - frame, half = w * .5f - frame;
             if (pane == Pane::Open) {
-                if (transom > 0 && !opaque) b.quad(glass, s.corner + X * frame + Y * (transom + frame * .8f), X, Y, w - 2 * frame, h - transom - frame * 1.8f);
+                b.tint = tone;
+                if (transom > 0) b.quad(glass, s.corner + X * frame + Y * (transom + frame * .8f), X, Y, w - 2 * frame, h - transom - frame * 1.8f);
+                b.tint = paint;
                 for (const float side : {-1.f, 1.f})
-                    glazing(b, {{side * (half - .03f), frame, -.03f}, -Z, X * -side, half, opening}, 1, frame, 0, glass, level);
-            } else if (!opaque && !level) {
-                // Jagged ends along the frame.
-                for (int k = 0; k < 2 * panes; ++k) {
-                    const float x = -half + 2 * half * (float(k) + .3f) / float(2 * panes), size = .07f + .05f * float((k * 7 + width / 100) % 3);
-                    b.quad(glass, {x, frame, 0}, X, glm::normalize(Y + X * (k % 2 ? .9f : -.7f)), size * .8f, size);
-                    b.quad(glass, {x, h - frame - size, 0}, X, glm::normalize(Y + X * (k % 2 ? -.5f : .8f)), size * .6f, size);
-                }
+                    glazing(b, {{side * (half - .03f), frame, -.03f}, -Z, X * -side, half, opening}, 1, frame, 0, glass, level, {}, tone);
+            } else if (!level) {
+                // Short points along the frame, with room to climb through.
+                b.tint = tone;
+                splinters(b, {s.corner + X * frame + Y * frame, X, Z, 2 * half, opening}, glass, .2f, uint64_t(width) + 17);
             }
         };
         close(0);
         if (casement && h >= 1.2f && pane == Pane::Shut) // The bar across each casement.
             b.box(Surface::WindowFrame, {-w * .5f + frame, transom * .5f, -.02f}, {w * .5f - frame, transom * .5f + .025f, .02f}, Level);
+        b.tint = glm::vec3(1);
         // A sill that throws the rain clear of the wall, but not under a door.
         const auto sill = [&](uint32_t faces) { if (h < 2) b.box(Surface::Concrete, {-w * .5f - .06f, -.07f, t}, {w * .5f + .06f, 0, t + .06f}, faces); };
         sill(Builder::All & ~uint32_t(Builder::Back));
@@ -140,10 +217,119 @@ uint32_t sash(Library& library, uint8_t kind, Pane pane, int32_t width, int32_t 
         b.drawn = true;
         b.plainer(NearError);
         close(1);
+        b.tint = glm::vec3(1);
         sill(Builder::Front | Builder::Top);
         // The wall has lost its hole by then, so the window lies on its face.
         b.plainer(FarError);
-        glazing(b, {s.corner + Z * (t + Lifted), X, Z, w, h}, panes, frame, transom, glass, 2);
+        b.tint = paint;
+        glazing(b, {s.corner + Z * (t + Lifted), X, Z, w, h}, panes, frame, transom, glass, 2, {}, remains || pane != Pane::Shut ? glm::vec3(.45f) : tone);
+        b.tint = glm::vec3(1);
+    });
+}
+
+uint32_t soot(Library& library, uint8_t make, int32_t width, int32_t height, int32_t wall) {
+    make &= 1;
+    return library.shape({SootPiece, make, width, height, wall}, [&](Builder& b) {
+        // It licked up out of the head of the window and thins out from there.
+        const float w = metres(width), h = metres(height), z = metres(wall) * .5f + .006f, rise = std::min(1.5f, .8f + w * .4f), side = .28f, low = h - .5f;
+        b.solid = false;
+        b.tint = {.022f, .020f, .019f};
+        for (int level = 0; level < 3; ++level) {
+            if (level) b.plainer(level == 1 ? NearError : BarError);
+            const int step = level ? 2 : 1, columns = 12 / step, rows = 8 / step;
+            const auto point = [&](int i, int k) {
+                return glm::vec3((float(i) / float(columns) - .5f) * (w + 2 * side), low + (rise + .5f) * float(k) / float(rows), z + (level == 2 ? Lifted * .5f : 0));
+            };
+            const auto cover = [&](int i, int k) {
+                const glm::vec3 p = point(i, k);
+                // The same tongues at every level.
+                const float up = std::max(0.f, (p.y - h) / rise), wander = shake(uint64_t(71 + make), i * step) - .5f, speck = shake(uint64_t(77 + make), i * step * 40 + k * step) - .5f;
+                const float across = std::abs(p.x) / (w * .5f + side * (1 - up * .7f));
+                const float beside = std::clamp((1 - across) * 3.2f, 0.f, 1.f), above = std::clamp(1.05f - up * (1.05f + .5f * wander) - .1f * speck, 0.f, 1.f);
+                return .96f * beside * std::pow(above, .8f) * std::clamp((p.y - low) / .5f, 0.f, 1.f) * (k == rows ? 0.f : 1.f);
+            };
+            for (int i = 0; i < columns; ++i)
+                for (int k = 0; k < rows; ++k) {
+                    // Not before the opening.
+                    if (point(i, k + 1).y <= h + .01f && point(i, k).x >= -w * .5f - .01f && point(i + 1, k).x <= w * .5f + .01f) continue;
+                    b.stain({point(i, k), point(i + 1, k), point(i + 1, k + 1), point(i, k + 1)}, {cover(i, k), cover(i + 1, k), cover(i + 1, k + 1), cover(i, k + 1)}, X);
+                }
+        }
+        b.tint = glm::vec3(1);
+    });
+}
+
+uint32_t planks(Library& library, uint8_t make, int32_t width, int32_t height) {
+    make = uint8_t(make % 3);
+    return library.shape({PlanksPiece, make, width, height}, [&](Builder& b) {
+        const float w = metres(width) * .5f, h = metres(height);
+        const uint64_t seed = 311 + make;
+        const int count = std::max(3, int(h / .30f) - int(make));
+        const glm::vec3 wood{.60f, .78f, .92f}; // Takes the red out of the grain: it stood in the weather.
+        b.solid = false;
+        for (int level = 0; level < 2; ++level) {
+            if (level) b.plainer(NearError);
+            for (int k = 0; k < count; ++k) {
+                const auto any = [&](int n) { return shake(seed, k * 5 + n); };
+                const float high = .15f + .06f * any(0), left = w + .08f + .16f * any(1), right = w + .08f + .16f * any(2);
+                b.tint = wood * (.7f + .6f * any(3));
+                b.turn = glm::mat3(glm::rotate(glm::mat4(1), (any(4) - .5f) * .16f, Z));
+                b.at = {0, (float(k) + .5f) * h / float(count), k & 1 ? .024f : .002f};
+                b.box(Surface::Timber, {-left, -high * .5f, 0}, {right, high * .5f, .022f}, level ? uint32_t(Builder::Front) : uint32_t(Builder::All));
+            }
+            b.turn = glm::mat3(1), b.at = {};
+        }
+        b.plainer(BarError);
+        b.tint = wood;
+        const float cover = std::min(.9f, .18f * float(count) / h);
+        b.quad(Surface::Timber, {-w - .1f, h * (1 - cover) * .5f, Lifted * 2}, X, Y, w * 2 + .2f, h * cover);
+        b.tint = glm::vec3(1);
+    });
+}
+
+uint32_t sheet(Library& library, uint8_t make, int32_t width, int32_t wall) {
+    make = uint8_t(make % 5);
+    return library.shape({SheetPiece, make, width, wall}, [&](Builder& b) {
+        // Held by the shut window, over the sill and down the wall.
+        const float w = std::min(1.5f, metres(width) * .8f) * .5f, t = metres(wall) * .5f, drop = 1.15f + .06f * float(make), sway = float(make);
+        b.solid = false;
+        b.tint = Cloths[make] * 1.15f;
+        for (int level = 0; level < 3; ++level) {
+            if (level) b.plainer(level == 1 ? NearError : BarError);
+            const int folds = level == 0 ? 10 : level == 1 ? 4 : 1;
+            const auto at = [&](int i, int row) {
+                const float u = float(i) / float(folds), x = -w + 2 * w * u;
+                if (row < 2) return glm::vec3(x, .02f, row ? t + .07f : 0.f);
+                // Narrower at the foot, and never level.
+                return glm::vec3(x * .9f + .03f, -drop - .07f * std::sin(u * 9 + sway) + .05f * x, t + .07f + (level ? 0.f : .018f * std::sin(u * 21 + sway)));
+            };
+            for (int i = 0; i < folds; ++i)
+                for (int row = 0; row < 2; ++row) {
+                    b.face(Surface::Cloth, at(i, row + 1), at(i + 1, row + 1), at(i + 1, row), at(i, row), X);
+                    if (!level) b.face(Surface::Cloth, at(i + 1, row + 1), at(i, row + 1), at(i, row), at(i + 1, row), -X);
+                }
+        }
+        b.tint = glm::vec3(1);
+    });
+}
+
+uint32_t curtain(Library& library, uint8_t make, int32_t width, int32_t height, int32_t wall) {
+    make = uint8_t(make % 5);
+    return library.shape({CurtainPiece, make, width, height, wall}, [&](Builder& b) {
+        const float w = metres(width) * .5f + .1f, h = metres(height), z = -metres(wall) * .5f - .07f, low = h < 2 ? -.18f : .02f, high = h + .12f;
+        b.solid = false;
+        b.rod(Surface::Steel, {-w - .06f, high + .01f, z}, {w + .06f, high + .01f, z}, .012f, 5, true);
+        for (int level = 0; level < 2; ++level) {
+            if (level) b.plainer(NearError);
+            const int folds = std::max(2, int(w * 2 / (level ? .4f : .11f)));
+            const auto at = [&](int i, float y) { return glm::vec3(-w + 2 * w * float(i) / float(folds), y, z + (i & 1 ? .022f : -.022f)); };
+            for (int i = 0; i < folds; ++i) {
+                b.tint = Cloths[make] * (i & 1 ? .92f : 1.f);
+                b.face(Surface::Cloth, at(i, low), at(i + 1, low), at(i + 1, high), at(i, high), X);
+                b.face(Surface::Cloth, at(i + 1, low), at(i, low), at(i, high), at(i + 1, high), -X);
+            }
+        }
+        b.tint = glm::vec3(1);
     });
 }
 

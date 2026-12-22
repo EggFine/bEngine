@@ -272,6 +272,8 @@ struct Dresser {
     }
 };
 
+} // namespace
+
 Manner manner(const Building& b) {
     Manner m;
     const bool estate = b.kind == Kind::WalkUp || b.kind == Kind::Tower;
@@ -305,8 +307,6 @@ Manner manner(const Building& b) {
     }
     return m;
 }
-
-} // namespace
 
 void dress(Fitter& fitter, const Manner& m, int32_t household) {
     Dresser d{fitter, m, household};

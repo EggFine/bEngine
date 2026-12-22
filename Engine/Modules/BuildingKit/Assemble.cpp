@@ -363,8 +363,16 @@ struct Assembler {
         const Fitting* x = on(Fixture::Sash, c.floor, c.source);
         fitting = x ? int32_t(x - fittings.data()) : -1;
         role = Role::Filled;
-        put(sash(library, x ? x->style : uint8_t(style::Sliding), v.pane, v.width, c.top - c.bottom, f.walls[size_t(v.wall)].thickness, options.shell),
-            local((c.box.x0 + c.box.x1) / 2, (c.box.y0 + c.box.y1) / 2, c.bottom), quarter(facingZ(c.facing)), ShellReach);
+        const int32_t height = c.top - c.bottom, wall = f.walls[size_t(v.wall)].thickness;
+        const uint8_t make = x ? x->make : uint8_t(0), worn = x ? x->wear : uint8_t(wear::Plain);
+        const glm::vec3 at = local((c.box.x0 + c.box.x1) / 2, (c.box.y0 + c.box.y1) / 2, c.bottom);
+        const glm::vec2 turn = quarter(facingZ(c.facing));
+        put(sash(library, x ? x->style : uint8_t(style::Sliding), v.pane, make, worn, v.width, height, wall, options.shell), at, turn, ShellReach);
+        role = Role::Both;
+        if (worn == wear::Burnt && !(make & wear::InTheWay)) put(soot(library, make, v.width, height, wall), at, turn, ShellReach);
+        if (worn == wear::Sheeted) put(sheet(library, make, v.width, wall), at, turn, ShellReach);
+        role = Role::Alone;
+        if (worn == wear::Drawn && !options.shell) put(curtain(library, make, v.width, height, wall), at, turn, FacadeReach);
         fitting = -1;
     }
 
@@ -385,7 +393,9 @@ struct Assembler {
         };
         role = x.type == Fixture::Enclosure || x.type == Fixture::Apron ? Role::Filled : Role::Both;
         switch (x.type) {
-        case Fixture::Grille: stand(grille(library, x.style, width, height, depth), ShellReach); break;
+        case Fixture::Grille:
+            stand(x.wear == wear::Planks ? planks(library, x.make, width, height) : grille(library, x.style, width, height, depth), ShellReach);
+            break;
         case Fixture::Enclosure: stand(enclosure(library, x.style, width, depth, height, options.shell), ShellReach); break;
         case Fixture::Apron: stand(apron(library, x.style, width, depth, height, options.shell), ShellReach); break;
         case Fixture::Canopy: stand(canopy(library, width, depth), ShellReach); break;

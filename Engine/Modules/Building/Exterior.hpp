@@ -53,6 +53,13 @@ enum StairHead : uint8_t { Stair, Plant };           // Plant: over a lift, tall
 
 // What has become of it, held in Fitting::wear. Zero is whole.
 namespace wear {
+// Whether a window is open or broken is up to Window::pane; this is how it
+// looks besides. Curtains drawn, a bed sheet hung out over the sill, broken
+// behind its bars, and burnt out with soot up the wall.
+enum Sash : uint8_t { Plain, Drawn, Sheeted, Smashed, Burnt };
+enum Grille : uint8_t { Bars, Planks }; // Planks: nailed across the window in place of the bars.
+// Added to the make of a burnt window without a bare wall above it.
+inline constexpr uint8_t InTheWay = 128;
 // One arm of its bracket snapped, without its sheets, without its guard, and
 // carried off or fallen, which leaves the bracket and the cut pipes.
 enum AirConditioner : uint8_t { Hung, Sagging, Stripped, Unguarded, Taken };
@@ -76,7 +83,8 @@ struct Fitting {
     int32_t bottom = 0, top = 0; // Elevations in millimetres.
     Side facing = Side::Front;   // Away from the wall; on a roof, where its door or its collector looks.
     // Units and heaters: who made it, in the two low bits, and how old it looks,
-    // in the next two. Awnings: the colour, and in the third which way it came apart.
+    // in the next two. Awnings: the colour, and in the third which way it came
+    // apart. Windows: the cloth, or which way they broke. Planks: which way they lie.
     uint8_t make = 0;
     uint8_t wear = 0;
 };

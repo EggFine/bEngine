@@ -19,6 +19,8 @@ public:
         soft(surface, corners, normals, right, {tint, tint, tint, tint});
     }
     void soft(Surface, const std::array<glm::vec3, 4>& corners, const std::array<glm::vec3, 4>& normals, glm::vec3 right, const std::array<glm::vec3, 4>& tints);
+    // As `face`, on Surface::Stain, hiding that share of what lies behind it at every corner. Never solid.
+    void stain(const std::array<glm::vec3, 4>& corners, const std::array<float, 4>& cover, glm::vec3 right);
     // A rectangle from `corner` along the unit vectors `right` and `up`, seen from right x up.
     void quad(Surface, glm::vec3 corner, glm::vec3 right, glm::vec3 up, float width, float height);
     // The same with holes. Below `band` it is made of `low`.

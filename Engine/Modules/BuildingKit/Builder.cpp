@@ -35,6 +35,15 @@ void Builder::face(Surface surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::
     }
 }
 
+void Builder::stain(const std::array<glm::vec3, 4>& c, const std::array<float, 4>& cover, glm::vec3 right) {
+    auto& all = groups_[level_][size_t(Surface::Stain)].vertices;
+    const size_t first = all.size();
+    const bool stopped = std::exchange(solid, false);
+    face(Surface::Stain, c[0], c[1], c[2], c[3], right);
+    solid = stopped;
+    for (size_t k = first; k < all.size(); ++k) all[k].color.a = cover[k - first];
+}
+
 void Builder::quad(Surface surface, glm::vec3 corner, glm::vec3 right, glm::vec3 up, float width, float height) {
     if (width < Least || height < Least) return;
     face(surface, corner, corner + right * width, corner + right * width + up * height, corner + up * height, right);

@@ -102,6 +102,7 @@ struct Manner {
     bool bands = false, crest = false;
     bool plant = false; // Air conditioned from the roof.
 };
+Manner manner(const Building&);
 void hangServices(Fitter&, const Manner&);
 void topOut(Fitter&, const Manner&);
 void dress(Fitter&, const Manner&, int32_t household);

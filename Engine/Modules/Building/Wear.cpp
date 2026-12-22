@@ -8,18 +8,23 @@
 namespace be::building {
 namespace {
 
+// How run down the building was: hardly, somewhat, badly.
+int rundown(const Building& b) {
+    const uint32_t luck = det::Rng(det::child(b.request.building, 0x3ea)).below(100);
+    return luck < 58 ? 0 : luck < 86 ? 1 : 2;
+}
+// How likely those who broke in came through a window, of a hundred, so far above the street.
+constexpr uint32_t broken(int32_t storey) { return storey <= 0 ? 45 : storey == 1 ? 25 : 10; }
+
 struct Weather {
     const Building& b;
     std::vector<Fitting> out;
     std::vector<Fitting> fallen;
     std::optional<std::vector<Component>> parts; // Made for the first thing that falls.
     const Ordeal ordeal;
-    int harm = 0; // How run down the building was: hardly, somewhat, badly.
+    const int harm;
 
-    explicit Weather(const Building& building, std::vector<Fitting> fittings, const Ordeal& o) : b(building), out(std::move(fittings)), ordeal(o) {
-        const uint32_t luck = det::Rng(det::child(b.request.building, 0x3ea)).below(100);
-        harm = luck < 58 ? 0 : luck < 86 ? 1 : 2;
-    }
+    explicit Weather(const Building& building, std::vector<Fitting> fittings, const Ordeal& o) : b(building), out(std::move(fittings)), ordeal(o), harm(rundown(building)) {}
 
     // Whether something may lie on the ground there.
     bool clear(const Rect& at, Side side) {
@@ -130,6 +135,81 @@ struct Weather {
         }
     }
 
+    // What a household hung before its windows and nailed over them.
+    struct Habit {
+        Trace past;
+        bool boards = false, sheet = false;
+        uint8_t cloth = 0;
+        uint32_t broken = 0, drawn = 0; // Of a hundred.
+    };
+    Habit habit(int32_t who, const Traces& traces) const {
+        const Household& home = b.households[size_t(who)];
+        const int32_t storey = home.floor - b.ground;
+        const bool vacant = home.occupants.archetype == Archetype::Vacant;
+        Habit h;
+        h.past = traces ? traces(who) : Trace{};
+        h.past.burnt |= ordeal.burnt;
+        det::Rng rng(det::child(home.seed, 0x3ef));
+        h.cloth = uint8_t(rng.below(5));
+        const uint32_t nails = rng.below(100), signal = rng.below(100);
+        // Those who meant to stay nailed up what others could reach.
+        const bool stayed = !vacant && !h.past.hurried;
+        h.boards = stayed && nails < (storey < 2 ? 14u : 5u);
+        h.sheet = stayed && signal < 7;
+        constexpr uint32_t aged[] = {4, 12, 30};
+        h.broken = aged[harm] + (h.past.searched ? broken(storey) : 0);
+        h.drawn = vacant ? 0 : h.past.shut ? 85 : h.past.hurried ? 16 : 36;
+        return h;
+    }
+
+    // weather() has settled which are open and broken.
+    void windows(const Traces& traces) {
+        std::vector<Habit> habits;
+        std::vector<char> burning(b.floors.size(), ordeal.burnt);
+        for (int32_t who = 0; who < int32_t(b.households.size()); ++who) {
+            habits.push_back(habit(who, traces));
+            if (habits.back().past.burnt) burning[size_t(b.households[size_t(who)].floor)] = true;
+        }
+        std::vector<std::vector<Fitting*>> others(b.floors.size()); // By storey.
+        for (Fitting& x : out)
+            if (x.type != Fixture::Sash && x.host != Host::Roof) others[size_t(x.floor)].push_back(&x);
+        for (Fitting& x : out) {
+            if (x.type != Fixture::Sash) continue;
+            const Floor& f = b.floors[size_t(x.floor)];
+            const Pane pane = f.windows[size_t(x.source)].pane;
+            const bool own = x.household >= 0;
+            Habit h;
+            if (own) h = habits[size_t(x.household)];
+            else h.past.burnt = burning[size_t(x.floor)]; // On the stairs: nobody's.
+            det::Rng rng(det::child(own ? b.households[size_t(x.household)].seed : b.request.building, uint64_t(0x3f0000 + x.floor * 256 + x.source)));
+            const uint32_t fire = rng.below(100), luck = rng.below(100), cloth = rng.below(100);
+            const uint8_t way = uint8_t(rng.below(6));
+            Rect before = x.box; // With a strip of the outside.
+            if (x.facing == Side::Front) before.y0 -= 300;
+            if (x.facing == Side::Back) before.y1 += 300;
+            if (x.facing == Side::Left) before.x0 -= 300;
+            if (x.facing == Side::Right) before.x1 += 300;
+            const bool balcony = std::ranges::any_of(f.balconies, [&](const Balcony& c) { return !intersect(before, c.box).empty(); });
+            const auto below = [&] { // Something where a sheet would hang.
+                for (int32_t k = std::max(0, x.floor - 1); k <= x.floor; ++k)
+                    for (const Fitting* c : others[size_t(k)])
+                        if (c->facing == x.facing && c->bottom < x.bottom && c->top > x.bottom - 1500 && !intersect(before, c->box).empty()) return true;
+                return false;
+            };
+            if (h.boards && !h.past.burnt)
+                for (Fitting* c : others[size_t(x.floor)])
+                    if (c->type == Fixture::Grille && c->source == x.source) c->wear = wear::Planks, c->make = uint8_t(way % 3);
+            if (h.past.burnt && fire < 85) x.wear = wear::Burnt, x.make = uint8_t((way & 1) | (balcony ? wear::InTheWay : 0));
+            else if (pane == Pane::Barred && luck < h.broken / 2) // Bars keep most hands off the glass.
+                 x.wear = wear::Smashed, x.make = way & 1;
+            else if (pane == Pane::Open || pane == Pane::Broken || x.style == style::Curtain) continue;
+            else if (h.sheet && pane == Pane::Shut && !balcony && x.floor > b.ground && x.top - x.bottom >= 900 &&
+                     std::max(x.box.width(), x.box.depth()) >= 900 && !below())
+                x.wear = wear::Sheeted, x.make = h.cloth, habits[size_t(x.household)].sheet = false;
+            else if (cloth < h.drawn) x.wear = wear::Drawn, x.make = h.cloth;
+        }
+    }
+
     void awnings(const Traces& traces) {
         for (int32_t who = 0; who < int32_t(b.households.size()); ++who) {
             const Household& home = b.households[size_t(who)];
@@ -157,12 +237,38 @@ struct Weather {
 
 } // namespace
 
+void weather(Building& b, const Ordeal& ordeal, const Traces& traces) {
+    if (b.empty()) return;
+    const int harm = rundown(b);
+    const bool fixed = manner(b).sash == style::Curtain; // Nobody opens those.
+    for (int32_t k = 0; k < int32_t(b.floors.size()); ++k) {
+        const std::vector<Face> walls = faces(b, k);
+        Floor& f = b.floors[size_t(k)];
+        for (size_t i = 0; i < f.windows.size(); ++i) {
+            Window& w = f.windows[i];
+            const auto face = std::ranges::find(walls, w.wall, &Face::wall);
+            if (w.pane != Pane::Shut || face == walls.end()) continue;
+            const int32_t who = f.rooms[size_t(face->room)].household;
+            Trace t = who >= 0 && traces ? traces(who) : Trace{};
+            t.burnt |= ordeal.burnt;
+            constexpr uint32_t aged[] = {0, 5, 16};
+            // Heat bursts the glass, and storms throw things through it.
+            const uint32_t harmed = aged[harm] + (t.burnt ? 70 : 0) + (t.searched ? broken(k - b.ground) : 0) + (ordeal.battered & bit(face->out) ? 22 : 0);
+            det::Rng rng(det::child(who >= 0 ? b.households[size_t(who)].seed : b.request.building, uint64_t(0x3f8000 + k * 256) + i));
+            const uint32_t luck = rng.below(100), left = rng.below(100);
+            if (luck < harmed) w.pane = Pane::Broken;
+            else if (t.hurried && !fixed && left < 30) w.pane = Pane::Open;
+        }
+    }
+}
+
 std::vector<Fitting> weathered(const Building& b, std::vector<Fitting> fittings, const Ordeal& ordeal, const Traces& traces) {
     if (b.empty()) return fittings;
     Weather w(b, std::move(fittings), ordeal);
     w.units(traces);
     w.heaters();
     w.awnings(traces);
+    w.windows(traces);
     w.out.insert(w.out.end(), w.fallen.begin(), w.fallen.end());
     return std::move(w.out);
 }

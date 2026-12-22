@@ -86,7 +86,13 @@ uint32_t housing(Library&, int32_t width, int32_t height, int32_t wall);
 // middle of the edge at the wall; roof pieces have it in the middle of the box
 // and look towards +Z. `opaque` panes hide a building nobody can enter.
 // A sash fills a hole in a wall of that thickness, about the wall's middle.
-uint32_t sash(Library&, uint8_t style, Pane, int32_t width, int32_t height, int32_t wall, bool opaque);
+uint32_t sash(Library&, uint8_t style, Pane, uint8_t make, uint8_t wear, int32_t width, int32_t height, int32_t wall, bool opaque);
+// What goes with a window's wear, in the frame of its sash: soot above it, a
+// sheet out over the sill, and curtains inside. Planks stand like a grille.
+uint32_t soot(Library&, uint8_t make, int32_t width, int32_t height, int32_t wall);
+uint32_t sheet(Library&, uint8_t make, int32_t width, int32_t wall);
+uint32_t curtain(Library&, uint8_t make, int32_t width, int32_t height, int32_t wall);
+uint32_t planks(Library&, uint8_t make, int32_t width, int32_t height);
 uint32_t grille(Library&, uint8_t style, int32_t width, int32_t height, int32_t depth);
 uint32_t enclosure(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height, bool opaque);
 uint32_t apron(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height, bool opaque);

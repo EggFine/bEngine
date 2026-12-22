@@ -36,6 +36,7 @@ enum class Surface : uint8_t {
     Grille, Appliance, Awning, Pipe, Signboard, Steel, Collector,
     // Furniture brings its own colours, on wood grain or on plain white.
     Timber, Board, Cloth, Ceramic,
+    Stain, // Soot and the like on a wall: blended, by the alpha of its vertices.
     Count
 };
 inline constexpr int Surfaces = int(Surface::Count);
