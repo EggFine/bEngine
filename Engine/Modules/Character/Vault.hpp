@@ -1,10 +1,12 @@
 #pragma once
-#include "Modules/Character/Motor.hpp"
+#include <glm/glm.hpp>
 #include <array>
+#include <cstddef>
 #include <optional>
 // The way over something low with ground behind it: a window sill, a garden wall, a
 // railing, a counter or a table. The body passes above it as low as a crouched one.
 namespace be::character {
+class Motor;
 struct Vault {
     static constexpr size_t Points=7;
     // The feet, that is the lowest point of the body: where it sets off, before the
@@ -23,6 +25,7 @@ struct Vault {
     glm::vec3 at(float time) const;       // The feet.
     glm::vec3 velocity(float time) const;
     float over(float time) const;         // 0 before the near edge, 1 behind the far one.
+    void shift(glm::vec3 by);
 };
 struct VaultLimits {
     float lowest=.42f,highest=1.28f; // Of the top above the feet, on an adult.

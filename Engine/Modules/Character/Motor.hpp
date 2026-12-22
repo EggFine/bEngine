@@ -1,4 +1,5 @@
 #pragma once
+#include "Modules/Character/Vault.hpp"
 #include "Platform/Analog.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -21,6 +22,7 @@ struct Drive {
     // traversal action. Each press checks once for a reachable ledge in the
     // travel direction, or ahead of a standing character, and jumps otherwise.
     // Pressed again in the air, it mounts a ledge within the standing reach.
+    // What has ground behind it, such as a window sill or a railing, is gone over.
     // Climb only mounts.
     bool jump{},climb{};
     bool face{}; // Turn to the heading, also when standing or moving sideways, for example to aim.
@@ -51,6 +53,11 @@ struct Motion {
     float takeoff{},landing{},climbProgress{};
     bool climbing{};
     glm::vec3 ledge{},climbGoal{},climbStart{},climbBase{};
+    // On the way over something. Then `climbing` holds too, and `climbProgress` is the
+    // share of the time. None of the places above mean anything.
+    bool vaulting{};
+    float vaultTime{};
+    Vault vault;
 };
 // What a drive asks for: the ground velocity along world X and Z that the
 // character is on its way to, and the seconds the curve there takes, or zero.
@@ -136,16 +143,21 @@ public:
     void setStrength(float newtons); // With which the character pushes what moves in a shared world. 250 at first.
     void update(double dt,const Drive&);
     const Motion& state() const;
+    // Sends the character over something, the way that findVault has found. False
+    // while it is climbing or in the air.
+    bool vault(const Vault&);
     // Moves the origin along with that of a shared world, after World::shift.
     void shift(glm::vec3 by);
     // Other characters in the same scene, such as people or creatures the game
     // drives. They walk, turn, step up curbs and fall, and push against the
-    // player and each other, but neither jump nor climb. Returns an id.
+    // player and each other, but do not jump. Returns an id.
     int addAgent(glm::vec3 feet,float facing=0,float stature=1);
     void removeAgent(int id);
     // `velocity` is the wanted ground speed along world X and Z, in m/s.
     void moveAgent(int id,double dt,glm::vec2 velocity,float facing);
     const Motion& agent(int id) const;
+    // The same way over things as for the character. Until it is over, moveAgent only passes the time.
+    bool vaultAgent(int id,const Vault&);
     void setAgentStrength(int id,float newtons);
     Sweep sweep(glm::vec3 from,glm::vec3 to,float radius) const;
     // Damage falls off with the distance from the impact to each oriented piece.

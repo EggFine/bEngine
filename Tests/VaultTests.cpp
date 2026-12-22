@@ -1,4 +1,4 @@
-#include "Modules/Character/Vault.hpp"
+#include "Modules/Character/Motor.hpp"
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -65,5 +65,42 @@ int main(){
     const auto down=high(1.6f);
     check(down&&down->falls&&std::abs(down->drop-2.5f)<.03f,"a jump down to lower ground",down?down->drop:0);
     check(!high(3.3f),"never out of the first floor");
+    // The bodies themselves.
+    const auto cross=[&](const std::vector<Box>& level,glm::vec2 stick,bool sprint,glm::vec3 from,float& longest){
+        Motor m;
+        m.load(1,level);m.reset(from);
+        Drive d;d.movement=stick;d.sprint=sprint;
+        bool passed=false;
+        float leap=0,time=0;
+        for(int i=0;i<240;++i){
+            const auto before=m.state().feet;
+            d.jump=i==(sprint?50:20);
+            if(sprint&&m.state().feet.z<.75f&&!passed&&!m.state().climbing)d.jump=true;
+            m.update(1./60,d);
+            if(m.state().vaulting){passed=true;time+=1.f/60;d.movement={};}
+            leap=std::max(leap,glm::distance(m.state().feet,before));
+        }
+        longest=leap;
+        return passed?m.state():Motion{};
+    };
+    float leap=0;
+    const auto still=cross(window(1.2f,.9f),{},false,{0,0,-.4f},leap);
+    check(still.feet.z<-1.45f&&still.feet.y<.02f&&still.grounded&&!still.crouched&&!still.climbing&&leap<.1f,"goes through a window from standing",still.feet.z);
+    const auto quick=cross(window(1.2f,.9f),{0,1},true,{0,0,5},leap);
+    check(quick.feet.z<-1.6f&&quick.grounded&&!quick.climbing&&leap<.13f,"and at a sprint",leap);
+    const auto fell=cross([&]{auto l=window(1.2f,.9f);l[0]=block({-30,-.2f,-1.24f},{30,0,30});l.push_back(block({-30,-1.8f,-30},{30,-1.6f,-1.24f}));return l;}(),{},false,{0,0,-.4f},leap);
+    check(std::abs(fell.feet.y+1.6f)<.03f&&fell.grounded,"and down to lower ground",fell.feet.y);
+    {
+        Motor m;
+        m.load(1,window(1.2f,.9f));m.reset({6,0,6});
+        const int id=m.addAgent({0,0,-.35f});
+        for(int i=0;i<10;++i)m.moveAgent(id,1./60,{},0);
+        const auto way=findVault(m,m.agent(id).feet,0,0,1,slow);
+        const bool set=way&&m.vaultAgent(id,*way);
+        int frames=0;
+        for(;frames<400&&(m.agent(id).vaulting||frames==0);++frames)m.moveAgent(id,1./60,{},0);
+        for(int i=0;i<30;++i)m.moveAgent(id,1./60,{},0);
+        check(set&&m.agent(id).feet.z<-1.45f&&m.agent(id).grounded&&frames>150,"an agent goes the same way, slowly",float(frames)/60);
+    }
     return failed!=0;
 }

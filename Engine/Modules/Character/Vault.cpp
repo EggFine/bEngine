@@ -1,4 +1,5 @@
 #include "Modules/Character/Vault.hpp"
+#include "Modules/Character/Motor.hpp"
 #include <algorithm>
 #include <cmath>
 namespace be::character {
@@ -79,6 +80,10 @@ vec3 Vault::velocity(float time) const {
     constexpr float e=.004f;
     const float a=std::clamp(time-e,0.f,seconds()),b=std::clamp(time+e,0.f,seconds());
     return b>a?(at(b)-at(a))/(b-a):vec3(0);
+}
+void Vault::shift(vec3 by){
+    for(auto& at:way)at+=by;
+    grip+=by;beyond+=by;
 }
 float Vault::over(float time) const {
     const vec3 along{std::sin(heading),0,-std::cos(heading)};

@@ -89,6 +89,7 @@ void lean(PhysicsSystem& scene,const CharacterVirtual& pawn,float strength,float
 constexpr float Adult=250; // Newtons.
 }
 struct Motor::Impl {
+    const Motor* self{};
     // Without a world to share, the motor has one of its own and steps it itself.
     const bool own;
     std::shared_ptr<physics::World> world;
@@ -102,7 +103,7 @@ struct Motor::Impl {
     float stature=1.f;
     Ref<CharacterVirtual> pawn;
     CharacterVsCharacterCollisionSimple crowd;
-    struct Agent {Ref<CharacterVirtual> pawn;Motion state;glm::vec2 horizontal{};float stature=1;double accumulator{};int outline=-1;float strength=Adult;};
+    struct Agent {Ref<CharacterVirtual> pawn;Motion state;glm::vec2 horizontal{};float stature=1;double accumulator{};int outline=-1;float strength=Adult;bool low{};};
     std::vector<std::unique_ptr<Agent>> agents;
     std::unordered_map<uint32_t,std::vector<Piece>> regions;
     Motion state;
@@ -191,6 +192,47 @@ struct Motor::Impl {
         pawn->SetLinearVelocity(Vec3::sZero());
         return true;
     }
+    // Whether the body, low as over an obstacle, gets on. A little thinner than the one the way was found for.
+    bool clearLow(glm::vec3 from,glm::vec3 to,float size) const {
+        for(float h:{radius,.565f*size,1.13f*size-radius})
+            if(sweep(from+glm::vec3(0,h+.012f,0),to+glm::vec3(0,h+.012f,0),radius-.065f).fraction<1)return false;
+        return true;
+    }
+    void refresh(CharacterVirtual& body){
+        body.RefreshContacts(scene.GetDefaultBroadPhaseLayerFilter(obstacles),scene.GetDefaultLayerFilter(obstacles),{},{},temp);
+    }
+    static void set(Motion& p,const Vault& v){
+        p.vault=v;p.vaultTime=0;p.vaulting=p.climbing=true;p.climbProgress=0;
+        p.grounded=false;p.landing=p.takeoff=0;
+    }
+    bool begin(const Vault& v){
+        if(state.climbing||!state.grounded)return false;
+        set(state,v);
+        if(pawn->SetShape(low,slack,scene.GetDefaultBroadPhaseLayerFilter(obstacles),scene.GetDefaultLayerFilter(obstacles),{},{},temp))state.crouched=true;
+        surge={};spin=0;coyote=jumpBuffer=windup=0;pressed=false;
+        return true;
+    }
+    // One step on the way over something. Leaves the body with the speed it comes out with.
+    void pass(CharacterVirtual& body,Motion& p,glm::vec2& level,float size){
+        constexpr float dt=float(tick);
+        const float whole=p.vault.seconds();
+        p.vaultTime=std::min(whole,p.vaultTime+dt);
+        p.climbProgress=p.vaultTime/whole;
+        const auto next=p.vault.at(p.vaultTime);
+        p.stance=glm::smoothstep(.05f,.4f,p.climbProgress)*(1.f-glm::smoothstep(.75f,1.f,p.climbProgress));
+        p.facing+=std::clamp(std::remainder(p.vault.heading-p.facing,6.2831853f),-dt*11.f,dt*11.f);
+        const bool held=!clearLow(p.feet,next,size),done=p.vaultTime>=whole;
+        if(held)p.velocity={};
+        else{p.velocity=(next-p.feet)/dt;p.feet=next;}
+        level={p.velocity.x,p.velocity.z};
+        p.speed=glm::length(level);p.distance+=p.speed*dt;
+        body.SetPosition(j(p.feet));body.SetLinearVelocity(held||done?j(p.velocity):Vec3::sZero());
+        if(!held&&!done)return;
+        p.vaulting=p.climbing=false;p.climbProgress=0;
+        refresh(body);
+        p.grounded=!held&&!p.vault.falls&&body.GetGroundState()==CharacterBase::EGroundState::OnGround;
+        if(p.grounded)p.landing=p.vault.running?.4f:.25f;
+    }
     static std::shared_ptr<physics::World> alone(){
         physics::Options o;
         o.threads=0;o.step=tick;o.faint=1e9f;
@@ -253,6 +295,12 @@ struct Motor::Impl {
         constexpr float dt=float(tick);
         auto& p=state;
         p.landing=std::max(0.f,p.landing-dt*3.95f);
+        if(p.vaulting){
+            pass(*pawn,p,horizontal,stature);
+            if(p.grounded)footing=p.feet.y;
+            if(own)world->update(tick);
+            return;
+        }
         if(p.climbing){
             const float f=std::min(1.f,p.climbProgress+dt/climbSeconds);
             const auto crest=glm::vec3(p.climbBase.x,p.climbGoal.y+.022f,p.climbBase.z);
@@ -324,9 +372,15 @@ struct Motor::Impl {
             const bool airborne=!p.grounded;
             const float floor=airborne?std::min(p.feet.y,footing):p.feet.y;
             if(windup==0 && !p.crouched && (!airborne||pawn->GetLinearVelocity().GetY()>-4.5f)){
-                bool mounted=mount(travel,floor,airborne);
+                // On the move, over whatever there is ground behind. Else up onto it, if that goes.
+                const auto over=[&](float way){
+                    const auto v=airborne?std::nullopt:findVault(*self,p.feet,way,glm::length(horizontal),stature);
+                    return v&&begin(*v);
+                };
+                bool mounted=(moving&&over(travel))||mount(travel,floor,airborne);
                 if(!mounted&&!moving&&std::abs(std::remainder(drive.heading-p.facing,6.2831853f))<1.5708f)
                     mounted=mount(drive.heading,floor,airborne);
+                if(!mounted&&!moving)mounted=over(travel);
                 if(mounted)return;
             }
         }
@@ -368,6 +422,7 @@ Motor::Motor():Motor(nullptr){}
 Motor::Motor(std::shared_ptr<physics::World> world){
     physics::startJolt();
     impl=std::make_unique<Impl>(std::move(world));
+    impl->self=this;
     reset({});
 }
 Motor::~Motor()=default;
@@ -744,6 +799,7 @@ void Motor::shift(glm::vec3 by){
     if(x.own)x.world->shift(by);
     const auto move=[&](CharacterVirtual& pawn,Motion& p){
         for(auto* at:{&p.feet,&p.ledge,&p.climbGoal,&p.climbStart,&p.climbBase})*at+=by;
+        p.vault.shift(by);
         pawn.SetPosition(j(p.feet));
         pawn.RefreshContacts(x.scene.GetDefaultBroadPhaseLayerFilter(obstacles),x.scene.GetDefaultLayerFilter(obstacles),{},{},x.temp);
     };
@@ -754,6 +810,15 @@ void Motor::shift(glm::vec3 by){
     for(auto& [key,parts]:x.regions)for(auto& part:parts)part.box.center+=by;
 }
 const Motion& Motor::state() const{return impl->state;}
+bool Motor::vault(const Vault& v){return impl->begin(v);}
+bool Motor::vaultAgent(int id,const Vault& v){
+    auto& x=*impl;
+    auto& a=*x.agents.at(size_t(id));
+    if(a.state.climbing||!a.state.grounded)return false;
+    Impl::set(a.state,v);
+    a.low|=a.pawn->SetShape(capsule(1.13f*a.stature),slack,x.scene.GetDefaultBroadPhaseLayerFilter(obstacles),x.scene.GetDefaultLayerFilter(obstacles),{},{},x.temp);
+    return true;
+}
 int Motor::addAgent(glm::vec3 feet,float facing,float stature){
     if(!(stature>=.65f&&stature<=1.4f))throw std::invalid_argument("Agent stature outside supported range");
     auto& x=*impl;
@@ -794,6 +859,9 @@ void Motor::moveAgent(int id,double dt,glm::vec2 wanted,float facing){
     while(a.accumulator+1e-10>=tick){
         a.accumulator-=tick;
         constexpr float step=float(tick);
+        if(p.vaulting){x.pass(*a.pawn,p,a.horizontal,a.stature);continue;}
+        if(a.low)a.low=!a.pawn->SetShape(capsule(1.78f*a.stature),slack,broad,filter,{},{},x.temp);
+        p.stance=std::max(0.f,p.stance-step*4.f);
         const auto delta=wanted-a.horizontal;
         const float accel=p.grounded?9.f:2.f;
         a.horizontal+=delta*std::min(1.f,accel*step/std::max(.0001f,glm::length(delta)));
