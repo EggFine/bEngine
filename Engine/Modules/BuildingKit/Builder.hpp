@@ -15,7 +15,10 @@ public:
     // Four corners in order round the visible side; `right` runs along the texture.
     void face(Surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d, glm::vec3 right);
     // As `face`, with a normal for every corner. Two equal last corners make a triangle. Never solid.
-    void soft(Surface, const std::array<glm::vec3, 4>& corners, const std::array<glm::vec3, 4>& normals, glm::vec3 right);
+    void soft(Surface surface, const std::array<glm::vec3, 4>& corners, const std::array<glm::vec3, 4>& normals, glm::vec3 right) {
+        soft(surface, corners, normals, right, {tint, tint, tint, tint});
+    }
+    void soft(Surface, const std::array<glm::vec3, 4>& corners, const std::array<glm::vec3, 4>& normals, glm::vec3 right, const std::array<glm::vec3, 4>& tints);
     // A rectangle from `corner` along the unit vectors `right` and `up`, seen from right x up.
     void quad(Surface, glm::vec3 corner, glm::vec3 right, glm::vec3 up, float width, float height);
     // The same with holes. Below `band` it is made of `low`.

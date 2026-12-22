@@ -125,7 +125,7 @@ void Builder::rod(Surface surface, glm::vec3 a, glm::vec3 b, float radius, int s
     }
 }
 
-void Builder::soft(Surface surface, const std::array<glm::vec3, 4>& p, const std::array<glm::vec3, 4>& n, glm::vec3 right) {
+void Builder::soft(Surface surface, const std::array<glm::vec3, 4>& p, const std::array<glm::vec3, 4>& n, glm::vec3 right, const std::array<glm::vec3, 4>& tints) {
     const glm::vec3 cross = glm::cross(p[2] - p[0], p[3] - p[1]);
     if (!drawn || glm::length(cross) < Least * Least) return;
     Group& g = groups_[level_][size_t(surface)];
@@ -133,7 +133,7 @@ void Builder::soft(Surface surface, const std::array<glm::vec3, 4>& p, const std
     const glm::vec3 up = glm::cross(glm::normalize(cross), right);
     const size_t corners = p[2] == p[3] ? 3 : 4;
     for (size_t k = 0; k < corners; ++k) {
-        Vertex v{at + turn * p[k], turn * n[k], glm::vec4(tint, 1)};
+        Vertex v{at + turn * p[k], turn * n[k], glm::vec4(tints[k], 1)};
         v.uv = {glm::dot(p[k], right), -glm::dot(p[k], up)};
         const glm::vec3 level = right - n[k] * glm::dot(right, n[k]);
         v.tangent = glm::vec4(turn * (glm::length(level) > .01f ? glm::normalize(level) : up), 1);
