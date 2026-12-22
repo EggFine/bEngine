@@ -56,6 +56,24 @@ struct CookReport {
     size_t exact{};     // Models kept as their render triangles.
     float worstError{}; // Measured bound on how far collision strays from the model, in metres.
 };
+// Level collision cooked from render geometry, before it stands in any scene.
+// Cooking takes long and may run on any thread, so a streamed level cooks on a
+// worker and a frame only pays for putting the result in place. Copies share
+// the cooked shapes, which any number of motors may use at once.
+class Collision final {
+    struct Impl;
+    std::shared_ptr<const Impl> impl;
+    friend class Motor;
+public:
+    // Each model is welded, then simplified while it stays within `tolerance`
+    // metres of its own surface at the largest scale it is placed at. The bound
+    // is measured, both ways, on the result; a model that cannot meet it keeps
+    // its render triangles. Open borders such as the edge of a single-sided wall
+    // are kept. Placements are grouped by square cell into static compound bodies.
+    static Collision cook(std::span<const CollisionModel>,std::span<const Placement>,float tolerance=.015f,float cell=32);
+    explicit operator bool() const {return bool(impl);} // Cooked, though perhaps to nothing solid.
+    const CookReport& report() const; // Of a cooked one.
+};
 struct Sweep {
     float fraction=1;
     glm::vec3 point{};
@@ -74,12 +92,9 @@ public:
     // Triangles are grouped into square cells of `cell` metres. Returns the
     // number of triangles kept; degenerate ones are dropped.
     size_t loadMesh(uint32_t region,std::span<const glm::vec3> positions,std::span<const uint32_t> triangles,float cell=32);
-    // Static level collision cooked from render geometry. Each model is welded,
-    // then simplified while it stays within `tolerance` metres of its own surface
-    // at the largest scale it is placed at. The bound is measured, both ways, on
-    // the result; a model that cannot meet it keeps its render triangles. Open borders such as the edge of a
-    // single-sided wall are kept. One shape per model, one body per placement.
-    // Placements are grouped by square cell into static compound bodies.
+    // Puts cooked collision in the scene, moved by `at`.
+    void load(uint32_t region,const Collision&,glm::vec3 at={});
+    // Cooks and loads in one go.
     CookReport loadModels(uint32_t region,std::span<const CollisionModel>,std::span<const Placement>,
                           float tolerance=.015f,float cell=32);
     bool unload(uint32_t region);

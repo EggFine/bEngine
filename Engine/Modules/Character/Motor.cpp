@@ -44,6 +44,7 @@ struct Runtime {
         RegisterTypes();
     }
     ~Runtime(){UnregisterTypes();delete Factory::sInstance;Factory::sInstance=nullptr;}
+    static void start(){static Runtime runtime;} // Before anything else, from any thread.
 };
 constexpr ObjectLayer structure=0,movable=1;
 struct Layers final : BroadPhaseLayerInterface,ObjectVsBroadPhaseLayerFilter,ObjectLayerPairFilter {
@@ -291,7 +292,7 @@ struct Motor::Impl {
     }
 };
 Motor::Motor(){
-    static Runtime runtime;
+    Runtime::start();
     impl=std::make_unique<Impl>();
     reset({});
 }
@@ -421,7 +422,7 @@ std::vector<glm::vec3> centres(const std::vector<glm::vec3>& points,std::span<co
     }
     return out;
 }
-Cooked cook(const CollisionModel& model,float limit){
+Cooked cookModel(const CollisionModel& model,float limit){
     Cooked out;
     out.source=model.triangles.size()/3;
     // Weld by position: render meshes split vertices at UV and normal seams.
@@ -463,10 +464,13 @@ Cooked cook(const CollisionModel& model,float limit){
     return out;
 }
 } // namespace
-CookReport Motor::loadModels(uint32_t key,std::span<const CollisionModel> models,std::span<const Placement> placements,
-                             float tolerance,float cell){
-    auto& x=*impl;
-    if(x.regions.contains(key)||x.surfaces.contains(key))throw std::logic_error("Duplicate physics region");
+struct Collision::Impl {
+    std::vector<RefConst<Shape>> cells;
+    CookReport report;
+};
+const CookReport& Collision::report() const{return impl->report;}
+Collision Collision::cook(std::span<const CollisionModel> models,std::span<const Placement> placements,float tolerance,float cell){
+    Runtime::start();
     if(!(tolerance>=0))throw std::invalid_argument("Invalid collision tolerance");
     if(!(cell>0))throw std::invalid_argument("Invalid collision cell size");
     std::vector<float> largest(models.size(),0.f);
@@ -487,7 +491,7 @@ CookReport Motor::loadModels(uint32_t key,std::span<const CollisionModel> models
     const auto work=[&]{
         for(size_t i;(i=next++)<models.size();){
             if(largest[i]==0||models[i].triangles.size()<3)continue; // Not placed, or empty.
-            try{cooked[i]=cook(models[i],tolerance/largest[i]);}catch(...){failures[i]=std::current_exception();}
+            try{cooked[i]=cookModel(models[i],tolerance/largest[i]);}catch(...){failures[i]=std::current_exception();}
         }
     };
     {
@@ -497,7 +501,8 @@ CookReport Motor::loadModels(uint32_t key,std::span<const CollisionModel> models
         work();
     }
     for(auto& f:failures)if(f)std::rethrow_exception(f);
-    CookReport report;
+    const auto out=std::make_shared<Impl>();
+    auto& report=out->report;
     std::vector<RefConst<Shape>> shapes(models.size());
     for(size_t i=0;i<models.size();++i){
         auto& c=cooked[i];
@@ -521,22 +526,39 @@ CookReport Motor::loadModels(uint32_t key,std::span<const CollisionModel> models
         if(!group)group=new StaticCompoundShapeSettings;
         group->AddShape(j(p.position),j(glm::angleAxis(p.yaw,glm::vec3(0,1,0))),shape);
     }
+    for(const auto& [at,group]:groups){
+        auto shape=group->Create();
+        if(shape.HasError())throw std::runtime_error("Collision cell failed: "+std::string(shape.GetError().c_str()));
+        out->cells.push_back(shape.Get());
+    }
+    report.bodies=out->cells.size();
+    Collision made;
+    made.impl=out;
+    return made;
+}
+void Motor::load(uint32_t key,const Collision& collision,glm::vec3 at){
+    auto& x=*impl;
+    if(!collision)throw std::invalid_argument("Collision was never cooked");
+    if(x.regions.contains(key)||x.surfaces.contains(key))throw std::logic_error("Duplicate physics region");
     auto& bodies=x.surfaces[key];
     try{
         auto& api=x.scene.GetBodyInterface();
-        for(const auto& [at,group]:groups){
-            auto shape=group->Create();
-            if(shape.HasError())throw std::runtime_error("Collision cell failed: "+std::string(shape.GetError().c_str()));
-            BodyCreationSettings cfg(shape.Get(),RVec3::sZero(),Quat::sIdentity(),EMotionType::Static,structure);
+        for(const auto& shape:collision.impl->cells){
+            BodyCreationSettings cfg(shape.GetPtr(),j(at),Quat::sIdentity(),EMotionType::Static,structure);
             cfg.mFriction=.72f;
             const auto body=api.CreateAndAddBody(cfg,EActivation::DontActivate);
             if(body.IsInvalid())throw std::runtime_error("Out of physics bodies");
             bodies.push_back(body);
         }
-        report.bodies=bodies.size();
         x.scene.OptimizeBroadPhase();
-        return report;
     }catch(...){x.remove(key);throw;}
+}
+CookReport Motor::loadModels(uint32_t key,std::span<const CollisionModel> models,std::span<const Placement> placements,
+                             float tolerance,float cell){
+    if(impl->regions.contains(key)||impl->surfaces.contains(key))throw std::logic_error("Duplicate physics region");
+    const auto cooked=Collision::cook(models,placements,tolerance,cell);
+    load(key,cooked);
+    return cooked.report();
 }
 bool Motor::unload(uint32_t key){return impl->remove(key);}
 void Motor::reset(glm::vec3 feet,float facing){
