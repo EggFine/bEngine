@@ -24,6 +24,10 @@ FurnitureSpec spec(FurnitureType t) {
     case FurnitureType::ShoeCabinet: return {900, 400};
     case FurnitureType::Counter: return {1500, 600, 800};
     case FurnitureType::Shelf: return {1200, 400, 700, true};
+    case FurnitureType::Workstation: return {1400, 700, 800};
+    case FurnitureType::MeetingTable: return {2400, 1200, 700};
+    case FurnitureType::Stall: return {900, 1200, 700, true};
+    case FurnitureType::Urinal: return {600, 400};
     default: return {};
     }
 }
@@ -88,6 +92,8 @@ bool fits(const Floor& f, const Furniture& item, std::span<const Furniture> othe
     if (!inside(item.box, room) || !inside(strip, room)) return false;
     for (const Rect& s : shafts)
         if (meets(item.box, s) || meets(strip, s)) return false;
+    for (const Rect& c : f.columns)
+        if (meets(item.box, c) || meets(strip, c)) return false;
     for (const Furniture& o : others)
         if (meets(item.box, o.box) || meets(strip, o.box) || meets(item.box, accessStrip(o))) return false;
     // A knocked-out wall leaves an open span, not a doorway: nothing stands
@@ -132,6 +138,7 @@ bool passable(const Floor& f, int32_t room, std::span<const Furniture> items, st
     }
     for (const Furniture& item : items) mark(item.box, 0);
     for (const Rect& s : shafts) mark(s, 0);
+    for (const Rect& c : f.columns) mark(c, 0);
 
     // Lattice points on the grid are walkable when the 600 mm square around them is free.
     std::vector<int32_t> sum(size_t((nx + 1) * (ny + 1)), 0);

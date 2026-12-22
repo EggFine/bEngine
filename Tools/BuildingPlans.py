@@ -30,13 +30,17 @@ ROOMS = {  # Fill colour, Chinese label, English label.
     "yard": ((222, 236, 210), "院子", "yard"),
     "lobby": ((226, 226, 240), "前室/走道", "lobby"),
     "lift": ((180, 180, 200), "电梯", "lift"),
+    "office": ((186, 214, 236), "办公室", "office"),
+    "meeting": ((250, 226, 176), "会议室", "meeting"),
+    "restroom": ((168, 222, 214), "公共厕所", "restroom"),
 }
 ITEMS = {  # Chinese label, English label.
     "bed": ("双人床", "bed"), "single_bed": ("单人床", "bed"), "wardrobe": ("衣柜", "wardrobe"),
     "desk": ("书桌", "desk"), "sofa": ("沙发", "sofa"), "tv_stand": ("电视柜", "tv"), "table": ("餐桌", "table"),
     "stove": ("灶台", "stove"), "sink": ("水槽", "sink"), "fridge": ("冰箱", "fridge"), "toilet": ("马桶", "wc"),
     "basin": ("洗手盆", "basin"), "shower": ("淋浴", "shower"), "shoe_cabinet": ("鞋柜", "shoes"),
-    "counter": ("柜台", "counter"), "shelf": ("货架", "shelf"),
+    "counter": ("柜台", "counter"), "shelf": ("货架", "shelf"), "workstation": ("工位", "desk"),
+    "meeting_table": ("会议桌", "table"), "stall": ("隔间", "wc"), "urinal": ("小便池", "urinal"),
 }
 FONTS = [
     "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf",
@@ -72,7 +76,7 @@ def parse(path):
                 b["flights"].append(list(map(int, v)))
             elif k == "floor":
                 floor = {"level": int(v[0]), "rooms": [], "walls": [], "doors": [], "windows": [], "items": [],
-                         "balconies": []}
+                         "balconies": [], "columns": []}
                 b["floors"].append(floor)
             elif k == "room":
                 floor["rooms"].append({"type": v[0], "household": int(v[1]), "box": list(map(int, v[2:6]))})
@@ -82,6 +86,8 @@ def parse(path):
                 floor["doors"].append(list(map(int, v)))
             elif k == "window":
                 floor["windows"].append(list(map(int, v)))
+            elif k == "column":
+                floor["columns"].append(list(map(int, v)))
             elif k == "balcony":
                 floor["balconies"].append(list(map(int, v)))
             elif k == "item":
@@ -124,6 +130,8 @@ def draw_floor(b, floor, font, small, tiny, cjk, title):
     for room, door, x0, y0, x1, y1 in floor["balconies"]:
         g.rectangle([p(x0, y1), p(x1, y0)], fill=(226, 240, 220), outline=(90, 130, 80), width=2)
         g.text(p((x0 + x1) / 2, (y0 + y1) / 2), "阳台" if cjk else "balcony", fill=(60, 100, 50), font=tiny, anchor="mm")
+    for x0, y0, x1, y1 in floor["columns"]:
+        g.rectangle([*p(x0, y1), *p(x1, y0)], fill=(70, 70, 70))
     for x0, y0, x1, y1 in b["shafts"]:
         g.rectangle([p(x0, y1), p(x1, y0)], fill=(70, 70, 110))
     # Bearing walls black and to scale, partitions thin and grey.

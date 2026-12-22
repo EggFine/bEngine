@@ -31,6 +31,7 @@ Surface lining(const Floor& f, int32_t space) {
     if (space < 0) return Surface::Facade;
     switch (f.rooms[size_t(space)].type) {
     case RoomType::Kitchen:
+    case RoomType::Restroom:
     case RoomType::Bath: return Surface::Tile;
     case RoomType::Lift: return Surface::Concrete;
     case RoomType::Lobby:
@@ -44,6 +45,7 @@ Surface lining(const Floor& f, int32_t space) {
 Surface flooring(RoomType t) {
     switch (t) {
     case RoomType::Kitchen:
+    case RoomType::Restroom:
     case RoomType::Bath: return Surface::FloorWet;
     case RoomType::Stair:
     case RoomType::Lobby:
@@ -58,9 +60,11 @@ Surface flooring(RoomType t) {
 // The walls that meet at one end of a wall.
 struct Corner {
     int32_t low = 0, high = 0, on = 0; // Thickness of the walls to its low side, to its high side and straight on; zero for none.
+    int32_t against = 0; // Of a house's wall that a garden wall ends at.
     // Where the face on one side ends short of the corner, or runs past it.
     int32_t stop(bool highSide) const {
         const int32_t mine = highSide ? high : low, other = highSide ? low : high;
+        if (against) return against / 2;
         if (mine) return mine / 2;
         if (on) return 0;
         return -other / 2;
@@ -116,6 +120,9 @@ struct Assembler {
             if (i == self || o.removed || o.open) continue;
             const bool first = o.x0 == x && o.y0 == y, last = o.x1 == x && o.y1 == y;
             if (!first && !last) continue;
+            // A garden wall is lower than a house, whose own walls close its corners.
+            if (o.fence && !w.fence) continue;
+            if (w.fence && !o.fence && o.vertical() != w.vertical()) c.against = std::max(c.against, o.thickness);
             // One that starts here reaches up the axis, one that ends here comes from below.
             if (o.vertical() == w.vertical()) c.on = o.thickness;
             else (first ? c.high : c.low) = o.thickness;
@@ -264,7 +271,8 @@ struct Assembler {
         const int32_t inner = d.to >= 0 ? d.to : d.from;
         const bool shared = d.from >= 0 && f.rooms[size_t(d.from)].household < 0 && f.rooms[size_t(d.to)].household >= 0;
         const bool balcony = std::ranges::any_of(f.balconies, [&](const Balcony& k) { return k.door == c.source; });
-        const Leaf kind = balcony ? Leaf::Glazed : outside || shared ? Leaf::Steel : Leaf::Wood;
+        const bool glazed = balcony || (building.framed && d.width >= 1500 && (outside || shared));
+        const Leaf kind = glazed ? Leaf::Glazed : outside || shared ? Leaf::Steel : Leaf::Wood;
         const int32_t drop = outside ? sunken(floor, inner) : 0;
         const int32_t height = c.top - c.bottom, bottom = c.bottom - drop;
         const Surface surface = kind == Leaf::Wood ? Surface::DoorWood : kind == Leaf::Steel ? Surface::DoorSteel : Surface::WindowFrame;
@@ -275,7 +283,7 @@ struct Assembler {
             const auto open = [&](int32_t room) { return f.outdoors(room) || f.rooms[size_t(room)].type == RoomType::Arcade; };
             if (open(w.low) == open(w.high) || w.fence) return;
             const Side outer = open(w.low) ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
-            put(balcony ? sash(library, style::Sliding, d.width, height, w.thickness, true) : panel(library, d.width, height, surface),
+            put(glazed ? sash(library, style::Sliding, d.width, height, w.thickness, true) : panel(library, d.width, height, surface),
                 local(x, y, bottom), quarter(facingZ(outer)), ShellReach);
             return;
         }
@@ -354,6 +362,7 @@ struct Assembler {
         case Fixture::Signboard: stand(sign(library, width, height, depth), ShellReach); break;
         case Fixture::StairHead: stand(head(library, x.style, width, depth, height), ShellReach); break;
         case Fixture::WaterTank: stand(tank(library, x.style, width, depth, height), ShellReach); break;
+        case Fixture::CoolingTower: stand(coolingTower(library, width, depth, height), ShellReach); break;
         case Fixture::SolarHeater: stand(solar(library, width, depth, height), ShellReach); break;
         default: break;
         }
@@ -461,6 +470,11 @@ struct Assembler {
             case Part::Column:
             case Part::Beam:
                 put(block(library, c.box.width(), c.top - c.bottom, c.box.depth(), Surface::Facade), local(x, y, c.bottom), {1, 0}, ShellReach);
+                break;
+            case Part::FrameColumn:
+                // Its faces lie just inside those of the walls it stands in.
+                if (!options.shell)
+                    put(block(library, c.box.width() - 20, c.top - c.bottom, c.box.depth() - 20, Surface::Plaster), local(x, y, c.bottom), {1, 0}, InsideReach);
                 break;
             default: break;
             }

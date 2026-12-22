@@ -88,6 +88,7 @@ uint32_t head(Library&, uint8_t style, int32_t width, int32_t depth, int32_t hei
 uint32_t tank(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height);
 uint32_t crest(Library&, uint8_t style, int32_t width, int32_t height, int32_t depth);
 uint32_t solar(Library&, int32_t width, int32_t depth, int32_t height);
+uint32_t coolingTower(Library&, int32_t width, int32_t depth, int32_t height);
 
 // A flight with its railings, and the floor of the well: the landing of the
 // storey the flight starts from, or of the one above the last flight. In the

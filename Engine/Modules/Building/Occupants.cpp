@@ -1,10 +1,11 @@
 #include "Modules/Building/Plan.hpp"
+#include "Modules/Building/Space.hpp"
 
 namespace be::building {
 
 const char* name(Archetype a) {
     static constexpr const char* names[Archetypes] = {"vacant",           "single",         "young_couple", "family",
-                                                      "three_generations", "elderly_couple", "tenants"};
+                                                      "three_generations", "elderly_couple", "tenants", "staff"};
     return int(a) < Archetypes ? names[int(a)] : "?";
 }
 
@@ -23,8 +24,20 @@ constexpr uint32_t Weights[3][Archetypes] = {
 
 } // namespace
 
+bool unlet(const Household& h) { return det::Rng(det::child(h.seed, 0x0cb)).chance(1, 8); }
+
 void settle(Building& b) {
     for (Household& h : b.households) {
+        if (b.kind == Kind::Office) {
+            // As many as there are desks for, or a few behind a counter.
+            int32_t desks = 0;
+            for (const RoomRef& r : h.rooms)
+                for (const Furniture& i : b.floors[size_t(r.floor)].furniture) desks += i.room == r.room && i.type == FurnitureType::Workstation;
+            const uint64_t who = det::child(h.seed, 0x0cd);
+            const bool gone = unlet(h);
+            h.occupants = {gone ? Archetype::Vacant : Archetype::Staff, gone ? 0 : desks ? desks : det::Rng(who).range(2, 5), who};
+            continue;
+        }
         int32_t bedrooms = 0;
         for (const RoomRef& r : h.rooms) bedrooms += b.floors[size_t(r.floor)].rooms[size_t(r.room)].type == RoomType::Bedroom;
         det::Rng rng(det::child(h.seed, 0x0cc));

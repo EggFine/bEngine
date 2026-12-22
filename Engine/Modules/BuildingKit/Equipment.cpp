@@ -9,7 +9,7 @@ namespace be::building::kit {
 namespace {
 
 const glm::vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
-enum Kind : int32_t { UnitPiece = 80, LedgePiece, RackPiece, PipePiece, SignPiece, HeadPiece, TankPiece, SolarPiece };
+enum Kind : int32_t { UnitPiece = 80, LedgePiece, RackPiece, PipePiece, SignPiece, HeadPiece, TankPiece, SolarPiece, CoolingPiece };
 inline constexpr float NearError = .045f, FarError = .11f;
 inline constexpr uint32_t Upright = Builder::Left | Builder::Right | Builder::Front | Builder::Back;
 
@@ -227,6 +227,36 @@ uint32_t solar(Library& library, int32_t width, int32_t depth, int32_t height) {
                 b.box(Surface::Grille, x + glm::vec3(-.015f, 0, -d + r), x + glm::vec3(.015f, .03f, d - .05f));
             }
         }
+    });
+}
+
+uint32_t coolingTower(Library& library, int32_t width, int32_t depth, int32_t height) {
+    return library.shape({CoolingPiece, width, depth, height}, [&](Builder& b) {
+        const float w = metres(width) * .5f, d = metres(depth) * .5f, h = metres(height), foot = .3f, ring = .5f, r = std::min(w, d) * .78f;
+        const auto shell = [&](int sides) {
+            b.box(Surface::Appliance, {-w, foot, -d}, {w, h - ring, d});
+            b.rod(Surface::Appliance, {0, h - ring, 0}, {0, h, 0}, r, sides, true);
+        };
+        for (const float s : {-1.f, 1.f})
+            for (const float t : {-1.f, 1.f}) b.box(Surface::Concrete, {s * (w - .2f) - .15f, 0, t * (d - .2f) - .15f}, {s * (w - .2f) + .15f, foot, t * (d - .2f) + .15f}, Upright);
+        shell(20);
+        // Louvres on two sides, where the air goes in, and the fan's guard.
+        b.solid = false;
+        const float low = foot + .35f, high = h - ring - .25f;
+        const int slats = std::max(1, int((high - low) / .16f));
+        for (const float s : {-1.f, 1.f})
+            for (int k = 0; k < slats; ++k) {
+                const float y = low + (high - low) * float(k) / float(slats);
+                b.box(Surface::Grille, {s < 0 ? -w - .03f : w, y, -d + .1f}, {s < 0 ? -w : w + .03f, y + .09f, d - .1f});
+            }
+        for (const float s : {-.6f, -.2f, .2f, .6f}) {
+            const float reach = std::sqrt(1 - s * s) * r;
+            b.box(Surface::Grille, {s * r - .015f, h, -reach}, {s * r + .015f, h + .02f, reach});
+        }
+        b.solid = true;
+        b.plainer(NearError);
+        shell(10);
+        for (const float s : {-1.f, 1.f}) b.quad(Surface::Grille, {s * (w + .02f), low, s < 0 ? -d + .1f : d - .1f}, {0, 0, -s}, {0, 1, 0}, 2 * d - .2f, (high - low) * .56f);
     });
 }
 

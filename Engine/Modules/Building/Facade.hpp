@@ -98,6 +98,7 @@ struct Manner {
     bool heads = false, tanks = false, solar = false;
     uint8_t tank = 0;
     bool bands = false, crest = false;
+    bool plant = false; // Air conditioned from the roof.
 };
 void hangServices(Fitter&, const Manner&);
 void topOut(Fitter&, const Manner&);

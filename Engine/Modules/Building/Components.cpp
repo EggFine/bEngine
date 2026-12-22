@@ -9,7 +9,7 @@ const char* name(Part p) {
     static constexpr const char* names[Parts] = {"bearing_wall", "partition", "slab",   "roof",    "parapet",
                                                   "door",         "opening",   "shutter", "window", "stair",
                                                   "railing",      "balcony_slab", "column",   "beam",      "fence",
-                                                  "gate",         "paving",   "lift_door"};
+                                                  "gate",         "paving",   "lift_door", "frame_column"};
     return int(p) < Parts ? names[int(p)] : "?";
 }
 
@@ -112,11 +112,13 @@ std::vector<Component> components(const Building& b) {
             const Window& win = f.windows[size_t(i)];
             const Wall& w = f.walls[size_t(win.wall)];
             const int32_t room = f.outdoors(w.low) ? w.high : w.low;
-            const Sill s = sill(f.rooms[size_t(room)].type);
+            const Sill s = win.height ? Sill{win.sill, win.height} : sill(f.rooms[size_t(room)].type);
             // Some wall stays over the window even where it sits high, as beside a half landing.
             out.push_back({Part::Window, fi, i, span(w, win.offset, win.width), floor + s.sill, std::min(floor + s.sill + s.height, ceiling - 100),
                            outwards(f, w)});
         }
+        for (int32_t i = 0; i < int32_t(f.columns.size()); ++i)
+            out.push_back({Part::FrameColumn, fi, i, f.columns[size_t(i)], floor, ceiling, Side::Front});
         for (int32_t i = 0; i < int32_t(f.balconies.size()); ++i) {
             const Balcony& c = f.balconies[size_t(i)];
             out.push_back({Part::BalconySlab, fi, i, c.box, floor - SlabThickness, floor, Side::Front});

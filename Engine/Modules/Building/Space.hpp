@@ -34,8 +34,8 @@ Rect doorZone(const Floor&, const Door&, int32_t room);
 // A window's span across the thickness of its wall.
 Rect windowBand(const Floor&, const Window&);
 // True when `item` fits its room beside `others` (the room's other furniture):
-// inside the clear box with its strip, off door zones, shafts and other
-// items and their strips, and not tall in front of a window.
+// inside the clear box with its strip, off door zones, shafts, columns and
+// other items and their strips, and not tall in front of a window.
 bool fits(const Floor&, const Furniture& item, std::span<const Furniture> others, std::span<const Rect> shafts);
 // True when the room's doors and the use strips of its furniture all connect
 // through space a person fits through. `items` are the room's furniture.

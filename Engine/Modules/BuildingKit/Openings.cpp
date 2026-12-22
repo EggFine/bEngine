@@ -87,11 +87,12 @@ uint32_t sash(Library& library, uint8_t kind, int32_t width, int32_t height, int
     return library.shape({SashPiece, kind, width, height, wall, opaque}, [&](Builder& b) {
         const float w = metres(width), h = metres(height), t = metres(wall) * .5f;
         const Surface glass = opaque ? Surface::Pane : Surface::Glass;
-        const bool casement = kind == style::Casement;
+        const bool casement = kind == style::Casement, fixed = kind == style::Curtain;
         // Steel casements are narrow, with small lights above; sliding panes are wide.
-        const int panes = std::max(1, int(std::lround(float(width) / (casement ? 500.f : 800.f))));
+        const int panes = std::max(1, int(std::lround(float(width) / (casement ? 500.f : fixed ? 1300.f : 800.f))));
         const float frame = casement ? .035f : kind == style::Replaced ? .06f : .045f;
-        const float transom = h >= 1.2f && kind != style::Replaced ? h - .4f : 0;
+        // A glass front has a light to open at the height of a hand.
+        const float transom = fixed ? std::min(1.1f, h * .5f) : h >= 1.2f && kind != style::Replaced ? h - .4f : 0;
         const Sheet s{{-w * .5f, 0, 0}, X, Z, w, h};
         b.solid = false;
         glazing(b, s, panes, frame, transom, glass, 0);

@@ -163,6 +163,7 @@ void sweep(Kind kind, int32_t target) {
         req.kind = kind;
         req.plot = kind == Kind::WalkUp      ? Plot{sizes.range(160, 800) * Grid, sizes.range(110, 200) * Grid, 0}
                    : kind == Kind::Tower     ? Plot{sizes.range(230, 380) * Grid, sizes.range(180, 300) * Grid, bit(Side::Front), bit(Side(sizes.below(4)))}
+                   : kind == Kind::Office    ? Plot{sizes.range(228, 620) * Grid, sizes.range(150, 420) * Grid, bit(Side::Front), bit(Side(sizes.below(4)))}
                    : kind == Kind::Shophouse ? Plot{sizes.range(45, 80) * Grid, sizes.range(80, 240) * Grid, bit(Side::Front)}
                                              : Plot{sizes.range(50, 200) * Grid, sizes.range(50, 200) * Grid,
                                                     uint8_t(sizes.chance(9, 10) ? bit(Side(sizes.below(4))) : 0)};
@@ -200,9 +201,10 @@ void sweep(Kind kind, int32_t target) {
 // in every run. The expected value changes only with GeneratorVersion.
 void determinism() {
     uint64_t all = 0;
-    for (uint64_t seed = 1; seed <= 32; ++seed) {
-        const Kind kind = seed <= 16 ? Kind::WalkUp : seed <= 24 ? Kind::SelfBuilt : seed <= 28 ? Kind::Shophouse : Kind::Tower;
+    for (uint64_t seed = 1; seed <= 36; ++seed) {
+        const Kind kind = seed <= 16 ? Kind::WalkUp : seed <= 24 ? Kind::SelfBuilt : seed <= 28 ? Kind::Shophouse : seed <= 32 ? Kind::Tower : Kind::Office;
         const Plot plot = kind == Kind::WalkUp ? Plot{int32_t(200 + seed * 37 % 500) * Grid, int32_t(120 + seed * 13 % 80) * Grid, 0}
+                          : kind == Kind::Office ? Plot{int32_t(230 + seed * 71 % 270) * Grid, int32_t(160 + seed * 53 % 220) * Grid, bit(Side::Front), bit(Side::Front)}
                           : kind == Kind::Tower ? Plot{int32_t(230 + seed * 31 % 110) * Grid, int32_t(200 + seed * 17 % 80) * Grid, bit(Side::Front), bit(Side::Front)}
                           : kind == Kind::SelfBuilt ? Plot{int32_t(60 + seed * 7 % 60) * Grid, int32_t(95 + seed * 11 % 60) * Grid,
                                                            uint8_t(seed % 3 ? bit(Side::Front) : 0)}
@@ -213,8 +215,8 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x92a933370346dbf2;
-    std::printf("Digest of 16 walk-ups, 8 self-built houses, 4 shophouses and 4 towers: %016llx\n", static_cast<unsigned long long>(all));
+    constexpr uint64_t expected = 0x04e6ed94fb08f5f4;
+    std::printf("Digest of 16 walk-ups, 8 self-built houses, 4 shophouses, 4 towers and 4 offices: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
                                        all));
@@ -298,8 +300,9 @@ void orientation() {
 // Parts cover the model one to one: a part per standing wall piece, door,
 // window and flight, every box solid and every wall on the grid.
 void parts() {
-    for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt, Kind::Shophouse, Kind::Tower}) {
+    for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt, Kind::Shophouse, Kind::Tower, Kind::Office}) {
         const Plot plot = kind == Kind::Tower ? Plot{300 * Grid, 250 * Grid, bit(Side::Front)}
+                          : kind == Kind::Office ? Plot{420 * Grid, 300 * Grid, bit(Side::Front)}
                           : kind == Kind::WalkUp      ? Plot{420 * Grid, 160 * Grid, 0}
                           : kind == Kind::SelfBuilt ? Plot{90 * Grid, 140 * Grid, bit(Side::Front)}
                                                     : Plot{60 * Grid, 200 * Grid, bit(Side::Front)};
@@ -336,8 +339,9 @@ void parts() {
         check(n(Part::Window) == windows && n(Part::Stair) == int32_t(std::ranges::count(b.flights, false, &Flight::lift)), "A part per window and flight");
         check(n(Part::Beam) == beams && n(Part::Column) == 2 * arcades, "A beam per open wall, on two columns along an arcade");
         check(kind != Kind::Shophouse || arcades == 1, "A shophouse's arcade front is a beam");
-        int32_t balconies = 0;
-        for (const Floor& f : b.floors) balconies += int32_t(f.balconies.size());
+        int32_t balconies = 0, columns = 0;
+        for (const Floor& f : b.floors) balconies += int32_t(f.balconies.size()), columns += int32_t(f.columns.size());
+        check(n(Part::FrameColumn) == columns && (columns > 0) == b.framed, "A part per column of a frame");
         check(n(Part::Railing) == n(Part::Stair) + 3 * balconies, "Railings on three sides of each balcony");
         std::string line = std::format("{} parts for a {}-storey {}:", list.size(), b.floors.size(), name(kind));
         for (int p = 0; p < Parts; ++p)
@@ -411,6 +415,33 @@ void breakages() {
     fallen(Rule::Egress, [&](Building& b) { wallUp(b, 2); });
     // Lifts alone do not make a floor reachable.
     fallen(Rule::Storey, [](Building& b) { std::erase_if(b.flights, [](const Flight& s) { return !s.lift; }); });
+    for (const uint64_t seed : {5, 6, 7, 8}) {
+        const Building office = generate({{420 * Grid, 300 * Grid, bit(Side::Front)}, Kind::Office, 5, seed});
+        check(!office.empty() && validate(office).total() == 0, "Sample office is valid, " + validate(office).first);
+        const auto wrong = [&](Rule rule, const char* what, auto&& edit) {
+            Building b = office;
+            edit(b);
+            check(validate(b).violations[size_t(rule)] > 0, std::string("Validator misses in an office ") + what);
+        };
+        wrong(Rule::Bearing, "a column in the air", [](Building& b) { b.floors[1].columns.erase(b.floors[1].columns.begin()); });
+        wrong(Rule::Bearing, "a facade nothing carries", [](Building& b) { for (Floor& f : b.floors) f.columns.clear(); });
+        wrong(Rule::Bearing, "a frame that is none", [](Building& b) { b.framed = false; });
+        wrong(Rule::Egress, "a single stair", [](Building& b) {
+            Floor& f = b.floors[3];
+            for (Door& d : f.doors)
+                if (d.to >= 0 && f.rooms[size_t(d.to)].type == RoomType::Stair) {
+                    d.to = d.from;
+                    break;
+                }
+        });
+        wrong(Rule::Wet, "restrooms without pipes", [](Building& b) { b.shafts.clear(); });
+        wrong(Rule::Furniture, "a desk in a column", [](Building& b) {
+            Floor& f = b.floors[1];
+            for (Furniture& i : f.furniture)
+                if (i.type == FurnitureType::Workstation) f.columns.push_back(i.box);
+        });
+        wrong(Rule::Window, "a dark office", [](Building& b) { b.floors[2].windows.clear(); });
+    }
 }
 
 // The validator must catch fittings out of place too.
@@ -470,8 +501,9 @@ void exteriors() {
             check(ways.size() * 5 >= std::min<size_t>(a.households.size(), 40), std::format("Homes of estate {} differ: {} ways", estate, ways.size()));
         }
     }
-    for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt, Kind::Shophouse, Kind::Tower}) {
-        const Plot plot = kind == Kind::Tower       ? Plot{300 * Grid, 250 * Grid, bit(Side::Front)}
+    for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt, Kind::Shophouse, Kind::Tower, Kind::Office}) {
+        const Plot plot = kind == Kind::Office      ? Plot{420 * Grid, 300 * Grid, bit(Side::Front)}
+                          : kind == Kind::Tower     ? Plot{300 * Grid, 250 * Grid, bit(Side::Front)}
                           : kind == Kind::WalkUp    ? Plot{420 * Grid, 160 * Grid, 0}
                           : kind == Kind::SelfBuilt ? Plot{90 * Grid, 140 * Grid, bit(Side::Front)}
                                                     : Plot{60 * Grid, 200 * Grid, bit(Side::Front)};
@@ -540,6 +572,9 @@ int plans(const std::filesystem::path& dir) {
          [](const Building& b) { return b.households.size() == 2; }},
         {"tower_four_flats", Kind::Tower, {300 * Grid, 250 * Grid, bit(Side::Front)}, [](const Building& b) { return b.floors.size() > 18; }},
         {"tower_three_flats", Kind::Tower, {240 * Grid, 250 * Grid, bit(Side::Front)}, [](const Building& b) { return b.floors.size() <= 18; }},
+        {"office_slab", Kind::Office, {420 * Grid, 200 * Grid, bit(Side::Front)}, [](const Building& b) { return !hasShop(b); }},
+        {"office_slab_shops", Kind::Office, {520 * Grid, 190 * Grid, bit(Side::Front)}, [](const Building& b) { return hasShop(b); }},
+        {"office_block", Kind::Office, {400 * Grid, 330 * Grid, bit(Side::Front)}, [](const Building& b) { return b.floors.size() > 11; }},
         {"shophouse_three_rows", Kind::Shophouse, {70 * Grid, 125 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
         {"shophouse_shallow", Kind::Shophouse, {55 * Grid, 95 * Grid, bit(Side::Front)}, [](const Building&) { return true; }},
     };
@@ -572,10 +607,12 @@ int main(int argc, char** argv) {
         sweep(Kind::SelfBuilt, 4000);
         sweep(Kind::Shophouse, 4000);
         sweep(Kind::Tower, 6000);
+        sweep(Kind::Office, 12000);
         std::string broken;
         for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt, Kind::Shophouse})
             if (const Report rep = anywhere(kind, 10000); rep.total()) broken = rep.first;
         if (const Report rep = anywhere(Kind::Tower, 1500); rep.total()) broken = rep.first;
+        if (const Report rep = anywhere(Kind::Office, 1500); rep.total()) broken = rep.first;
         check(broken.empty(), "Hard rule broken on an arbitrary plot, " + broken);
         breakages();
         misfits();

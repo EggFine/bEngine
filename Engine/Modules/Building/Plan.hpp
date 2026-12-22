@@ -4,6 +4,7 @@
 #include "Modules/Building/Building.hpp"
 
 #include <span>
+#include <utility>
 
 // Helpers the generators share. Not part of the public interface.
 namespace be::building {
@@ -29,8 +30,27 @@ int32_t addArch(Floor&, int32_t a, int32_t b, int32_t most);
 // with a door at one end of that wall. Returns its index, or -1 when the wall
 // is too short or the plot too shallow. Call before the room's window.
 int32_t addBalcony(Floor&, int32_t room, Side, const Building&, int32_t depth);
+// The stretches of a wall between its ends and the columns standing in it,
+// each shorter by `margin` at both ends. Columns up to `reach` off the middle
+// of the wall count as well.
+std::vector<std::pair<int32_t, int32_t>> between(const Floor&, int32_t wall, int32_t margin, int32_t reach = 1);
 // A window on the room's longest facade wall. Returns its index, or -1.
 int32_t addWindow(Floor&, int32_t room, int32_t width);
+
+// Windows across every facade wall of a room, between its columns: one to a
+// gap, or as many as fit when they may be no wider than `most`. None on the
+// `blind` sides, given as bits, nor on a wall with a shop front.
+void glaze(Floor&, int32_t room, int32_t most, int32_t sill, int32_t height, uint8_t blind);
+// A line columns stand on, and what they take up across it.
+struct GridLine {
+    int32_t from = 0, to = 0;
+};
+// In the middle of a wall along the line, or flush with its face on the high
+// side (`lean` below zero) or the low side (above), filling only one room.
+GridLine gridLine(int32_t at, int32_t size, int32_t lean);
+// A column on every crossing. None stands where a stair or lift needs the
+// room: the walls round those carry the floors.
+void raiseColumns(Floor&, std::span<const GridLine> xs, std::span<const GridLine> ys);
 
 // Splits `total` grid cells into `count` parts of at least `least` cells each,
 // spreading the rest at random. The caller checks that `count * least <= total`.
@@ -45,8 +65,16 @@ void furnish(Floor&, std::span<const Rect> shafts, std::span<const Household> ho
 // hall. Runs after doors and windows and before furniture.
 void renovate(Floor&, std::span<Household> households);
 
+// Stands an item against a wall of the room where it fits and leaves the room passable.
+bool place(Floor&, det::Rng&, int32_t room, FurnitureType, std::vector<Furniture>& placed, std::span<const Rect> shafts);
+// Rows of desks, or a table, stools and shelves by the use of each room of a
+// framed building: `furnish` for rooms people work in, shared ones too.
+void equip(Floor&, std::span<const Rect> shafts, std::span<const Household> households, uint64_t seed);
+
 // Gives every household its occupants, once all its rooms are laid out.
 void settle(Building&);
+// Whether nobody rented a firm's rooms when it ended.
+bool unlet(const Household&);
 
 // The plot as a generator sees it when `front` is its front edge, with only
 // that edge on a street; and the quarter turns that put the finished
@@ -67,6 +95,8 @@ inline constexpr int32_t ShophouseDepth = 3000 + 3600 + 2400 + 2400, ShallowShop
 Building generateShophouse(const Request&);
 PlotSize leastTower();
 Building generateTower(const Request&);
+PlotSize leastOffice();
+Building generateOffice(const Request&);
 // A house with courtyards on a narrow deep plot, with a shop and arcade or as
 // a narrow walk-up. False when the plot is too wide or too shallow for one.
 bool generateDeep(const Request&, bool shop, Building&);

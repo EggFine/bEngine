@@ -128,7 +128,8 @@ void checkStoreys(const Building& b, Report& rep) {
 }
 
 void checkEgress(const Building& b, Report& rep) {
-    constexpr int32_t Farthest = 15000;
+    const bool offices = b.kind == Kind::Office;
+    const int32_t farthest = offices ? 30000 : 15000;
     const int32_t storeys = int32_t(b.floors.size()) - b.ground;
     for (size_t h = 0; h < b.households.size(); ++h) {
         const Household& hh = b.households[h];
@@ -174,8 +175,8 @@ void checkEgress(const Building& b, Report& rep) {
                 }
             }
         }
-        if (nearest > Farthest) rep.add(Rule::Egress, std::format("household {} is {} mm from a stair", h, nearest));
-        if (storeys > 18 && stairs.size() < 2) rep.add(Rule::Egress, std::format("household {} has {} stairs to escape by", h, stairs.size()));
+        if (nearest > farthest) rep.add(Rule::Egress, std::format("household {} is {} mm from a stair", h, nearest));
+        if ((offices || storeys > 18) && stairs.size() < 2) rep.add(Rule::Egress, std::format("household {} has {} stairs to escape by", h, stairs.size()));
         if (storeys >= 12 && lifts.size() < 2) rep.add(Rule::Egress, std::format("household {} has {} lifts", h, lifts.size()));
     }
 }

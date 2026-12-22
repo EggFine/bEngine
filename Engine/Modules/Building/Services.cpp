@@ -69,7 +69,7 @@ void pipes(Fitter& fitter) {
 void canopies(Fitter& fitter, const Manner& m) {
     const Building& b = fitter.building;
     const Floor& ground = b.floors[size_t(b.ground)];
-    const bool concrete = b.kind == Kind::WalkUp || b.kind == Kind::Tower;
+    const bool concrete = b.kind != Kind::SelfBuilt && b.kind != Kind::Shophouse;
     for (const Face& k : fitter.walls(b.ground))
         for (int32_t i = 0; i < int32_t(ground.doors.size()); ++i) {
             const Door& d = ground.doors[size_t(i)];
@@ -80,11 +80,22 @@ void canopies(Fitter& fitter, const Manner& m) {
             x.host = Host::Door, x.floor = b.ground, x.source = i, x.facing = k.out;
             x.bottom = ground.elevation + DoorHeight + (concrete ? 150 : 100), x.top = x.bottom + (concrete ? SlabThickness : 250);
             const int32_t from = k.from + d.offset, to = from + d.width;
-            for (const int32_t reach : {1400, 1000, 750, 550}) {
-                if (reach > 1000 && b.kind != Kind::Tower) continue;
-                x.box = k.box(std::max(from - 300, k.from + 20), std::min(to + 300, k.to - 20), 0, reach);
-                if (fitter.put(x)) break;
+            if (b.framed && d.width >= 2000) {
+                // Right across the entrance hall, over its glass.
+                x.bottom = ground.elevation + ground.height - 700, x.top = x.bottom + SlabThickness;
+                for (const int32_t reach : {3000, 2400, 1800, 1200, 800}) {
+                    x.box = k.box(k.from + 20, k.to - 20, 0, reach);
+                    if (fitter.put(x)) break;
+                }
+                continue;
             }
+            bool hung = false;
+            for (const int32_t reach : {1400, 1000, 750, 550})
+                for (const int32_t past : {300, 100, 0}) { // No wider than the windows beside the door allow.
+                    if (hung || (reach > 1000 && b.kind != Kind::Tower)) continue;
+                    x.box = k.box(std::max(from - past, k.from + 20), std::min(to + past, k.to - 20), 0, reach);
+                    hung = fitter.put(x);
+                }
         }
     // The top balcony of every stack has nothing over it.
     for (int32_t fi = 0; fi < int32_t(b.floors.size()); ++fi) {
@@ -285,6 +296,20 @@ struct Terrace {
         });
     }
 
+    // A row of them, on the side away from the street.
+    void coolers(const Manner& m) {
+        if (!m.plant) return;
+        int32_t left = std::clamp(int32_t(f.outline.front().area() / 300'000'000), 2, 4);
+        rows(Side((int(b.front) + 2) % 4), 300, [&](int32_t x, int32_t y) {
+            Fitting t;
+            t.type = Fixture::CoolingTower, t.facing = b.front;
+            t.box = {x, y, x + 2400, y + 2400};
+            t.bottom = level, t.top = level + 2800;
+            left -= stand(t, 400);
+            return left <= 0;
+        });
+    }
+
     void collectors(const Manner& m) {
         if (!m.solar) return;
         det::Rng rng(det::child(b.request.building, 0x0e5));
@@ -336,6 +361,7 @@ void topOut(Fitter& fitter, const Manner& m) {
     if (t.open.empty()) return;
     t.heads(m);
     t.tanks(m);
+    t.coolers(m);
     t.collectors(m);
 }
 

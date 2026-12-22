@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 28;
+inline constexpr uint32_t GeneratorVersion = 29;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -33,7 +33,7 @@ Rect intersect(Rect a, Rect b);
 enum class Side : uint8_t { Front, Right, Back, Left };
 constexpr uint8_t bit(Side s) { return uint8_t(1u << uint8_t(s)); }
 
-enum class Kind : uint8_t { WalkUp, SelfBuilt, Shophouse, Tower };
+enum class Kind : uint8_t { WalkUp, SelfBuilt, Shophouse, Tower, Office };
 
 // A plot in its own coordinates, sized in multiples of the grid.
 struct Plot {
@@ -53,7 +53,8 @@ struct Request {
     uint64_t estate = 0, building = 0;
 };
 
-enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Dining, Shop, Storage, Arcade, Courtyard, Yard, Lobby, Lift, Count };
+enum class RoomType : uint8_t { Stair, Living, Bedroom, Kitchen, Bath, Hall, Dining, Shop, Storage, Arcade, Courtyard, Yard, Lobby, Lift,
+                                Office, Meeting, Restroom, Count };
 // Spaces under the open sky. Walls towards them take windows like any facade.
 constexpr bool openAir(RoomType t) { return t == RoomType::Courtyard || t == RoomType::Yard; }
 inline constexpr int RoomTypes = int(RoomType::Count);
@@ -63,7 +64,7 @@ inline constexpr int32_t Outside = -1;
 
 struct Room {
     RoomType type = RoomType::Hall;
-    int32_t household = -1; // -1 for shared space such as the stair.
+    int32_t household = -1; // Who holds it: a home, a shop, a firm. -1 for shared space such as the stair.
     Rect box;               // Along wall centre lines.
 };
 
@@ -98,17 +99,19 @@ struct Door {
 struct Window {
     int32_t wall = -1;
     int32_t offset = 0, width = 0;
+    int32_t sill = 0, height = 0; // Above the floor. No height: whatever suits the room.
 };
 
 enum class FurnitureType : uint8_t {
     Bed, SingleBed, Wardrobe, Desk, Sofa, TvStand, Table, Stove, Sink, Fridge, Toilet, Basin, Shower, ShoeCabinet,
-    Counter, Shelf, Count
+    Counter, Shelf, Workstation, MeetingTable, Stall, Urinal, Count
 };
 inline constexpr int FurnitureTypes = int(FurnitureType::Count);
 const char* name(FurnitureType);
 
-// A furniture slot: a typed box standing against a wall. People use it from
-// the `facing` side, where a strip is kept clear.
+// A furniture slot: a typed box, against a wall or, as desks in an office,
+// free on the floor. People use it from the `facing` side, where a strip is
+// kept clear.
 struct Furniture {
     FurnitureType type = FurnitureType::Bed;
     int32_t room = -1;
@@ -135,6 +138,8 @@ struct Floor {
     std::vector<Window> windows;
     std::vector<Furniture> furniture;
     std::vector<Balcony> balconies;
+    // Columns of a framed building, in plan. Most stand in the line of a wall.
+    std::vector<Rect> columns;
     // Past the outside walls, or in a courtyard or yard.
     bool outdoors(int32_t room) const { return room == Outside || openAir(rooms[size_t(room)].type); }
     // A wall of the building itself with the open air on one side.
@@ -143,7 +148,7 @@ struct Floor {
 
 // Who lives in a household: a placeholder for the family record narrative
 // will build from `seed`. The archetype fits the home's size.
-enum class Archetype : uint8_t { Vacant, Single, YoungCouple, Family, ThreeGenerations, ElderlyCouple, Tenants, Count };
+enum class Archetype : uint8_t { Vacant, Single, YoungCouple, Family, ThreeGenerations, ElderlyCouple, Tenants, Staff, Count };
 inline constexpr int Archetypes = int(Archetype::Count);
 const char* name(Archetype);
 
@@ -157,7 +162,9 @@ struct RoomRef {
     int32_t floor = 0, room = -1;
 };
 
-// A household may span floors, as a self-built house does, with its own stair.
+// Whoever holds rooms behind a door of their own: mostly a home, but also the
+// firms of an office building. It may span floors, as in a self-built house,
+// with its own stair.
 struct Household {
     int32_t floor = 0;
     int32_t entrance = -1; // Door index on that floor, from a shared space or the street.
@@ -181,6 +188,9 @@ const char* name(Refusal);
 
 struct Building {
     Kind kind = Kind::WalkUp;
+    // Columns and the walls round its stairs and lifts carry it. The other
+    // walls, even outside, only fill the frame.
+    bool framed = false;
     Request request; // What it was generated from.
     Refusal refusal = Refusal::None; // Set when the building is empty.
     Side front = Side::Front;        // The plot edge its main facade faces: living rooms, or the street door of a house.
@@ -210,7 +220,7 @@ Building generate(const Request&);
 // part. Derived from the semantic model on demand.
 enum class Part : uint8_t {
     BearingWall, Partition, Slab, Roof, Parapet, Door, Opening, Shutter, Window, Stair, Railing, BalconySlab, Column, Beam,
-    Fence, Gate, Paving, LiftDoor, Count
+    Fence, Gate, Paving, LiftDoor, FrameColumn, Count
 };
 inline constexpr int Parts = int(Part::Count);
 const char* name(Part);
@@ -218,7 +228,7 @@ const char* name(Part);
 struct Component {
     Part part = Part::Slab;
     int32_t floor = 0;
-    int32_t source = -1; // Index of the wall, door, window, room, flight or balcony it comes from.
+    int32_t source = -1; // Index of the wall, door, window, room, flight, balcony or column it comes from.
     Rect box;            // Plan extent in millimetres.
     int32_t bottom = 0, top = 0; // Elevations in millimetres.
     Side facing = Side::Front;   // Doors: the side the leaf swings to; windows and railings: outwards; stairs: up.

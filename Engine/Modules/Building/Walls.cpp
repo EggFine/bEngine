@@ -2,6 +2,7 @@
 #include "Modules/Building/Space.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 
 namespace be::building {
@@ -100,6 +101,24 @@ int32_t addDoor(Floor& f, int32_t from, int32_t to, int32_t width, bool leaf, Do
     return addDoorOn(f, findWall(f, from, to, width + 4 * Grid), from, to, width, leaf, at);
 }
 
+std::vector<std::pair<int32_t, int32_t>> between(const Floor& f, int32_t wall, int32_t margin, int32_t reach) {
+    const Wall& w = f.walls[size_t(wall)];
+    const Rect line = w.vertical() ? Rect{w.x0 - reach, w.y0, w.x0 + reach, w.y1} : Rect{w.x0, w.y0 - reach, w.x1, w.y0 + reach};
+    std::vector<std::pair<int32_t, int32_t>> taken;
+    for (const Rect& c : f.columns)
+        if (const Rect r = intersect(c, line); !r.empty())
+            taken.push_back(w.vertical() ? std::pair{r.y0 - w.y0, r.y1 - w.y0} : std::pair{r.x0 - w.x0, r.x1 - w.x0});
+    std::ranges::sort(taken);
+    std::vector<std::pair<int32_t, int32_t>> out;
+    int32_t at = 0;
+    taken.push_back({w.length(), w.length()});
+    for (const auto& [a, b] : taken) {
+        if (a - at > 2 * margin) out.push_back({at + margin, a - margin});
+        at = std::max(at, b);
+    }
+    return out;
+}
+
 int32_t addDoorOn(Floor& f, int32_t w, int32_t from, int32_t to, int32_t width, bool leaf, DoorAt at) {
     const int32_t margin = 2 * Grid;
     if (w < 0 || f.walls[size_t(w)].length() < width + 2 * margin) return -1;
@@ -107,6 +126,17 @@ int32_t addDoorOn(Floor& f, int32_t w, int32_t from, int32_t to, int32_t width, 
     int32_t offset = margin;
     if (at == DoorAt::Middle) offset = (length - width) / 2 / Grid * Grid;
     if (at == DoorAt::End) offset = length - width - margin;
+    if (!f.columns.empty()) {
+        // The place between columns nearest to the one wanted, with room to step through.
+        int32_t best = -1;
+        for (const auto& [a, b] : between(f, w, margin, 900)) {
+            if (b - a < width) continue;
+            const int32_t here = std::clamp(offset, a, b - width);
+            if (best < 0 || std::abs(here - offset) < std::abs(best - offset)) best = here;
+        }
+        if (best < 0) return -1;
+        offset = best;
+    }
     f.doors.push_back({w, offset, width, from, to, leaf});
     return int32_t(f.doors.size()) - 1;
 }
@@ -114,7 +144,14 @@ int32_t addDoorOn(Floor& f, int32_t w, int32_t from, int32_t to, int32_t width, 
 int32_t addArch(Floor& f, int32_t a, int32_t b, int32_t most) {
     const int32_t wall = findWall(f, a, b, 1100);
     if (wall < 0) return -1;
-    return addDoorOn(f, wall, a, b, std::min(most, f.walls[size_t(wall)].length() - 4 * Grid), false, DoorAt::Middle);
+    int32_t width = std::min(most, f.walls[size_t(wall)].length() - 4 * Grid);
+    if (!f.columns.empty()) {
+        int32_t widest = 0;
+        for (const auto& [from, to] : between(f, wall, 2 * Grid, 900)) widest = std::max(widest, (to - from) / Grid * Grid);
+        width = std::min(width, widest);
+        if (width < 900) return -1;
+    }
+    return addDoorOn(f, wall, a, b, width, false, DoorAt::Middle);
 }
 
 int32_t addBalcony(Floor& f, int32_t room, Side side, const Building& b, int32_t depth) {
@@ -176,7 +213,13 @@ int32_t addWindow(Floor& f, int32_t room, int32_t width) {
     for (int32_t i = 0; i < int32_t(f.walls.size()); ++i) {
         const Wall& w = f.walls[size_t(i)];
         if (!f.facade(w) || w.party || (w.low != room && w.high != room)) continue;
-        const auto s = freeSpan(f, i);
+        auto s = freeSpan(f, i);
+        if (!f.columns.empty()) {
+            const std::pair<int32_t, int32_t> free = s;
+            s = {};
+            for (const auto& [a, b] : between(f, i, Grid))
+                if (const int32_t from = std::max(a, free.first), to = std::min(b, free.second); to - from > s.second - s.first) s = {from, to};
+        }
         if (s.second - s.first < 6 * Grid) continue;
         if (best < 0 || score(i, s) > score(best, span)) best = i, span = s;
     }

@@ -3,11 +3,15 @@
 #include "Core/Deterministic.hpp"
 #include "Modules/Building/Exterior.hpp"
 
+#include <iterator>
 #include <ostream>
 
 namespace be::building {
 
-const char* name(Kind k) { return k == Kind::WalkUp ? "walkup" : k == Kind::SelfBuilt ? "selfbuilt" : k == Kind::Shophouse ? "shophouse" : "tower"; }
+const char* name(Kind k) {
+    static constexpr const char* names[] = {"walkup", "selfbuilt", "shophouse", "tower", "office"};
+    return size_t(k) < std::size(names) ? names[size_t(k)] : "?";
+}
 
 void write(std::ostream& out, const Building& b) {
     const Rect& r = b.footprint;
@@ -31,6 +35,7 @@ void write(std::ostream& out, const Building& b) {
             out << "door " << d.wall << ' ' << d.offset << ' ' << d.width << ' ' << d.from << ' ' << d.to << ' '
                 << int(d.leaf) << '\n';
         for (const Window& w : f.windows) out << "window " << w.wall << ' ' << w.offset << ' ' << w.width << '\n';
+        for (const Rect& c : f.columns) out << "column " << c.x0 << ' ' << c.y0 << ' ' << c.x1 << ' ' << c.y1 << '\n';
         for (const Balcony& c : f.balconies)
             out << "balcony " << c.room << ' ' << c.door << ' ' << c.box.x0 << ' ' << c.box.y0 << ' ' << c.box.x1 << ' '
                 << c.box.y1 << '\n';
@@ -68,7 +73,8 @@ uint64_t digest(const Building& b) {
                 add(v);
         for (const Door& d : f.doors)
             for (int64_t v : {d.wall, d.offset, d.width, d.from, d.to, int32_t(d.leaf)}) add(v);
-        for (const Window& w : f.windows) add(w.wall), add(w.offset), add(w.width);
+        for (const Window& w : f.windows) add(w.wall), add(w.offset), add(w.width), add(w.sill), add(w.height);
+        for (const Rect& c : f.columns) rect(c);
         for (const Furniture& i : f.furniture) add(int64_t(i.type)), add(i.room), rect(i.box), add(int64_t(i.facing));
         for (const Balcony& c : f.balconies) add(c.room), add(c.door), rect(c.box);
     }

@@ -81,6 +81,7 @@ void orient(Building& b, Side front, const Plot& plot) {
             if (flipped[size_t(w.wall)]) w.offset = f.walls[size_t(w.wall)].length() - w.offset - w.width;
         for (Furniture& i : f.furniture) i.box = t.rect(i.box), i.facing = t.side(i.facing);
         for (Balcony& c : f.balconies) c.box = t.rect(c.box);
+        for (Rect& c : f.columns) c = t.rect(c);
     }
 }
 

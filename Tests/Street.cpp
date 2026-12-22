@@ -50,7 +50,8 @@ bb::Side sideOf(uint8_t bit) {
 // Plots of the kinds the building generator knows.
 bool ours(const bw::Plot& p) {
     return p.building == bw::BuildingType::WalkUp || p.building == bw::BuildingType::SelfBuilt ||
-           p.building == bw::BuildingType::Shophouse || p.building == bw::BuildingType::Tower;
+           p.building == bw::BuildingType::Shophouse || p.building == bw::BuildingType::Tower ||
+           p.building == bw::BuildingType::Office;
 }
 
 // A world plot as a building request. The world measures in decimetres with
@@ -62,6 +63,7 @@ bb::Request request(const bw::Plot& p) {
     r.kind = p.building == bw::BuildingType::WalkUp      ? bb::Kind::WalkUp
              : p.building == bw::BuildingType::Shophouse ? bb::Kind::Shophouse
              : p.building == bw::BuildingType::Tower     ? bb::Kind::Tower
+             : p.building == bw::BuildingType::Office    ? bb::Kind::Office
                                                          : bb::Kind::SelfBuilt;
     r.plot.width = p.width * 100;
     r.plot.depth = p.depth * 100;
@@ -88,7 +90,7 @@ struct Tally {
 
 void street() {
     bw::Generator g(Seed);
-    Tally tally[4];
+    Tally tally[5];
     const struct {
         bw::Region region;
         bw::SettlementKind kind;
@@ -111,7 +113,7 @@ void street() {
                         const bb::Request req = request(p);
                         Tally& t = tally[int(req.kind)];
                         // A tower holds a hundred flats; a hundred towers say enough.
-                        if (req.kind == bb::Kind::Tower && t.plots >= 100) continue;
+                        if ((req.kind == bb::Kind::Tower || req.kind == bb::Kind::Office) && t.plots >= 100) continue;
                         ++t.plots;
                         const auto start = std::chrono::steady_clock::now();
                         const bb::Building b = bb::generate(req);
@@ -137,7 +139,8 @@ void street() {
                         // A shophouse keeps its arcade on the main street, the plot's front.
                         const bb::PlotSize least = bb::leastPlot(req.kind);
                         const bool stands = w >= least.width && d >= least.depth;
-                        const bool could = req.kind == bb::Kind::Shophouse ? stands && req.plot.south == bb::bit(bb::Side::Front)
+                        const bool could = req.kind == bb::Kind::Office      ? false // Its entrance goes to the main street.
+                                           : req.kind == bb::Kind::Shophouse ? stands && req.plot.south == bb::bit(bb::Side::Front)
                                            : req.kind == bb::Kind::Tower    ? stands
                                            : anyUnit                        ? holds(w, d)
                                                                             : stands && (req.plot.streets & req.plot.south);
@@ -158,8 +161,8 @@ void street() {
                 }
         }
     std::printf("Street assembly over %d superblocks\n", superblocks);
-    const char* kinds[] = {"walk-up", "self-built", "shophouse", "tower"};
-    for (int k = 0; k < 4; ++k) {
+    const char* kinds[] = {"walk-up", "self-built", "shophouse", "tower", "office"};
+    for (int k = 0; k < 5; ++k) {
         const Tally& t = tally[k];
         std::string why;
         for (int r = 1; r < int(bb::Refusal::Count); ++r)
@@ -185,7 +188,7 @@ void street() {
         }
         if (!t.firstViolation.empty()) std::printf("    first violation: %s\n", t.firstViolation.c_str());
     }
-    for (int k = 0; k < 4; ++k) {
+    for (int k = 0; k < 5; ++k) {
         const Tally& t = tally[k];
         check(t.plots > 0, "No plots of a kind in the sample");
         check(t.violations == 0, "A building on a real plot breaks a hard rule");

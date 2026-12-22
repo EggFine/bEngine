@@ -27,6 +27,7 @@ enum class Fixture : uint8_t {
     Shutter,        // The roller shutter of a shop. Every shop front has one.
     Band,           // A ledge across the front at the level of a floor.
     Crest,          // The raised middle of a front's parapet.
+    CoolingTower,   // Of an office building's air conditioning.
     Count
 };
 inline constexpr int Fixtures = int(Fixture::Count);
@@ -34,7 +35,9 @@ const char* name(Fixture);
 
 // Variants, held in Fitting::style.
 namespace style {
-enum Sash : uint8_t { Casement, Sliding, Replaced }; // Old steel casements under small lights, sliding panes, and a household's new ones.
+// Old steel casements under small lights, sliding panes, a household's new
+// ones, and the large fixed panes of a glass front.
+enum Sash : uint8_t { Casement, Sliding, Replaced, Curtain };
 enum Grille : uint8_t { Flat, Cage };                // Against the wall, or standing out with room for flower pots.
 enum Enclosure : uint8_t { Glazed, Barred };
 enum Apron : uint8_t { Masonry, Panel, Glass };

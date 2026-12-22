@@ -9,7 +9,7 @@ namespace be::building {
 const char* name(Fixture f) {
     static constexpr const char* names[Fixtures] = {"sash",        "grille",   "enclosure", "apron",      "canopy",     "awning",      "air_conditioner",
                                                      "drying_rack", "downpipe", "signboard", "stair_head", "water_tank", "solar_heater",
-                                                     "shutter",     "band",     "crest"};
+                                                     "shutter",     "band",     "crest",      "cooling_tower"};
     return int(f) < Fixtures ? names[int(f)] : "?";
 }
 
@@ -43,6 +43,13 @@ Taste taste(const Building& b, const Manner& m, const Household& h, det::Rng& rn
     const int32_t storey = h.floor - b.ground, last = int32_t(b.floors.size()) - 1 - h.floor;
     const bool vacant = h.occupants.archetype == Archetype::Vacant, tower = b.kind == Kind::Tower;
     const bool old = b.kind == Kind::WalkUp;
+    if (b.kind == Kind::Office) {
+        // The windows are the landlord's. In a building without a plant of its
+        // own every firm hangs up its own units, and bars where burglars reach.
+        t.sash = m.sash;
+        if (m.sash != style::Curtain) t.grilles = storey == 0 && rng.chance(1, 2), t.units = vacant ? 1 : rng.range(2, 4);
+        return t;
+    }
     // Drawn whether they are used or not, so one never shifts the next.
     const bool replaced = rng.chance(2, 5), fearful = rng.chance(1, 5);
     const uint32_t bars = rng.below(100), cage = rng.below(100), closed = rng.below(100), shade = rng.below(100);
@@ -215,7 +222,7 @@ struct Dresser {
         std::vector<Want> rooms;
         for (const RoomRef& r : home.rooms) {
             const Room& k = b.floors[size_t(r.floor)].rooms[size_t(r.room)];
-            if (k.type == RoomType::Living || k.type == RoomType::Bedroom || k.type == RoomType::Shop) rooms.push_back({r, k.type, k.box.area()});
+            if (k.type == RoomType::Living || k.type == RoomType::Bedroom || k.type == RoomType::Shop || k.type == RoomType::Office) rooms.push_back({r, k.type, k.box.area()});
         }
         // The largest bedroom first, then the living room, then the rest.
         std::ranges::stable_sort(rooms, std::greater{}, [](const Want& w) { return w.area + (w.type == RoomType::Bedroom ? 6'000'000 : 0); });
@@ -266,6 +273,12 @@ Manner manner(const Building& b) {
     case Kind::Tower:
         m.sash = style::Sliding, m.aprons = apron < 70, m.apron = style::Glass, m.ledges = true;
         m.heads = m.tanks = true, m.tank = style::Concrete, m.solar = b.floors.size() <= 18 && solar < 25;
+        break;
+    case Kind::Office:
+        // Glass from the knee up goes with cooling towers on the roof.
+        m.plant = std::ranges::any_of(b.floors.back().windows, [](const Window& w) { return w.height >= 2200; });
+        m.sash = m.plant ? style::Curtain : style::Sliding;
+        m.heads = true, m.tanks = tanks < 70, m.tank = style::Concrete, m.bands = !m.plant && bands < 50;
         break;
     case Kind::WalkUp:
         m.sash = sash < 65 ? style::Casement : style::Sliding;

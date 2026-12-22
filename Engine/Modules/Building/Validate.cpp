@@ -42,6 +42,9 @@ Least least(RoomType t) {
     case RoomType::Yard: return {1000, 0};
     case RoomType::Lobby: return {1500, 0};
     case RoomType::Lift: return {2100, 0};
+    case RoomType::Office: return {2700, 9'000'000};
+    case RoomType::Meeting: return {2400, 8'000'000};
+    case RoomType::Restroom: return {1800, 8'000'000};
     default: return {};
     }
 }
@@ -130,7 +133,7 @@ void checkRooms(const Building& b, const Floor& f, Report& rep) {
     }
     for (size_t i = 0; i < f.rooms.size(); ++i) {
         const RoomType t = f.rooms[i].type;
-        if (t != RoomType::Bedroom && t != RoomType::Living) continue;
+        if (t != RoomType::Bedroom && t != RoomType::Living && t != RoomType::Office) continue;
         bool lit = false;
         for (const Window& w : f.windows) {
             if (w.wall < 0 || w.wall >= int32_t(f.walls.size())) continue;
@@ -155,6 +158,37 @@ bool supported(const Floor& below, const Wall& w) {
     return reach >= end;
 }
 
+// Columns stand on columns, and no beam along a facade spans further than one can.
+void checkFrame(const Building& b, Report& rep) {
+    constexpr int32_t Span = 9600;
+    for (size_t i = 0; i < b.floors.size(); ++i) {
+        const Floor& f = b.floors[i];
+        if (!b.framed && !f.columns.empty()) rep.add(Rule::Bearing, std::format("floor {} has columns and no frame", i));
+        for (const Rect& c : f.columns)
+            if (i > 0 && std::ranges::find(b.floors[i - 1].columns, c) == b.floors[i - 1].columns.end())
+                rep.add(Rule::Bearing, std::format("floor {} column at ({},{}) stands on nothing", i, c.x0, c.y0));
+        if (!b.framed) continue;
+        for (const Rect& o : f.outline)
+            for (const bool vertical : {false, true})
+                for (const int32_t line : {vertical ? o.x0 : o.y0, vertical ? o.x1 : o.y1}) {
+                    std::vector<std::pair<int32_t, int32_t>> held;
+                    for (const Rect& c : f.columns)
+                        if (vertical ? c.x0 <= line && line <= c.x1 : c.y0 <= line && line <= c.y1)
+                            held.push_back(vertical ? std::pair{c.y0, c.y1} : std::pair{c.x0, c.x1});
+                    for (const Wall& w : f.walls)
+                        if (w.bearing && w.vertical() == vertical && (vertical ? w.x0 : w.y0) == line)
+                            held.push_back(vertical ? std::pair{w.y0, w.y1} : std::pair{w.x0, w.x1});
+                    std::ranges::sort(held);
+                    held.push_back({vertical ? o.y1 : o.x1, 0});
+                    int32_t reach = vertical ? o.y0 : o.x0;
+                    for (const auto& [a, c] : held) {
+                        if (a - reach > Span) rep.add(Rule::Bearing, std::format("floor {} nothing carries its edge at {} for {} mm", i, line, a - reach));
+                        reach = std::max(reach, c);
+                    }
+                }
+    }
+}
+
 void checkStructure(const Building& b, Report& rep) {
     for (size_t i = 0; i < b.floors.size(); ++i) {
         const Floor& f = b.floors[i];
@@ -172,7 +206,7 @@ void checkStructure(const Building& b, Report& rep) {
     for (size_t i = 0; i < b.floors.size(); ++i)
         for (const Wall& w : b.floors[i].walls) {
             const Floor& f = b.floors[i];
-            if (f.facade(w) && !w.bearing)
+            if (f.facade(w) && !w.bearing && !b.framed)
                 rep.add(Rule::Bearing, std::format("floor {} outside wall at ({},{}) does not bear", i, w.x0, w.y0));
             if (w.fence && (w.bearing || !w.exterior() || f.facade(w)))
                 rep.add(Rule::Bearing, std::format("floor {} garden wall at ({},{}) is part of the house", i, w.x0, w.y0));
@@ -190,10 +224,11 @@ void checkStructure(const Building& b, Report& rep) {
             if (i > 0 && w.bearing && !supported(b.floors[i - 1], w))
                 rep.add(Rule::Bearing, std::format("floor {} bearing wall at ({},{}) stands on nothing", i, w.x0, w.y0));
         }
+    checkFrame(b, rep);
     for (const Floor& f : b.floors)
         for (size_t r = 0; r < f.rooms.size(); ++r) {
             const RoomType t = f.rooms[r].type;
-            if (t != RoomType::Kitchen && t != RoomType::Bath) continue;
+            if (t != RoomType::Kitchen && t != RoomType::Bath && t != RoomType::Restroom) continue;
             bool piped = false;
             for (const Rect& s : b.shafts) piped = piped || !intersect(s, f.rooms[r].box).empty();
             if (!piped) rep.add(Rule::Wet, std::format("floor {} {} {} has no pipe shaft", f.level, name(t), r));

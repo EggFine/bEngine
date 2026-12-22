@@ -7,6 +7,9 @@ add_library(bEngineBuilding STATIC EXCLUDE_FROM_ALL
     SelfBuilt.cpp
     Deep.cpp
     Tower.cpp
+    Frame.cpp
+    Office.cpp
+    Equip.cpp
     Flats.cpp
     Validate.cpp
     Routes.cpp

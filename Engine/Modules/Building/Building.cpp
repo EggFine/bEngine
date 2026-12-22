@@ -15,7 +15,8 @@ const char* name(Refusal r) {
 }
 
 const char* name(RoomType t) {
-    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining", "shop", "storage", "arcade", "courtyard", "yard", "lobby", "lift"};
+    static constexpr const char* names[RoomTypes] = {"stair", "living", "bedroom", "kitchen", "bath", "hall", "dining", "shop", "storage", "arcade", "courtyard", "yard", "lobby", "lift",
+                                                         "office", "meeting", "restroom"};
     return int(t) < RoomTypes ? names[int(t)] : "?";
 }
 
@@ -56,6 +57,14 @@ Side facing(const Request& req) {
         }
         return Side::Front;
     }
+    if (req.kind == Kind::Office) {
+        // Its entrance on the main street, else on any that it fits.
+        for (const Side side : {Side::Front, Side::Back, Side::Left, Side::Right}) {
+            const Plot c = canonical(p, side);
+            if ((p.streets & bit(side)) && c.width >= leastOffice().width && c.depth >= leastOffice().depth) return side;
+        }
+        return Side::Front;
+    }
     const int32_t least = req.kind == Kind::SelfBuilt ? 5400 : TenementWidth;
     const int32_t shallowest = req.kind == Kind::WalkUp ? TenementDepth : req.kind == Kind::Shophouse ? ShallowShophouse : 9000;
     for (Side side : bySun(p.south)) {
@@ -71,6 +80,7 @@ PlotSize leastPlot(Kind kind) {
     case Kind::WalkUp: return {TenementWidth, TenementDepth};
     case Kind::Shophouse: return {TenementWidth, ShallowShophouse};
     case Kind::Tower: return leastTower();
+    case Kind::Office: return leastOffice();
     default: return {5400, 9000};
     }
 }
@@ -87,6 +97,7 @@ Building generate(const Request& req) {
     case Kind::SelfBuilt: b = generateSelfBuilt(turned); break;
     case Kind::Shophouse: b = generateShophouse(turned); break;
     case Kind::Tower: b = generateTower(turned); break;
+    case Kind::Office: b = generateOffice(turned); break;
     default: return refuse(Refusal::UnknownKind);
     }
     b.request = req;

@@ -13,7 +13,8 @@ namespace be::building {
 const char* name(FurnitureType t) {
     static constexpr const char* names[FurnitureTypes] = {
         "bed",    "single_bed", "wardrobe", "desk",   "sofa",   "tv_stand", "table",
-        "stove",  "sink",       "fridge",   "toilet", "basin",  "shower",   "shoe_cabinet", "counter", "shelf"};
+        "stove",  "sink",       "fridge",   "toilet", "basin",  "shower",   "shoe_cabinet", "counter", "shelf",
+        "workstation", "meeting_table", "stall", "urinal"};
     return int(t) < FurnitureTypes ? names[int(t)] : "?";
 }
 
@@ -63,6 +64,8 @@ Furniture against(int32_t room, FurnitureType type, Rect c, Side s, int32_t alon
     return f;
 }
 
+} // namespace
+
 // Tries every wall of the room in a random order, corners first, and keeps the
 // first spot that fits and leaves the room passable.
 bool place(Floor& f, det::Rng& rng, int32_t room, FurnitureType type, std::vector<Furniture>& placed,
@@ -91,8 +94,6 @@ bool place(Floor& f, det::Rng& rng, int32_t room, FurnitureType type, std::vecto
     }
     return false;
 }
-
-} // namespace
 
 namespace {
 // Furnishes one room in the first of a few arrangements that holds everything
@@ -157,7 +158,14 @@ void furnish(Floor& f, std::span<const Rect> shafts, std::span<const Household> 
 }
 
 std::vector<std::vector<FurnitureType>> requirements(RoomType room) {
-    std::vector<std::vector<FurnitureType>> out;
+    using F = FurnitureType;
+    switch (room) { // What `equip` puts there.
+    case RoomType::Office: return {{F::Workstation}};
+    case RoomType::Meeting: return {{F::MeetingTable, F::Table}};
+    case RoomType::Restroom: return {{F::Stall}, {F::Basin}};
+    default: break;
+    }
+    std::vector<std::vector<F>> out;
     for (const Wish& w : wishes(room))
         if (w.chance == 8) out.push_back(w.fallback == w.type ? std::vector{w.type} : std::vector{w.type, w.fallback});
     return out;
