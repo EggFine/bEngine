@@ -21,7 +21,10 @@ Size sizeOf(BuildingType b) {
     case BuildingType::Tower: return {260, 340, 220, 280, 200, 220, false};
     case BuildingType::Office: return {300, 500, 250, 400, 180, 120, false};
     case BuildingType::Warehouse: return {400, 800, 300, 500, 200, 80, false};
-    default: return {0, 0, 0, 0, 0, 0, true}; // Malls, factories, schools, hospitals, temples, parks.
+    case BuildingType::Factory: return {600, 1100, 500, 900, 300, 120, false}; // One works with its yard.
+    case BuildingType::Mall: return {700, 1100, 500, 800, 400, 200, false};
+    case BuildingType::GasStation: return {360, 460, 400, 500, 360, 100, false};
+    default: return {0, 0, 0, 0, 0, 0, true}; // Schools, hospitals, temples, parks: the whole block.
     }
 }
 
@@ -58,9 +61,20 @@ Plot rectangle(const Side& s, int64_t from, int64_t width, int64_t depth, uint8_
     return p;
 }
 
+// Whether two plots come closer than `gap`: no axis of either parts them.
+bool touches(const Plot& a, const Plot& b, int64_t gap) {
+    for (const auto& [ux, uz] : {std::pair<int64_t, int64_t>{a.dirX, a.dirZ}, {-a.dirZ, a.dirX}, {b.dirX, b.dirZ}, {-b.dirZ, b.dirX}}) {
+        const auto reach = [&](const Plot& p) {
+            return (p.width * std::abs(p.dirX * ux + p.dirZ * uz) + p.depth * std::abs(-p.dirZ * ux + p.dirX * uz)) / Unit / 2;
+        };
+        if (std::abs((a.gx - b.gx) * ux + (a.gz - b.gz) * uz) >= reach(a) + reach(b) + gap * Unit) return false;
+    }
+    return true;
+}
+
 } // namespace
 
-void placePlots(const Quad& q, LandUse use, BuildingType building, uint64_t seed, std::vector<Plot>& out) {
+void placePlots(const Quad& q, LandUse use, BuildingType building, BuildingType anchor, int corner, uint64_t seed, std::vector<Plot>& out) {
     det::Rng rng(seed);
     const Size size = sizeOf(building);
     Side sides[4];
@@ -69,7 +83,10 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, uint64_t seed
     // that run away from it.
     int64_t room[4];
     for (int i = 0; i < 4; ++i) room[i] = std::min(sides[(i + 1) % 4].len, sides[(i + 3) % 4].len);
+    const size_t first = out.size();
+    bool anchored = false;
     const auto finish = [&](Plot p, BuildingType b) {
+        if (anchored && touches(p, out[first], 20)) return;
         p.use = use, p.building = b, p.seed = rng.next();
         p.south = southSide(p.dirX, p.dirZ);
         if (use == LandUse::Mixed && b != BuildingType::Shophouse) p.use = LandUse::Residential;
@@ -80,6 +97,30 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, uint64_t seed
     // The inside angle at the start of a side, as cosine and sine.
     const auto cosAt = [&](int i) { return std::max<int64_t>(-dot(sides[(i + 3) % 4], sides[i]), 0); };
     const auto sinAt = [&](int i) { return cross(sides[(i + 3) % 4], sides[i]); };
+
+    // The anchor takes a corner on the busiest street, the longest of them,
+    // and the rows start clear of it. Only a mall may face a lesser street.
+    int64_t lead[4] = {}, tail[4] = {};
+    if (anchor != BuildingType::None) {
+        const Size own = sizeOf(anchor);
+        int order[4] = {0, 1, 2, 3};
+        std::ranges::stable_sort(order, [&](int a, int b) { return q.edge[a] != q.edge[b] ? q.edge[a] < q.edge[b] : sides[a].len > sides[b].len; });
+        const int i = order[corner / 2];
+        const int next = (i + 1) % 4, before = (i + 3) % 4;
+        const int64_t d = std::min<int64_t>(rng.range(own.minDepth, own.maxDepth), room[i] - 20);
+        const int64_t start = d * cosAt(i) / sinAt(i) + 10, end = sides[i].len - d * cosAt(next) / sinAt(next) - 10;
+        const int64_t width = std::min<int64_t>(rng.range(own.minWidth, own.maxWidth), end - start);
+        if (d >= own.least && width >= own.minWidth && (anchor == BuildingType::Mall || q.edge[i] == q.edge[order[0]])) {
+            const bool left = (q.edge[before] <= q.edge[next]) == (corner % 2 == 0);
+            Plot p = rectangle(sides[i], left ? start : end - width, width, d, uint8_t(Front | (left ? Left : Right)));
+            p.use = LandUse::Commercial, p.building = anchor, p.seed = rng.next();
+            p.south = southSide(p.dirX, p.dirZ);
+            out.push_back(p);
+            anchored = true;
+            if (left) lead[i] = start + width + 40, tail[before] = d + 40;
+            else tail[i] = sides[i].len - end + width + 40, lead[next] = d + 40;
+        }
+    }
 
     if (size.whole) {
         // One rectangle on the longest side, as deep as the block allows,
@@ -132,8 +173,8 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, uint64_t seed
         const int next = (i + 1) % 4, before = (i + 3) % 4;
         // The row starts and ends clear of the neighbouring sides, and by the
         // depth of their rows where those have the corner.
-        const int64_t start = ((takes[i] ? 0 : depth[before] * Unit) + d * cosAt(i)) / sinAt(i) + (takes[i] ? 0 : 10);
-        const int64_t end = sides[i].len - ((takes[next] ? depth[next] * Unit : 0) + d * cosAt(next)) / sinAt(next) - 10;
+        const int64_t start = std::max(lead[i], ((takes[i] ? 0 : depth[before] * Unit) + d * cosAt(i)) / sinAt(i) + (takes[i] ? 0 : 10));
+        const int64_t end = sides[i].len - std::max(tail[i], ((takes[next] ? depth[next] * Unit : 0) + d * cosAt(next)) / sinAt(next) + 10);
         const int64_t span = end - start;
         const BuildingType kind = fitting(onSide(i), span, d);
         if (kind == BuildingType::None) continue;
@@ -154,7 +195,7 @@ void placePlots(const Quad& q, LandUse use, BuildingType building, uint64_t seed
             const int64_t swing = (k + 1 < n && k % 2 == 0 && give > 0) ? rng.range(0, int32_t(give)) : 0;
             const int64_t width = k + 1 == n ? end - at : base + swing - (k % 2 == 1 ? carry : 0);
             carry = swing;
-            const uint8_t frontage = uint8_t(Front | (through ? Back : 0) | (k == 0 && takes[i] ? Left : 0) | (k == n - 1 && !takes[next] ? Right : 0));
+            const uint8_t frontage = uint8_t(Front | (through ? Back : 0) | (k == 0 && takes[i] && !lead[i] ? Left : 0) | (k == n - 1 && !takes[next] && !tail[i] ? Right : 0));
             finish(rectangle(sides[i], at, width, d, frontage), kind);
             at += width + fit.gap;
         }
@@ -200,8 +241,8 @@ bool Generator::terraced(Plot& p, uint8_t sides) {
     int32_t step = stepAround(p);
     if (step <= WallLimit) return true;
     const BuildingType b = p.building;
-    const int32_t narrowest = b == BuildingType::WalkUp ? 180 : b == BuildingType::Shophouse ? 45 : b == BuildingType::Tower || b == BuildingType::Warehouse ? 200 : 80;
-    const int32_t least = b == BuildingType::SelfBuilt ? 90 : b == BuildingType::Tower || b == BuildingType::Warehouse ? 200 : b == BuildingType::Office ? 180 : 100;
+    const urban::Size size = urban::sizeOf(b);
+    const int32_t narrowest = size.whole ? 80 : size.minWidth, least = size.whole ? 100 : size.least;
     const Plot first = p;
     for (const uint8_t side : {Back, Left, Right}) {
         if (!(sides & side)) continue;

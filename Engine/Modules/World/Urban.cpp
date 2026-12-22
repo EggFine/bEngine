@@ -31,15 +31,18 @@ enum Key : uint64_t { Split = 302, Zone, Public, Plots, Industry, Blocks };
 
 constexpr int64_t Hectare = 10000 * 100; // Square decimetres.
 
-struct Zoning { LandUse use; BuildingType building; };
+// `anchor` takes one plot at the best corner, `building` the rest.
+struct Zoning { LandUse use; BuildingType building; BuildingType anchor = BuildingType::None; };
 
 // What a block holds, from how central it is, whether it faces an arterial
 // and how industrial the area is.
 Zoning zone(Region r, int32_t centrality, bool arterial, int32_t industry, det::Rng& rng) {
     const bool core = centrality > fixed(3, 4), inner = centrality > fixed(2, 5);
+    // Filling stations stand by the roads out of towns, with houses behind.
+    const Zoning filling{LandUse::Residential, BuildingType::SelfBuilt, BuildingType::GasStation};
     switch (r) {
     case Region::NewCity:
-        if (core) return rng.chance(1, 3) ? Zoning{LandUse::Commercial, BuildingType::Mall} : Zoning{LandUse::Commercial, BuildingType::Office};
+        if (core) return {LandUse::Commercial, BuildingType::Office, rng.chance(1, 3) ? BuildingType::Mall : BuildingType::None};
         if (industry > fixed(1, 4) && !inner) return {LandUse::Industrial, rng.chance(1, 2) ? BuildingType::Factory : BuildingType::Warehouse};
         if (arterial && rng.chance(1, 3)) return {LandUse::Commercial, BuildingType::Office};
         return {LandUse::Residential, BuildingType::Tower};
@@ -51,11 +54,12 @@ Zoning zone(Region r, int32_t centrality, bool arterial, int32_t industry, det::
         return rng.chance(1, 5) ? Zoning{LandUse::Mixed, BuildingType::Shophouse} : Zoning{LandUse::Residential, BuildingType::WalkUp};
     case Region::Town:
         if (core || (arterial && inner)) return {LandUse::Mixed, BuildingType::Shophouse};
+        if (arterial && rng.chance(1, 24)) return filling;
         if (industry > fixed(3, 10)) return {LandUse::Industrial, BuildingType::Factory};
         return {LandUse::Residential, rng.chance(1, 5) ? BuildingType::WalkUp : BuildingType::SelfBuilt};
     default: // Suburb: workshops, warehouses and self-built houses along the roads out.
+        if (arterial && rng.chance(1, 10)) return filling;
         if (industry > 0) return {LandUse::Industrial, rng.chance(1, 2) ? BuildingType::Factory : BuildingType::Warehouse};
-        if (arterial && rng.chance(1, 8)) return {LandUse::Commercial, BuildingType::GasStation};
         return {LandUse::Residential, rng.chance(1, 3) ? BuildingType::WalkUp : BuildingType::SelfBuilt};
     }
 }
@@ -151,6 +155,7 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
             blocks[k] = second ? b : a;
             blocks.insert(blocks.begin() + std::ptrdiff_t(k) + 1, second ? a : b);
             zones.insert(zones.begin() + std::ptrdiff_t(k) + 1, zones[k]);
+            zones[k + 1].anchor = BuildingType::None; // Still one to the block.
         }
     };
     // Dry at the middle and halfway to every corner.
@@ -180,7 +185,7 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
         fit(k, 2 * Hectare, cell.cx - ox, cell.cz - oz);
         const LandmarkKind mark = region == Region::NewCity ? LandmarkKind::Tower : region == Region::Town ? LandmarkKind::Market : LandmarkKind::Plaza;
         zones[k] = mark == LandmarkKind::Tower ? Zoning{LandUse::Commercial, BuildingType::Office}
-                 : mark == LandmarkKind::Market ? Zoning{LandUse::Commercial, BuildingType::Mall}
+                 : mark == LandmarkKind::Market ? Zoning{LandUse::Mixed, BuildingType::Shophouse, BuildingType::Mall}
                                                 : Zoning{LandUse::Green, BuildingType::None};
         sb.landmarks.push_back({cell.cx, cell.cz, mark});
         break;
@@ -193,14 +198,27 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
     if (region == Region::OldCity || region == Region::Town) claim(1, 5, 0, Hectare / 2, {LandUse::Public, BuildingType::Temple}, LandmarkKind::Temple, true);
     if (region == Region::Town && sb.centrality > fixed(1, 2)) claim(1, 2, 0, 3 * Hectare / 10, {LandUse::Public, BuildingType::None}, LandmarkKind::WaterTower, true);
 
+    // A filling station needs little ground: the end of the block on the
+    // arterial, where the longest of those sides starts.
+    for (size_t k = 0; k < blocks.size(); ++k) {
+        if (zones[k].anchor != BuildingType::GasStation) continue;
+        const Quad& q = blocks[k];
+        int side = -1;
+        for (int e = 0; e < 4; ++e)
+            if (q.edge[e] == StreetKind::Arterial && (side < 0 || q.length(e) > q.length(side))) side = e;
+        if (side < 0) continue;
+        fit(k, 9 * Hectare / 10, (4 * q.x[side] + q.x[0] + q.x[1] + q.x[2] + q.x[3]) / 8, (4 * q.z[side] + q.z[0] + q.z[1] + q.z[2] + q.z[3]) / 8);
+    }
+
     // Alleys through dense blocks and lanes between the towers of an estate.
     std::vector<Quad> leaves;
     std::vector<Zoning> leafZones;
     std::vector<uint64_t> leafBlocks; // Leaves of one block share its number.
     for (size_t k = 0; k < blocks.size(); ++k) {
         const Zoning z = zones[k];
-        const bool lanes = z.building == BuildingType::Tower || z.building == BuildingType::WalkUp || z.building == BuildingType::Shophouse ||
-                           z.building == BuildingType::SelfBuilt;
+        // A mall or a filling station needs the block in one piece.
+        const bool lanes = z.anchor == BuildingType::None && (z.building == BuildingType::Tower || z.building == BuildingType::WalkUp ||
+                                                              z.building == BuildingType::Shophouse || z.building == BuildingType::SelfBuilt);
         const size_t before = leaves.size();
         if (lanes)
             urban::subdivide(blocks[k], look, split, leaves, alleys);
@@ -224,12 +242,7 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
         for (int e = 0; e < 4; ++e) b.x[size_t(e)] = q.x[e] + ox, b.z[size_t(e)] = q.z[e] + oz, b.edge[size_t(e)] = q.edge[e];
         b.use = leafZones[k].use;
         std::vector<Plot> plots;
-        if (urban::inset(q, by, inner)) {
-            const uint64_t seed = det::child(det::child(det::child(seed_, Plots), i, j), k);
-            urban::placePlots(inner, leafZones[k].use, leafZones[k].building, seed, plots);
-            if (plots.empty()) urban::placePlots(inner, b.use = LandUse::Green, BuildingType::None, seed, plots); // Too small to build on: a pocket garden.
-        }
-        sb.blocks.push_back(b);
+        const bool room = urban::inset(q, by, inner);
         // The sides of a plot that lie right on a street: slanted blocks
         // leave some of those in `frontage` further back. Shops need more
         // than an alley.
@@ -249,12 +262,36 @@ const Superblock& Generator::superblock(int64_t i, int64_t j) {
             }
             return sides;
         };
-        for (Plot& p : plots) {
+        const auto stands = [&](Plot& p) {
             p.gx += ox, p.gz += oz;
             p.block = leafBlocks[k];
-            if (!plotFits(p) || (p.use != LandUse::Green && (!terraced(p, onStreet(p)) || !plotFits(p)))) continue;
-            sb.plots.push_back(p);
+            return plotFits(p) && (p.use == LandUse::Green || (terraced(p, onStreet(p)) && plotFits(p)));
+        };
+        if (room) {
+            const uint64_t seed = det::child(det::child(det::child(seed_, Plots), i, j), k);
+            const Zoning& z = leafZones[k];
+            // The anchor goes to the first corner where the ground bears it,
+            // or the block does without.
+            bool anchored = false;
+            for (int corner = 0; z.anchor != BuildingType::None && corner < urban::Corners && !anchored; ++corner) {
+                plots.clear();
+                urban::placePlots(inner, z.use, z.building, z.anchor, corner, seed, plots);
+                Plot first = plots.empty() ? Plot{} : plots.front();
+                anchored = first.building == z.anchor && stands(first);
+            }
+            if (!anchored) plots.clear(), urban::placePlots(inner, z.use, z.building, BuildingType::None, 0, seed, plots);
+            if (plots.empty()) urban::placePlots(inner, b.use = LandUse::Green, BuildingType::None, BuildingType::None, 0, seed, plots); // Too small to build on: a pocket garden.
         }
+        sb.blocks.push_back(b);
+        for (Plot& p : plots)
+            if (stands(p)) sb.plots.push_back(p);
+    }
+
+    // The market is marked where its hall stands.
+    for (Landmark& l : sb.landmarks) {
+        if (l.kind != LandmarkKind::Market) continue;
+        const auto hall = std::ranges::find(sb.plots, BuildingType::Mall, &Plot::building);
+        if (hall != sb.plots.end()) l.gx = hall->gx, l.gz = hall->gz;
     }
 
     const auto street = [&](int64_t ax, int64_t az, int64_t bx, int64_t bz, StreetKind kind, int32_t width) {

@@ -25,9 +25,13 @@ struct Quad {
 };
 
 // Lays plots along the inside of a block whose sides are streets of the
-// given widths. `use` and `building` say what the block holds; `rng` decides
-// widths. Plots come back in local decimetres.
-void placePlots(const Quad& inner, LandUse use, BuildingType building, uint64_t seed, std::vector<Plot>& out);
+// given widths. `use` and `building` say what the block holds, and `anchor`
+// what stands at a corner before the rest fills up around it, such as a
+// filling station or a mall: the best of the eight ends of its sides, or the
+// next best ones for a higher `corner`. It comes first of the plots, or is
+// missing where it has no room. Plots come back in local decimetres.
+inline constexpr int Corners = 8;
+void placePlots(const Quad& inner, LandUse use, BuildingType building, BuildingType anchor, int corner, uint64_t seed, std::vector<Plot>& out);
 
 constexpr int64_t lerp64(int64_t a, int64_t b, int32_t t) { return a + (b - a) * t / (1 << 16); }
 

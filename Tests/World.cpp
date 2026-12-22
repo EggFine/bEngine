@@ -23,7 +23,7 @@ struct Digest {
     uint64_t value = 0;
     void add(uint64_t v) { value = be::det::hash(value ^ v); }
 };
-Digest cityPlots; // Every plot `urban` looks at, hillsides included.
+Digest cityPlots, suburbPlots; // Every plot `urban` and `suburbs` look at, hillsides included.
 
 ChunkPos randomChunk(be::det::Rng& rng) {
     // Near the origin, and far out where 32-bit decimetre positions would overflow.
@@ -536,6 +536,7 @@ void urban() {
                         if (p.building == BuildingType::WalkUp) check(p.width >= 180 && p.depth >= 100, "A plot is too small for walk-up flats");
                         if (p.building == BuildingType::Shophouse) check(p.width >= 45 && p.depth >= 100, "A plot is too shallow for a shophouse");
                         if (p.building == BuildingType::SelfBuilt) check(p.width >= 80 && p.depth >= 90, "A plot is too small for a self-built house");
+                        if (p.building == BuildingType::Mall) check(p.width <= 1100 && p.depth <= 800, "A mall takes too much ground");
                         check(p.block != 0, "A plot has no block number");
                         ++perBlock[p.block];
                         shopWide = std::max<int64_t>(shopWide, p.building == BuildingType::Shophouse ? p.width : 0);
@@ -622,6 +623,35 @@ void urban() {
         check(sa.size() == sb.size(), "A chunk has different streets alone");
         for (size_t k = 0; k < sa.size(); ++k) check(*sa[k] == *sb[k], "A street differs when generated alone");
     }
+}
+
+// Around cities: filling stations and works are plots of their own size, not
+// whole blocks.
+void suburbs() {
+    Generator g(Seed);
+    std::vector<int64_t> wide[2], deep[2];
+    int64_t cells = 0;
+    for (const Settlement* place : placesOf(g, Region::NewCity, SettlementKind::City, 2)) {
+        const int64_t ci = be::world::floorDiv(place->gx, SuperblockSize), cj = be::world::floorDiv(place->gz, SuperblockSize);
+        for (int64_t j = cj - 14; j <= cj + 14; j += 2)
+            for (int64_t i = ci - 14; i <= ci + 14; i += 2) {
+                const Superblock& sb = g.superblock(i, j);
+                if (!sb.built || Region(sb.region) != Region::Suburb) continue;
+                ++cells;
+                for (const Plot& p : sb.plots) {
+                    suburbPlots.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
+                    suburbPlots.add(uint64_t(uint32_t(p.dirX)) << 32 | uint32_t(p.depth) << 8 | uint32_t(p.building));
+                    if (p.building != BuildingType::GasStation && p.building != BuildingType::Factory) continue;
+                    const size_t k = p.building == BuildingType::Factory;
+                    wide[k].push_back(p.width), deep[k].push_back(p.depth);
+                }
+            }
+    }
+    std::printf("Suburbs over %lld superblocks: %zu filling stations of %.1f by %.1f m, %zu works of %.1f by %.1f m (medians)\n", (long long)cells, wide[0].size(),
+                double(median(wide[0])) / 10, double(median(deep[0])) / 10, wide[1].size(), double(median(wide[1])) / 10, double(median(deep[1])) / 10);
+    check(!wide[0].empty() && !wide[1].empty(), "Suburbs without filling stations or works");
+    check(std::ranges::max(wide[0]) <= 500 && std::ranges::max(deep[0]) <= 500, "A filling station takes too much ground");
+    check(std::ranges::max(wide[1]) <= 1400 && std::ranges::max(deep[1]) <= 1100, "A factory takes too much ground");
 }
 
 void villages() {
@@ -732,10 +762,10 @@ void determinism() {
     for (int64_t j = -20; j < 20; ++j)
         for (int64_t i = -20; i < 20; ++i)
             for (const Pond& p : g.ponds(i, j)) d.add(uint64_t(p.x[0]) ^ uint64_t(p.z[2]) << 24 ^ uint64_t(uint32_t(p.level)) << 40);
-    check(cityPlots.value != 0, "The city plots were not looked at");
-    d.add(cityPlots.value);
+    check(cityPlots.value != 0 && suburbPlots.value != 0, "The plots of cities and suburbs were not looked at");
+    d.add(cityPlots.value), d.add(suburbPlots.value);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x650fea4d00594c62ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0xf590e2bafa3ff193ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
@@ -771,9 +801,16 @@ void timing() {
 int main() {
     try {
         check(be::world::generatorVersion() == GeneratorVersion, "Version");
-        const auto timed = [](const char* what, void (*run)()) {
+        // One part that fails does not hide what the others find.
+        int failed = 0;
+        const auto timed = [&](const char* what, void (*run)()) {
             const auto start = std::chrono::steady_clock::now();
-            run();
+            try {
+                run();
+            } catch (const std::exception& e) {
+                std::printf("FAIL %s: %s\n", what, e.what());
+                ++failed;
+            }
             std::printf("  [%s %.1f s]\n", what, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
         };
         timed("stitching", stitching);
@@ -782,9 +819,11 @@ int main() {
         timed("rivers", rivers);
         timed("links", links);
         timed("urban", urban);
+        timed("suburbs", suburbs);
         timed("villages", villages);
         timed("timing", timing);
         timed("determinism", determinism);
+        if (failed) return 1;
         std::printf("World stitching, statistics and determinism passed.\n");
         return 0;
     } catch (const std::exception& e) {
