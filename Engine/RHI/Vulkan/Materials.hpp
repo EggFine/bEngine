@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RHI/Vulkan/RollingShadow.hpp"
 #include "RHI/Vulkan/Swapchain.hpp"
 #include "RHI/Vulkan/Atmosphere.hpp"
 #include "RHI/Vulkan/Textures.hpp"
@@ -44,10 +45,8 @@ struct Materials final {
     // Takes over another set's added textures and materials, when the scene's
     // materials are rebuilt with the same mesh. Only between frames, idle.
     void adopt(Materials& old);
-    // Static casters changed: rebuild the near cache over the next frames,
-    // keeping the ready slot until then.
-    void invalidateNear();
     void update(uint32_t frame, const SceneView&,const TemporalFrame&,bool shadowRays,bool reflectionRays);
+    void resetShadows();
     Atmosphere atmosphere;
     static constexpr uint32_t mirrorWidth=1536,mirrorHeight=864;
     uint32_t mirrorLevels=1;
@@ -59,50 +58,21 @@ struct Materials final {
     float radius{};
     bool panorama{};
     static constexpr uint32_t shadowSize = 4096;
+    // Scenes of a bounded size have one map for all casters that stay put and
+    // one with the same bounds for those that move. Around a camera in a large
+    // scene there are three cascades of rolling maps. The near one leaves the
+    // casters that move to a map drawn anew each frame, and the distant one
+    // shows plants at rest.
+    std::unique_ptr<ImageResource> shadow, movingShadow; // With cascades the near one's, and null.
     uint32_t dynamicSize=2048;
-    float nearRadius{};
-    glm::mat4 lightMatrix{1},closeMatrix{1};
-    // Near cascade cache. Static casters are drawn into one of two slots, spread
-    // over NearSteps frames, whenever the focus drifts or the sun steps. Each
-    // frame the moving map starts as a copy of the ready slot and then adds the
-    // animated casters, so a frame never redraws the whole near cascade.
-    static constexpr uint32_t NearSteps=4;
-    struct NearSlot {
-        glm::mat4 matrix{1};
-        glm::vec2 center{}; // Light-space XY of the window centre.
-        float depth{};      // Light-space depth of the focus, camera-centred maps only.
-        float hour=-1;
-        uint32_t variant{};
-    };
-    std::array<NearSlot,2> nearSlots{};
-    std::array<std::unique_ptr<ImageResource>,2> nearStatic;
-    int nearActive=-1, nearBuilding=-1, nearSource=-1; // Slot indices, -1 for none.
-    uint32_t nearStep=0, nearChunks=0; // Chunks recorded so far and to record this frame.
-    float nearMargin{}, nearCover{};   // Metres the focus may drift; window half size.
-    void nearRecorded();
-    // Camera-centred distant map. The map in `shadow` is sampled while the
-    // next is drawn into `farTarget` over FarSteps frames, then copied in.
-    // A rebuild starts when the focus drifts, the sun steps or the variant
-    // changes; after a camera cut it happens at once.
-    float farRadius{};    // Zero: the distant map covers the mesh's bounds.
-    float shadowRadius{}; // Half width of the distant map, metres.
-    static constexpr uint32_t FarSteps=8;
-    struct FarSlot {
-        glm::mat4 matrix{1};
-        glm::vec2 center{}; // Light-space XY of the window, metres.
-        float depth{}, hour=-1;
-        uint32_t variant{};
-    };
-    FarSlot farSlot, farNext;
-    bool farReady{}, farBuilding{};
-    uint32_t farStep=0, farChunks=0;
-    std::unique_ptr<ImageResource> farTarget;
-    void farRecorded();
-    void resetFar() { farReady=farBuilding=false; farStep=farChunks=0; }
-    [[nodiscard]] bool farFinishing() const { return farBuilding && farStep+farChunks>=FarSteps; }
-    float farHour{};
-    std::unique_ptr<ImageResource> shadow, movingShadow;
-    vk::UniqueSampler shadowSampler;
+    static constexpr float MiddleRadius=56;
+    static constexpr uint32_t NearSize=3072, MiddleSize=2048, NearSteps=8, MiddleSteps=6, FarSteps=32;
+    float nearRadius{};   // Metres to each side of the near maps. Zero: no cascades.
+    float shadowRadius{}; // The same of the farthest map. The depth of all of them follows from it.
+    std::unique_ptr<RollingShadow> nearby, middle, distant;
+    glm::mat4 lightMatrix{1},closeMatrix{1}; // The map of the whole scene, and of the casters that move.
+    float steppedHour{}; // The solar hour in steps too small to see, for work redone when it changes.
+    vk::UniqueSampler shadowSampler, depthSampler; // Comparing, and plain.
     std::unique_ptr<DeviceTable> surfaces; // Material parameters: the mesh's, then added ones.
     std::vector<std::unique_ptr<ImageResource>> images;
     std::vector<vk::UniqueSampler> samplers;

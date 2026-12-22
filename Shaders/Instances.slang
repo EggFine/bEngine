@@ -45,7 +45,7 @@ struct Cluster
 struct Range { uint first, count, start, pad; }; // Slots, and the first candidate in the group.
 static const uint MainView = 0, Reflection = 1, Shadow = 2;
 // Shadow tests.
-static const uint MatchAnimation = 1, Moving = 2, SkipOpaque = 4, Window = 8, Rects = 16, Reach = 32, SunLevels = 64;
+static const uint MatchAnimation = 1, Moving = 2, SkipOpaque = 4, Window = 8, Reach = 16;
 struct Group
 {
     uint kind, flags, rangeFirst, rangeCount;
@@ -55,11 +55,10 @@ struct Group
     float4 planes[6];
     float4 depthRow;   // The view-projection row giving clip w, for level of detail.
     float4 lod;        // Pixels per unit at unit depth, near plane, pixel error, mode: 0 off, 1 with hysteresis, 2 camera cut.
-    float4 window;     // Light-space scale of the window test, of the rectangle test, rectangle count.
+    float4 window;     // Light-space scale of the window test, largest error of a level for casters that stay put and that move.
     float4 travel;     // The direction light travels, for shadow reach.
     float4x4 light;
     float4 receiverPlanes[18];
-    float4 rects[8];   // Light-space minimum and maximum.
 };
 static const uint SlotOrder = 0, NearestFirst = 1, FarthestFirst = 2;
 struct Output
@@ -310,22 +309,14 @@ void classifyMain(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
         const float2 at = drawn ? mul(groups[g].light, float4(c,1)).xy : 0;
         if (drawn && placed && (flags & Window) != 0)
             drawn = all(abs(at) <= 1 + (inst.radius+.42)*groups[g].window.x);
-        if (drawn && (flags & Rects) != 0)
-        {
-            const float r = (inst.radius+.42)*groups[g].window.y;
-            const float4 q = float4(at-r, at+r);
-            bool over = false;
-            for (uint k = 0; k < uint(groups[g].window.z); ++k)
-            {
-                const float4 b = groups[g].rects[k];
-                over = over || (q.x <= b.z && q.z >= b.x && q.y <= b.w && q.w >= b.y);
-            }
-            drawn = over;
-        }
         if (drawn && placed && (flags & Reach) != 0) drawn = shadowReaches(g, c, inst.radius+.42);
-        // The district covers hundreds of metres in one shadow atlas, so
-        // sub-texel foliage details need not be rasterized at full detail.
-        if (drawn && placed && (flags & SunLevels) != 0 && geometries[inst.geometry].levels[1].count != 0 && inst.error0 < .035) level = 1;
+        // Detail finer than the map's texels need not be drawn, as in shadowLevel.
+        if (drawn && placed)
+        {
+            const float limit = (mat & Animated) != 0 ? groups[g].window.z : groups[g].window.y;
+            const float errors[3] = {inst.error0, inst.error1, inst.error2};
+            for (uint k = 0; k < 3 && errors[k] < limit && geometries[inst.geometry].levels[k+1].count != 0; ++k) level = k+1;
+        }
         writeInOrder(outs.x, local, valid, drawn, slot, inst.geometry, level);
     }
 }

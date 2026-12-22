@@ -3,6 +3,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <array>
+#include <optional>
 #include <span>
 #include "Environment/Weather.hpp"
 
@@ -41,6 +42,9 @@ struct SceneView {
     bool showMotion{};
     std::span<const PointLight> lights{};
     glm::vec4 surfaceParams{};
+    // Surface parameters for the distant shadow map, which takes about half a
+    // second to draw. Plants that sway belong at rest there. Unset: the same.
+    std::optional<glm::vec4> distantParams{};
     glm::vec4 postParams{};
     glm::vec4 previewRect{},previewSource{}; // Normalized destination and source for a live scene detail.
     float lodPixelError = 1.f; // Zero forces original geometry. Measured at output resolution.

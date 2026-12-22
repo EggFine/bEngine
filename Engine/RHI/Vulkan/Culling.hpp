@@ -24,7 +24,7 @@ public:
     enum Kind : uint32_t { MainView, Reflection, Shadow };
     enum Order : uint32_t { SlotOrder, NearestFirst, FarthestFirst };
     // Shadow tests, as in Instances.slang.
-    enum Test : uint32_t { MatchAnimation=1, Moving=2, SkipOpaque=4, Window=8, Rects=16, Reach=32, SunLevels=64 };
+    enum Test : uint32_t { MatchAnimation=1, Moving=2, SkipOpaque=4, Window=8, Reach=16 };
     struct Group { // Matches Group in Instances.slang (std430).
         uint32_t kind{}, flags{}, rangeFirst{}, rangeCount{};
         uint32_t candidateStart{}, candidates{}, variant{}, receivers{};
@@ -34,9 +34,8 @@ public:
         glm::vec4 depthRow{}, lod{}, window{}, travel{};
         glm::mat4 light{1};
         std::array<glm::vec4,18> receiverPlanes{};
-        std::array<glm::vec4,8> rects{};
     };
-    static_assert(sizeof(Group)==704);
+    static_assert(sizeof(Group)==576);
     struct Output { // Matches Output in Instances.slang.
         uint32_t kind, element, size, candidates;
         uint32_t region, capacity, sorted, sortBase;

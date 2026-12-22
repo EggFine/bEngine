@@ -261,7 +261,10 @@ void PartStore::segment(uint32_t first, uint32_t count, uint32_t chunk, std::vec
             } else s.flags|=Unbounded;
             if (casts(p,m)) {
                 s.flags|=(m&Animated)?AnimatedCasters:StaticCasters;
-                if (!(m&Animated)) s.casterTriangles+=p.indexCount/3;
+                // About the level the maps of the sun draw.
+                uint32_t n=p.indexCount;
+                if (p.drawDistance>0) for (const auto& l : p.lods) if (l.indexCount&&l.error<.055f) n=l.indexCount;
+                s.casterTriangles+=n/3;
             }
             if (m&Reflectable) s.flags|=Reflectables;
         }

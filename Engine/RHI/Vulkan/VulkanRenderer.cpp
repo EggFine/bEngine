@@ -131,8 +131,8 @@ std::vector<uint32_t> materialFlags(const Mesh& mesh){
 }
 
 // Names for the GPU outputs, so each keeps its command region size across frames.
-enum Role : uint32_t { RoleMain,RolePrepass,RoleCoverage,RoleBlend,RoleMirror,RoleMirror2,RoleFarStep,RoleFarClears,RoleFarAdds,
-                       RoleSunClears,RoleSunAdds,RoleSunAll,RoleMovingAll,RoleNearStep,RoleNearMoving };
+enum Role : uint32_t { RoleMain,RolePrepass,RoleCoverage,RoleBlend,RoleMirror,RoleMirror2,
+                       RoleSunAll,RoleMovingAll,RoleMiddle,RoleDistant,RoleNearby,RoleNear };
 
 } // namespace
 
@@ -144,6 +144,7 @@ struct Renderer::Impl {
     std::unique_ptr<vulkan::RayScene> rays;
     std::unique_ptr<vulkan::Materials> materials;
     bool shadowReady{};
+    bool sunStale{}; // Parts came or went since the whole scene's map was drawn.
     float lastSunHour{};
     float lastShadowTime{};
     glm::vec4 lastSurface{};
@@ -170,7 +171,7 @@ struct Renderer::Impl {
     struct Outputs {
         uint32_t main=~0u,prepass=~0u,coverage=~0u,blend=~0u;
         std::array<uint32_t,2> mirror{~0u,~0u};
-        uint32_t farStep=~0u,farClears=~0u,farAdds=~0u,sunClears=~0u,sunAdds=~0u,sunAll=~0u,movingAll=~0u,nearStep=~0u,nearMoving=~0u;
+        uint32_t sunAll=~0u,movingAll=~0u,middle=~0u,distant=~0u,nearby=~0u,near=~0u;
     } outs;
     // GPU culling writes the instance counts of indirect commands, so it needs
     // indirect first instance, a material scene and single-sample depth.
@@ -205,47 +206,14 @@ struct Renderer::Impl {
     }
     void adoptScene(std::unique_ptr<vulkan::PartStore> next){
         store=std::move(next);
-        sunPatches.clear();
-        farPatches.clear();
-        farList.clear();nearList.clear();farSegments.clear();nearSegments.clear();
+        for(auto* c:{&nearCasters,&middleCasters,&distantCasters})*c={c->mask};
     }
-    // Chunk parts came or went. The near cache rebuilds only when they touch
-    // its window; the distant map is patched where they are.
-    void sceneChanged(uint32_t chunk,std::pair<uint32_t,uint32_t> slots,bool added){
-        bool near=false;
-        glm::vec4 area(1e9f,1e9f,-1e9f,-1e9f),farArea=area;
-        for(uint32_t s=slots.first;s<slots.first+slots.second;++s){
-            const auto& p=store->part(s);
-            if(materials->nearRadius>0&&!near)
-                for(const int k:{materials->nearActive,materials->nearBuilding})
-                    if(k>=0&&insideNear(p,materials->nearSlots[size_t(k)].matrix)){near=true;break;}
-            if(added){
-                sunPatches.adds.push_back(s);
-                if(materials->farBuilding)farPatches.adds.push_back(s);
-            } else{
-                const auto r=sunRect(p,materials->lightMatrix);
-                area={glm::min(glm::vec2(area),glm::vec2(r)),glm::max(glm::vec2(area.z,area.w),glm::vec2(r.z,r.w))};
-                if(materials->farBuilding){
-                    const auto q=sunRect(p,materials->farNext.matrix);
-                    farArea={glm::min(glm::vec2(farArea),glm::vec2(q)),glm::max(glm::vec2(farArea.z,farArea.w),glm::vec2(q.z,q.w))};
-                }
-            }
-        }
-        if(added&&slots.second){
-            sunPatches.chunks.push_back(chunk);
-            if(materials->farBuilding)farPatches.chunks.push_back(chunk);
-        }
-        // Only the part of a rectangle inside the map needs clearing, and so
-        // only casters over that part draw again. Changes outside it need none.
-        const auto inside=[](glm::vec4 r){
-            r={glm::max(glm::vec2(r),glm::vec2(-1)),glm::min(glm::vec2(r.z,r.w),glm::vec2(1))};
-            return std::pair{r,r.x<r.z&&r.y<r.w};
-        };
-        if(!added&&slots.second){
-            if(const auto [r,any]=inside(area);any)sunPatches.clears.push_back(r);
-            if(const auto [r,any]=inside(farArea);any&&materials->farBuilding)farPatches.clears.push_back(r);
-        }
-        if(near)materials->invalidateNear();
+    // A chunk came. The rolling maps under way take it in at the end, so where
+    // it replaced one that is gone neither is missing. A chunk that left stays
+    // in them until the next ones, within a second.
+    void sceneChanged(uint32_t added){
+        for(auto* c:{&nearCasters,&middleCasters,&distantCasters})c->added.push_back(added);
+        sunStale=true;
     }
     void checkMaterials(std::span<const DrawRange> parts) const{
         for(const auto& p:parts)
@@ -255,7 +223,7 @@ struct Renderer::Impl {
         if(!materials||!store->streaming())throw std::logic_error("Renderer has no room for streamed parts");
         checkMaterials(parts);
         const auto id=store->add(parts);
-        sceneChanged(id,store->slotsOf(id),true);
+        sceneChanged(id);
         return id;
     }
     GeometryPlace addGeometry(const GeometryUpload& g){
@@ -273,7 +241,7 @@ struct Renderer::Impl {
         uint32_t id;
         try{ id=store->add(placed,at.id); }
         catch(...){ store->removeGeometry(at.id,frameCount); throw; }
-        sceneChanged(id,store->slotsOf(id),true);
+        sceneChanged(id);
         return id;
     }
     vulkan::Materials& sceneMaterials() const{
@@ -292,9 +260,8 @@ struct Renderer::Impl {
     }
     void removeChunk(uint32_t id){
         if(!store->hasChunk(id))throw std::invalid_argument("Unknown chunk");
-        const auto slots=store->slotsOf(id);
-        sceneChanged(id,slots,false);
         store->remove(id,frameCount);
+        sunStale=true;
     }
     std::array<Frame, vulkan::FramesInFlight> frames;
     uint32_t current{};
@@ -643,22 +610,23 @@ struct Renderer::Impl {
         return true;
     }
 
-    void beginShadow(vk::CommandBuffer cmd,vk::ImageView view,uint32_t dim,bool clear,const glm::mat4& light,const SceneView& scene){
+    void beginShadow(vk::CommandBuffer cmd,vk::Pipeline pass,vk::ImageView view,uint32_t dim,bool clear,const glm::mat4& light,
+                     const glm::vec4& params,const glm::vec4& eyeTime){
         vk::RenderingAttachmentInfo depth;
         depth.imageView = view;
         depth.imageLayout = Layout::eDepthStencilAttachmentOptimal;
         depth.loadOp = clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad;
         depth.storeOp = vk::AttachmentStoreOp::eStore;
         depth.clearValue.depthStencil = vk::ClearDepthStencilValue(1.0f,0);
-        vk::RenderingInfo pass;
-        pass.renderArea = vk::Rect2D({0,0},{dim,dim});
-        pass.layerCount = 1;
-        pass.pDepthAttachment = &depth;
-        cmd.beginRendering(pass);
+        vk::RenderingInfo info;
+        info.renderArea = vk::Rect2D({0,0},{dim,dim});
+        info.layerCount = 1;
+        info.pDepthAttachment = &depth;
+        cmd.beginRendering(info);
         cmd.setViewport(0,vk::Viewport(0,0,float(dim),float(dim),0,1));
-        cmd.setScissor(0,pass.renderArea);
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline->shadow);
-        const vulkan::Push push{light,scene.surfaceParams,glm::vec4(scene.eye,scene.seconds),{}};
+        cmd.setScissor(0,info.renderArea);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,pass);
+        const vulkan::Push push{light,params,eyeTime,{}};
         cmd.pushConstants(*pipeline->layout,vulkan::ShaderStages,0,sizeof(push),&push);
     }
     uint32_t materialOf(const DrawRange& part) const {return store->materialFlags(part.material);}
@@ -669,179 +637,113 @@ struct Renderer::Impl {
     }
     bool animatedPart(const DrawRange& part) const {return (materialOf(part)&vulkan::PartStore::Animated)!=0;}
 
+    // For the maps of the whole scene. Rays stand in for the solid casters that stay put.
     bool sunCaster(size_t i,const SceneView& view,bool moving) const {
         const auto& part=store->part(i);
-        if(!caster(part,view))return false;
-        const bool near=materials->nearRadius>0;
-        // With a near cascade the distant map keeps animated casters, frozen.
-        if(!near&&animatedPart(part)!=moving)return false;
-        return moving||!(rays&&shadowRays&&!near&&(materialOf(part)&vulkan::PartStore::AlphaBits)==uint32_t(AlphaMode::Opaque));
+        if(!caster(part,view)||animatedPart(part)!=moving)return false;
+        return moving||!(rays&&shadowRays&&(materialOf(part)&vulkan::PartStore::AlphaBits)==uint32_t(AlphaMode::Opaque));
     }
-    void addSun(size_t i){
+    // Detail finer than a map's texels need not be drawn: the largest error of
+    // a level of detail, in metres, for casters that stay put and that move.
+    // Leaves are the ones that move, and forgive more.
+    using Limits=glm::vec2;
+    static Limits limits(const vulkan::RollingShadow& map){return {map.texel(),1.6f*map.texel()};}
+    Limits nearLimits() const {const float texel=materials->nearby->texel();return {texel,3.f*texel};}
+    static constexpr Limits SceneLimits{.035f,.035f};
+    void addCaster(size_t i,Limits limits){
         const auto& part=store->part(i);
-        // The district covers hundreds of metres in one shadow atlas.
-        // Sub-texel foliage details need not be rasterized at LOD0.
-        if(part.drawDistance>0 && part.lods[0].indexCount && part.lods[0].error<.035f)
-            add(part.lods[0].indexCount,store->lodBase()+part.lods[0].firstIndex,i);
-        else add(part.indexCount,part.firstIndex,i);
+        uint32_t first=part.firstIndex,count=part.indexCount;
+        if(part.drawDistance>0)
+            for(const auto& l:part.lods){
+                if(!l.indexCount||!(l.error<(animatedPart(part)?limits.y:limits.x)))break;
+                first=store->lodBase()+l.firstIndex;
+                count=l.indexCount;
+            }
+        add(count,first,i);
     }
-    // Chunk changes since the distant map was drawn whole: parts to add, and
-    // light-space rectangles (NDC min and max) to clear and draw again where
-    // parts left. Patching costs what changed, not the whole scene. A map being
-    // rebuilt over several frames keeps lists of its own, in its own frame.
-    // `chunks` names the added chunks, for GPU-driven frames.
-    struct Patches {
-        std::vector<uint32_t> adds, chunks;
-        std::vector<glm::vec4> clears;
-        bool empty() const { return adds.empty()&&clears.empty(); }
-        void clear() { adds.clear(); chunks.clear(); clears.clear(); }
+    // The casters of a rolling map, chosen when its drawing starts: segments
+    // with their chunk, so a removed chunk is skipped, split into shares of
+    // about equal triangle counts, and the chunks that came since.
+    static constexpr uint32_t AnyCasters=vulkan::PartStore::StaticCasters|vulkan::PartStore::AnimatedCasters;
+    struct Casters {
+        uint32_t mask=AnyCasters;
+        std::vector<std::pair<uint32_t,uint32_t>> segments{};
+        std::vector<size_t> bounds{};
+        std::vector<uint32_t> added{};
     };
-    Patches sunPatches, farPatches;
-    glm::vec4 sunRect(const DrawRange& p,const glm::mat4& matrix) const {
-        const glm::vec2 c=matrix*glm::vec4(p.center,1);
-        const float r=(p.radius+.42f)/materials->shadowRadius;
-        return {c-r,c+r};
+    Casters nearCasters{vulkan::PartStore::StaticCasters}, middleCasters, distantCasters;
+    static bool overWindow(const Segment& s,const glm::mat4& light){
+        return (s.flags&vulkan::PartStore::Unbounded)||overlaps(lightBounds(s,light),UnitSquare);
     }
-    // Inside a shadow pass drawn with `matrix`. GPU-driven frames draw the
-    // planned outputs for the cleared rectangles and the added chunks.
-    void drawPatches(vk::CommandBuffer cmd,const SceneView& view,const Patches& patches,const glm::mat4& matrix,
-                     uint32_t clearsOut,uint32_t addsOut){
-        constexpr auto dim=vulkan::Materials::shadowSize;
-        std::vector<vk::ClearRect> areas;
-        for(const auto& r:patches.clears){
-            const auto lo=glm::clamp((glm::vec2(r.x,r.y)*.5f+.5f)*float(dim),glm::vec2(0),glm::vec2(float(dim)));
-            const auto hi=glm::clamp((glm::vec2(r.z,r.w)*.5f+.5f)*float(dim),glm::vec2(0),glm::vec2(float(dim)));
-            const vk::Rect2D area({int32_t(lo.x),int32_t(lo.y)},{uint32_t(std::ceil(hi.x))-uint32_t(lo.x),uint32_t(std::ceil(hi.y))-uint32_t(lo.y)});
-            if(area.extent.width&&area.extent.height)areas.emplace_back(area,0,1);
+    void chooseCasters(const vulkan::RollingShadow& map,Casters& c){
+        if(map.step())return;
+        c.segments.clear();
+        c.added.clear();
+        size_t total=0;
+        const auto& all=store->segments();
+        for(const auto i:store->inSlotOrder()){
+            const auto& s=all[i];
+            if(!(s.flags&c.mask)||!overWindow(s,map.target().matrix))continue;
+            c.segments.emplace_back(i,s.chunk);
+            total+=s.casterTriangles;
         }
-        if(!areas.empty()){
-            const vk::ClearAttachment clear(vk::ImageAspectFlagBits::eDepth,0,vk::ClearDepthStencilValue(1.f,0));
-            cmd.clearAttachments(clear,areas);
+        c.bounds.assign(1,0);
+        for(size_t j=0,sum=0;c.bounds.size()<map.steps;c.bounds.push_back(j))
+            while(j<c.segments.size()&&sum<total*c.bounds.size()/map.steps)sum+=all[c.segments[j++].first].casterTriangles;
+        c.bounds.push_back(c.segments.size());
+    }
+    // The segments this frame draws into a rolling map.
+    template<class Each> void share(const vulkan::RollingShadow& map,const Casters& c,Each each) const {
+        const auto& all=store->segments();
+        for(size_t j=c.bounds[map.step()];j<c.bounds[map.step()+map.share()];++j){
+            const auto& s=all[c.segments[j].first];
+            if(s.alive&&s.chunk==c.segments[j].second)each(s);
         }
-        if(driven){
-            drawOutput(cmd,clearsOut);
-            drawOutput(cmd,addsOut);
-            return;
+        if(!map.finishing())return;
+        for(const auto chunk:c.added){
+            if(!store->hasChunk(chunk))continue;
+            for(const auto i:store->segmentsOf(chunk))
+                if((all[i].flags&c.mask)&&overWindow(all[i],map.target().matrix))each(all[i]);
         }
-        // Every caster over a cleared rectangle goes back in, once. Where its
-        // depth was not cleared it writes the same values again.
-        if(!patches.clears.empty())
-            for(size_t i=0;i<store->slots();++i){
-                if(!store->live(i)||!sunCaster(i,view,false))continue;
-                const auto q=sunRect(store->part(i),matrix);
-                if(std::ranges::any_of(patches.clears,[&](const glm::vec4& r){return q.x<=r.z&&q.z>=r.x&&q.y<=r.w&&q.w>=r.y;}))addSun(i);
-            }
-        for(const auto s:patches.adds)
-            if(store->live(s)&&sunCaster(s,view,false)&&
-               (store->part(s).drawDistance<=0||overlaps(sunRect(store->part(s),matrix),UnitSquare)))addSun(s);
-        flush(cmd);
     }
-    void patchSun(vk::CommandBuffer cmd,const SceneView& view){
-        const auto& map=*materials->shadow;
-        constexpr auto dim=vulkan::Materials::shadowSize;
-        transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eNone,
-                   Layout::eDepthStencilAttachmentOptimal,Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
-                   Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
-        beginShadow(cmd,map.view(),dim,false,materials->lightMatrix,view);
-        drawPatches(cmd,view,sunPatches,materials->lightMatrix,outs.sunClears,outs.sunAdds);
-        cmd.endRendering();
-        transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
-                   Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
-        sunPatches.clear();
+    // Only light-space X/Y is tested: geometry outside the camera's view can
+    // still cast onto a visible receiver from far up the light ray.
+    static bool overWindow(const DrawRange& part,const glm::mat4& light,float radius){
+        if(part.drawDistance<=0)return true;
+        const glm::vec2 at=light*glm::vec4(part.center,1);
+        const float limit=1.f+(part.radius+.42f)/radius;
+        return std::abs(at.x)<=limit&&std::abs(at.y)<=limit;
     }
-    // Static casters of a map rebuilt over several frames, with step
-    // boundaries of about equal triangle counts. Chosen when the rebuild
-    // starts: parts on the CPU path, segments on GPU-driven frames, which
-    // keep each segment's chunk so a removed chunk is skipped.
-    std::vector<std::pair<size_t,uint32_t>> farList, nearList;
-    std::vector<std::pair<uint32_t,uint32_t>> farSegments, nearSegments;
-    std::array<size_t,vulkan::Materials::FarSteps+1> farBounds{}, farSegmentBounds{};
-    std::array<size_t,vulkan::Materials::NearSteps+1> nearBounds{}, nearSegmentBounds{};
-    bool farDriven{}, nearDriven{}; // Which way the lists of the rebuilds under way were made.
-    // A rebuild under way whose lists the other path made starts again, before
-    // the materials decide this frame's steps.
-    void restartSwitchedRebuilds(){
-        auto& m=*materials;
-        if(m.farBuilding&&m.farStep>0&&farDriven!=driven)m.farStep=0;
-        if(m.nearBuilding>=0&&m.nearStep>0&&nearDriven!=driven)m.nearStep=0;
-    }
-    template<class List,size_t N>
-    static void divide(const List& list,std::array<size_t,N>& bounds,size_t total,const auto& weight){
-        constexpr auto Steps=uint32_t(N-1);
-        size_t j=0,sum=0;
-        bounds[0]=0;
-        for(uint32_t k=1;k<Steps;++k){
-            while(j<list.size()&&sum<total*k/Steps)sum+=weight(list[j++]);
-            bounds[k]=j;
-        }
-        bounds[Steps]=list.size();
-    }
-    // The camera-centred distant map: this frame's share of a rebuild into
-    // farTarget, then on its last step the patches since it began and a copy
-    // into the sampled map. Otherwise the sampled map is patched in place.
-    void recordFar(vk::CommandBuffer cmd,const SceneView& view){
-        auto& m=*materials;
-        constexpr auto dim=vulkan::Materials::shadowSize;
-        constexpr auto Steps=vulkan::Materials::FarSteps;
+    // This frame's share of a map that is always being drawn anew.
+    void recordRolling(vk::CommandBuffer cmd,const SceneView& view,vulkan::RollingShadow& map,const Casters& casters,uint32_t out,
+                       const glm::vec4& params){
         constexpr auto Tests=Stage::eEarlyFragmentTests|Stage::eLateFragmentTests;
-        constexpr auto DepthAccess=Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite;
-        const bool finishing=m.farFinishing();
-        if(m.farChunks){
-            const auto& target=m.farNext;
-            const auto& image=*m.farTarget;
-            const bool fresh=m.farStep==0;
-            if(fresh&&!driven){
-                farList.clear();
-                farPatches.clear();
-                size_t total=0;
-                const float reach=1.f/m.farRadius;
-                for(size_t i=0;i<store->slots();++i){
-                    if(!store->live(i)||!sunCaster(i,view,false))continue;
-                    const auto& p=store->part(i);
-                    if(p.drawDistance>0){
-                        const glm::vec2 c=target.matrix*glm::vec4(p.center,1);
-                        const float limit=1.f+(p.radius+.42f)*reach;
-                        if(std::abs(c.x)>limit||std::abs(c.y)>limit)continue;
-                    }
-                    farList.emplace_back(i,p.indexCount/3);
-                    total+=p.indexCount/3;
+        const auto& target=map.target();
+        const bool fresh=map.step()==0;
+        transition(cmd,target.image->image(),Aspect::eDepth,fresh?Layout::eUndefined:Layout::eDepthStencilAttachmentOptimal,
+                   fresh?vk::PipelineStageFlags2(Stage::eFragmentShader):vk::PipelineStageFlags2(Tests),
+                   fresh?Mask::eNone:Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilAttachmentOptimal,Tests,
+                   Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
+        beginShadow(cmd,*pipeline->rollingShadow,target.image->view(),map.size,fresh,target.matrix,params,glm::vec4(view.eye,target.seconds));
+        if(driven)drawOutput(cmd,out);
+        else{
+            share(map,casters,[&](const Segment& s){
+                for(size_t i=s.first;i<s.first+s.count;++i){
+                    const auto& part=store->part(i);
+                    if(!store->live(i)||!caster(part,view)||(casters.mask!=AnyCasters&&animatedPart(part)))continue;
+                    if(overWindow(part,target.matrix,map.radius))addCaster(i,limits(map));
                 }
-                divide(farList,farBounds,total,[](const auto& e){return size_t(e.second);});
-                farDriven=false;
-            }
-            transition(cmd,image.image(),Aspect::eDepth,fresh?Layout::eUndefined:Layout::eDepthStencilAttachmentOptimal,
-                       fresh?vk::PipelineStageFlags2(Stage::eNone):vk::PipelineStageFlags2(Tests),fresh?Mask::eNone:Mask::eDepthStencilAttachmentWrite,
-                       Layout::eDepthStencilAttachmentOptimal,Tests,DepthAccess);
-            beginShadow(cmd,image.view(),dim,fresh,target.matrix,view);
-            if(driven)drawOutput(cmd,outs.farStep);
-            else{
-                for(size_t j=farBounds[m.farStep];j<farBounds[std::min(Steps,m.farStep+m.farChunks)];++j)
-                    if(store->live(farList[j].first))addSun(farList[j].first);
-                flush(cmd);
-            }
-            if(finishing)drawPatches(cmd,view,farPatches,target.matrix,outs.farClears,outs.farAdds);
-            cmd.endRendering();
-            if(finishing){
-                transition(cmd,image.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Tests,Mask::eDepthStencilAttachmentWrite,
-                           Layout::eTransferSrcOptimal,Stage::eCopy,Mask::eTransferRead);
-                const auto& map=*m.shadow;
-                transition(cmd,map.image(),Aspect::eDepth,shadowReady?Layout::eDepthStencilReadOnlyOptimal:Layout::eUndefined,
-                           Stage::eFragmentShader,Mask::eNone,Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite);
-                const vk::ImageSubresourceLayers layer(vk::ImageAspectFlagBits::eDepth,0,0,1);
-                cmd.copyImage(image.image(),Layout::eTransferSrcOptimal,map.image(),Layout::eTransferDstOptimal,
-                              vk::ImageCopy(layer,{},layer,{},{dim,dim,1}));
-                transition(cmd,map.image(),Aspect::eDepth,Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite,
-                           Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
-                // The old map's patches died with it.
-                sunPatches.clear();
-                farPatches.clear();
-            }
+            });
+            flush(cmd);
         }
-        if(!finishing&&!sunPatches.empty()&&m.farReady)patchSun(cmd,view);
-        m.farRecorded();
+        cmd.endRendering();
+        if(map.finishing())
+            transition(cmd,target.image->image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Tests,Mask::eDepthStencilAttachmentWrite,
+                       Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
+        map.recorded();
     }
 
-    // The distant map covers the whole scene. Without a near cascade, casters
+    // Scenes without cascades: one map covers everything. Casters
     // that move get a map of their own with the same bounds, so updating them
     // leaves the static geometry and the ray acceleration structure untouched.
     void recordSun(vk::CommandBuffer cmd,const SceneView& view,bool moving) {
@@ -851,11 +753,11 @@ struct Renderer::Impl {
                    shadowReady ? Stage::eFragmentShader : Stage::eNone,shadowReady ? Mask::eShaderSampledRead : Mask::eNone,
                    Layout::eDepthStencilAttachmentOptimal,Stage::eEarlyFragmentTests|Stage::eLateFragmentTests,
                    Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
-        beginShadow(cmd,map.view(),dim,true,materials->lightMatrix,view);
+        beginShadow(cmd,*pipeline->shadow,map.view(),dim,true,materials->lightMatrix,view.surfaceParams,glm::vec4(view.eye,view.seconds));
         if(driven)drawOutput(cmd,moving?outs.movingAll:outs.sunAll);
         else{
             for (size_t i=0;i<store->slots();++i)
-                if(store->live(i)&&sunCaster(i,view,moving))addSun(i);
+                if(store->live(i)&&sunCaster(i,view,moving))addCaster(i,SceneLimits);
             flush(cmd);
         }
         cmd.endRendering();
@@ -864,14 +766,6 @@ struct Renderer::Impl {
                    Stage::eFragmentShader,Mask::eShaderSampledRead);
     }
 
-    // Only light-space X/Y is tested: geometry outside the camera's view can
-    // still cast onto a visible receiver from far up the light ray.
-    bool insideNear(const DrawRange& part,const glm::mat4& light) const {
-        if(part.drawDistance<=0)return true;
-        const glm::vec2 pos=light*glm::vec4(part.center,1);
-        const float limit=1.f+(part.radius+.42f)/materials->nearCover;
-        return std::abs(pos.x)<=limit&&std::abs(pos.y)<=limit;
-    }
     // The reflected camera of capture layer i, with a guard band for ripples.
     static glm::mat4 reflection(const SceneView& view,uint32_t i){
         const float y=view.reflectionPlanes[i];
@@ -901,74 +795,34 @@ struct Renderer::Impl {
         return false;
     }
     bool reachCulling(const SceneView& view) const {return view.occlusionCulling&&!(rays&&reflectionRays);}
-    // The near cascade: this frame's share of a static rebuild, a copy of the
-    // ready slot into the moving map, then the casters that move.
+    // Casters near the camera that move, all of them in each frame: they show where they are now.
     void recordNear(vk::CommandBuffer cmd,const SceneView& view) {
-        auto& m=*materials;
-        const auto dim=m.dynamicSize;
+        const auto& m=*materials;
+        const auto& map=*m.movingShadow;
         constexpr auto Tests=Stage::eEarlyFragmentTests|Stage::eLateFragmentTests;
-        constexpr auto DepthAccess=Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite;
-        if(m.nearChunks){
-            const auto slot=size_t(m.nearBuilding);
-            const auto& target=m.nearSlots[slot];
-            const auto& image=*m.nearStatic[slot];
-            if(m.nearStep==0&&!driven){
-                nearList.clear();
-                size_t total=0;
-                for(size_t i=0;i<store->slots();++i){
-                    if(!store->live(i))continue;
-                    const auto& part=store->part(i);
-                    if(animatedPart(part)||!caster(part,view)||!insideNear(part,target.matrix))continue;
-                    nearList.emplace_back(i,part.indexCount/3);
-                    total+=part.indexCount/3;
-                }
-                divide(nearList,nearBounds,total,[](const auto& e){return size_t(e.second);});
-                nearDriven=false;
-            }
-            const bool fresh=m.nearStep==0;
-            transition(cmd,image.image(),Aspect::eDepth,fresh?Layout::eUndefined:Layout::eTransferSrcOptimal,Stage::eCopy,Mask::eNone,
-                       Layout::eDepthStencilAttachmentOptimal,Tests,DepthAccess);
-            beginShadow(cmd,image.view(),dim,fresh,target.matrix,view);
-            if(driven)drawOutput(cmd,outs.nearStep);
-            else{
-                for(size_t j=nearBounds[m.nearStep];j<nearBounds[m.nearStep+m.nearChunks];++j){
-                    const auto& part=store->part(nearList[j].first);
-                    add(part.indexCount,part.firstIndex,nearList[j].first);
-                }
-                flush(cmd);
-            }
-            cmd.endRendering();
-            transition(cmd,image.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Tests,Mask::eDepthStencilAttachmentWrite,
-                       Layout::eTransferSrcOptimal,Stage::eCopy,Mask::eTransferRead);
-        }
-        const auto& moving=*m.movingShadow;
-        transition(cmd,moving.image(),Aspect::eDepth,shadowReady?Layout::eDepthStencilReadOnlyOptimal:Layout::eUndefined,
-                   Stage::eFragmentShader,Mask::eNone,Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite);
-        const vk::ImageSubresourceLayers layer(vk::ImageAspectFlagBits::eDepth,0,0,1);
-        cmd.copyImage(m.nearStatic[size_t(m.nearSource)]->image(),Layout::eTransferSrcOptimal,moving.image(),Layout::eTransferDstOptimal,
-                      vk::ImageCopy(layer,{},layer,{},{dim,dim,1}));
-        transition(cmd,moving.image(),Aspect::eDepth,Layout::eTransferDstOptimal,Stage::eCopy,Mask::eTransferWrite,
-                   Layout::eDepthStencilAttachmentOptimal,Tests,DepthAccess);
-        beginShadow(cmd,moving.view(),dim,false,m.closeMatrix,view);
-        if(driven)drawOutput(cmd,outs.nearMoving);
+        transition(cmd,map.image(),Aspect::eDepth,Layout::eUndefined,Stage::eFragmentShader,Mask::eNone,Layout::eDepthStencilAttachmentOptimal,
+                   Tests,Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
+        beginShadow(cmd,*pipeline->rollingShadow,map.view(),m.dynamicSize,true,m.closeMatrix,view.surfaceParams,glm::vec4(view.eye,view.seconds));
+        if(driven)drawOutput(cmd,outs.near);
         else{
-            // Only this layer depends on the camera: the cached static casters do not.
             const bool reach=reachCulling(view);
             if(reach)gatherReceivers(view);
-            const glm::vec3 travel=-daylight(m.nearSlots[size_t(m.nearSource)].hour).direction;
-            for(size_t i=0;i<store->slots();++i){
-                if(!store->live(i))continue;
-                const auto& part=store->part(i);
-                if(!animatedPart(part)||!caster(part,view)||!insideNear(part,m.closeMatrix))continue;
-                if(reach&&part.drawDistance>0&&!shadowReaches(part,travel))continue;
-                add(part.indexCount,part.firstIndex,i);
+            const glm::vec3 travel=-daylight(view.solarHour).direction;
+            for(const auto k:store->inSlotOrder()){
+                const auto& s=store->segments()[k];
+                if(!(s.flags&vulkan::PartStore::AnimatedCasters)||!overWindow(s,m.closeMatrix))continue;
+                for(size_t i=s.first;i<s.first+s.count;++i){
+                    const auto& part=store->part(i);
+                    if(!store->live(i)||!animatedPart(part)||!caster(part,view)||!overWindow(part,m.closeMatrix,m.nearRadius))continue;
+                    if(reach&&part.drawDistance>0&&!shadowReaches(part,travel))continue;
+                    addCaster(i,nearLimits());
+                }
             }
             flush(cmd);
         }
         cmd.endRendering();
-        transition(cmd,moving.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
-                   Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
-        m.nearRecorded();
+        transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Tests,Mask::eDepthStencilAttachmentWrite,
+                   Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
     }
 
     struct MirrorDraw { float distance; size_t part; uint8_t level; };
@@ -1061,18 +915,15 @@ struct Renderer::Impl {
 
     // What the shadow passes do this frame, decided once the materials have
     // seen the view, so GPU-driven frames can plan the same work up front.
-    struct ShadowWork { bool relight{}, far{}, sunAll{}, patchSun{}, near{}, movingAll{}; };
+    struct ShadowWork { bool relight{}, sunAll{}, movingAll{}, cascades{}; };
     ShadowWork shadowWork(const SceneView& view) const {
         ShadowWork w;
         const auto& m=*materials;
-        w.relight=!shadowReady||lastSunHour!=m.farHour;
-        if(m.farRadius>0){
-            w.far=true;
-            w.patchSun=!m.farFinishing()&&!sunPatches.empty()&&m.farReady;
-        } else if(w.relight)w.sunAll=true;
-        else w.patchSun=!sunPatches.empty();
-        if(m.nearRadius>0)w.near=true;
-        else w.movingAll=m.movingShadow&&(w.relight||view.cameraCut||lastShadowTime!=view.seconds||lastSurface!=view.surfaceParams);
+        w.relight=!shadowReady||lastSunHour!=m.steppedHour;
+        w.cascades=m.nearRadius>0;
+        if(w.cascades)return w;
+        w.sunAll=w.relight||sunStale;
+        w.movingAll=m.movingShadow&&(w.sunAll||view.cameraCut||lastShadowTime!=view.seconds||lastSurface!=view.surfaceParams);
         return w;
     }
 
@@ -1088,150 +939,56 @@ struct Renderer::Impl {
         if(!(error>0)||height<=0||std::abs(view.projection[2].w)<1e-6f)return {};
         return {.5f*float(height)*std::abs(view.projection[1].y),view.nearPlane,error,cut?2.f:1.f};
     }
-    uint32_t sunTests(bool moving) const {
-        const bool near=materials->nearRadius>0;
-        uint32_t f=Culling::SunLevels;
-        if(!near)f|=Culling::MatchAnimation|(moving?Culling::Moving:0u);
-        if(!moving&&rays&&shadowRays&&!near)f|=Culling::SkipOpaque;
-        return f;
-    }
-    uint32_t casters(bool moving) const {
-        using P=vulkan::PartStore;
-        if(materials->nearRadius>0)return P::StaticCasters|P::AnimatedCasters;
-        return moving?P::AnimatedCasters:P::StaticCasters;
-    }
-    // `scale` turns metres into the light window's units, for the window test.
-    uint32_t shadowGroup(const SceneView& view,uint32_t tests,const glm::mat4& light,float scale){
+    // Casters under a light window. `radius` is half its width in metres; zero
+    // takes the casters of the whole scene.
+    uint32_t shadowGroup(const SceneView& view,uint32_t tests,const glm::mat4& light,float radius,Limits limits){
         Culling::Group g{};
         g.kind=Culling::Shadow;
-        g.flags=tests;
+        g.flags=tests|(radius>0?uint32_t(Culling::Window):0u);
         g.variant=view.variant;
         g.light=light;
-        g.window={scale,1.f/materials->shadowRadius,0,0};
+        g.window={radius>0?1.f/radius:0.f,limits,0};
         return plan.group(g);
     }
-    // Casters over cleared rectangles, then the parts of added chunks.
-    void planPatches(const SceneView& view,const Patches& patches,const glm::mat4& matrix,uint32_t& clearsOut,uint32_t& addsOut,
-                     Role clearRole,Role addRole){
-        const auto mask=casters(false);
-        if(!patches.clears.empty()){
-            const auto g=shadowGroup(view,sunTests(false)|Culling::Rects,matrix,0);
-            if(g!=~0u){
-                auto& group=plan.groups[g];
-                // Up to eight rectangles; more join the last one.
-                uint32_t n=0;
-                for(const auto& r:patches.clears){
-                    if(n<group.rects.size())group.rects[n++]=r;
-                    else{
-                        auto& last=group.rects.back();
-                        last={glm::min(glm::vec2(last),glm::vec2(r)),glm::max(glm::vec2(last.z,last.w),glm::vec2(r.z,r.w))};
-                    }
-                }
-                group.window.z=float(n);
-                const auto rects=group.rects;
-                segments(g,[&](const Segment& s){
-                    if(!(s.flags&mask))return false;
-                    if(s.flags&vulkan::PartStore::Unbounded)return true;
-                    const auto b=lightBounds(s,matrix);
-                    return std::any_of(rects.begin(),rects.begin()+n,[&](const glm::vec4& r){return overlaps(b,r);});
-                });
-                clearsOut=plan.output(g,0,Culling::SlotOrder,false,clearRole,FrameTimings::SunShadow);
-            }
-        }
-        if(!patches.chunks.empty()){
-            // Added parts the map sees: placed ones over its window.
-            const auto g=shadowGroup(view,sunTests(false)|Culling::Window,matrix,1.f/materials->shadowRadius);
-            for(const auto chunk:patches.chunks){
-                if(!store->hasChunk(chunk))continue;
-                for(const auto i:store->segmentsOf(chunk)){
-                    const auto& s=store->segments()[i];
-                    if(!(s.flags&mask))continue;
-                    if(!(s.flags&vulkan::PartStore::Unbounded)&&!overlaps(lightBounds(s,matrix),UnitSquare))continue;
-                    plan.segment(g,s.first,s.count);
-                }
-            }
-            addsOut=plan.output(g,0,Culling::SlotOrder,false,addRole,FrameTimings::SunShadow);
-        }
+    uint32_t planScene(const SceneView& view,bool moving){
+        uint32_t tests=Culling::MatchAnimation;
+        if(moving)tests|=Culling::Moving;
+        else if(rays&&shadowRays)tests|=Culling::SkipOpaque;
+        const auto g=shadowGroup(view,tests,materials->lightMatrix,0,SceneLimits);
+        const uint32_t mask=moving?vulkan::PartStore::AnimatedCasters:vulkan::PartStore::StaticCasters;
+        segments(g,[&](const Segment& s){return (s.flags&mask)!=0;});
+        return plan.output(g,0,Culling::SlotOrder,false,moving?RoleMovingAll:RoleSunAll,moving?FrameTimings::MovingShadow:FrameTimings::SunShadow);
     }
-    // Segments for a rebuild over several frames, split by caster triangles.
-    template<size_t N>
-    void chooseSteps(std::vector<std::pair<uint32_t,uint32_t>>& list,std::array<size_t,N>& bounds,const glm::mat4& matrix,uint32_t mask){
-        list.clear();
-        size_t total=0;
-        const auto& all=store->segments();
-        for(const auto i:store->inSlotOrder()){
-            const auto& s=all[i];
-            if(!(s.flags&mask))continue;
-            if(!(s.flags&vulkan::PartStore::Unbounded)&&!overlaps(lightBounds(s,matrix),UnitSquare))continue;
-            list.emplace_back(i,s.chunk);
-            total+=s.casterTriangles;
-        }
-        divide(list,bounds,total,[&](const auto& e){return size_t(all[e.first].casterTriangles);});
+    uint32_t planRolling(const SceneView& view,const vulkan::RollingShadow& map,const Casters& casters,Role role,FrameTimings::Pass pass){
+        const auto g=shadowGroup(view,casters.mask==AnyCasters?0u:uint32_t(Culling::MatchAnimation),map.target().matrix,map.radius,limits(map));
+        if(g==~0u)return g;
+        share(map,casters,[&](const Segment& s){plan.segment(g,s.first,s.count);});
+        return plan.output(g,0,Culling::SlotOrder,false,role,pass);
     }
-    void stepSegments(uint32_t g,const std::vector<std::pair<uint32_t,uint32_t>>& list,size_t from,size_t to){
-        const auto& all=store->segments();
-        for(size_t j=from;j<to;++j){
-            const auto& s=all[list[j].first];
-            if(s.alive&&s.chunk==list[j].second)plan.segment(g,s.first,s.count);
+    uint32_t planNear(const SceneView& view){
+        const auto& m=*materials;
+        const bool reach=reachCulling(view);
+        const auto g=shadowGroup(view,Culling::MatchAnimation|Culling::Moving|(reach?Culling::Reach:0u),m.closeMatrix,m.nearRadius,nearLimits());
+        if(g==~0u)return g;
+        if(reach){
+            auto& group=plan.groups[g];
+            group.travel=glm::vec4(-daylight(view.solarHour).direction,0);
+            gatherReceivers(view);
+            group.receivers=uint32_t(receivers.size());
+            for(size_t f=0;f<receivers.size();++f)
+                std::copy(receivers[f].planes.begin(),receivers[f].planes.end(),group.receiverPlanes.begin()+f*6);
         }
+        segments(g,[&](const Segment& s){return (s.flags&vulkan::PartStore::AnimatedCasters)&&overWindow(s,m.closeMatrix);});
+        return plan.output(g,0,Culling::SlotOrder,false,RoleNear,FrameTimings::MovingShadow);
     }
     void planShadows(const SceneView& view,const ShadowWork& w){
-        auto& m=*materials;
-        using P=vulkan::PartStore;
-        if(w.far&&m.farChunks){
-            constexpr auto Steps=vulkan::Materials::FarSteps;
-            if(m.farStep==0){
-                farPatches.clear();
-                chooseSteps(farSegments,farSegmentBounds,m.farNext.matrix,casters(false));
-                farDriven=true;
-            }
-            const auto g=shadowGroup(view,sunTests(false)|Culling::Window,m.farNext.matrix,1.f/m.farRadius);
-            stepSegments(g,farSegments,farSegmentBounds[m.farStep],farSegmentBounds[std::min(Steps,m.farStep+m.farChunks)]);
-            outs.farStep=plan.output(g,0,Culling::SlotOrder,false,RoleFarStep,FrameTimings::SunShadow);
-            if(m.farFinishing())planPatches(view,farPatches,m.farNext.matrix,outs.farClears,outs.farAdds,RoleFarClears,RoleFarAdds);
-        }
-        if(w.patchSun)planPatches(view,sunPatches,m.lightMatrix,outs.sunClears,outs.sunAdds,RoleSunClears,RoleSunAdds);
-        if(w.sunAll){
-            const auto g=shadowGroup(view,sunTests(false),m.lightMatrix,0);
-            const auto mask=casters(false);
-            segments(g,[&](const Segment& s){return (s.flags&mask)!=0;});
-            outs.sunAll=plan.output(g,0,Culling::SlotOrder,false,RoleSunAll,FrameTimings::SunShadow);
-        }
-        if(w.movingAll){
-            const auto g=shadowGroup(view,sunTests(true),m.lightMatrix,0);
-            segments(g,[&](const Segment& s){return (s.flags&P::AnimatedCasters)!=0;});
-            outs.movingAll=plan.output(g,0,Culling::SlotOrder,false,RoleMovingAll,FrameTimings::MovingShadow);
-        }
-        if(w.near){
-            if(m.nearChunks){
-                const auto& target=m.nearSlots[size_t(m.nearBuilding)];
-                if(m.nearStep==0){
-                    chooseSteps(nearSegments,nearSegmentBounds,target.matrix,P::StaticCasters);
-                    nearDriven=true;
-                }
-                const auto g=shadowGroup(view,Culling::MatchAnimation|Culling::Window,target.matrix,1.f/m.nearCover);
-                stepSegments(g,nearSegments,nearSegmentBounds[m.nearStep],nearSegmentBounds[m.nearStep+m.nearChunks]);
-                outs.nearStep=plan.output(g,0,Culling::SlotOrder,false,RoleNearStep,FrameTimings::MovingShadow);
-            }
-            const bool reach=reachCulling(view);
-            const auto g=shadowGroup(view,Culling::MatchAnimation|Culling::Moving|Culling::Window|(reach?Culling::Reach:0u),
-                                     m.closeMatrix,1.f/m.nearCover);
-            if(g!=~0u){
-                auto& group=plan.groups[g];
-                group.travel=glm::vec4(-daylight(m.nearSlots[size_t(m.nearSource)].hour).direction,0);
-                if(reach){
-                    gatherReceivers(view);
-                    group.receivers=uint32_t(receivers.size());
-                    for(size_t f=0;f<receivers.size();++f)
-                        std::copy(receivers[f].planes.begin(),receivers[f].planes.end(),group.receiverPlanes.begin()+f*6);
-                }
-                const auto close=m.closeMatrix;
-                segments(g,[&](const Segment& s){
-                    return (s.flags&P::AnimatedCasters)&&((s.flags&P::Unbounded)||overlaps(lightBounds(s,close),UnitSquare));
-                });
-            }
-            outs.nearMoving=plan.output(g,0,Culling::SlotOrder,false,RoleNearMoving,FrameTimings::MovingShadow);
-        }
+        if(w.sunAll)outs.sunAll=planScene(view,false);
+        if(w.movingAll)outs.movingAll=planScene(view,true);
+        if(!w.cascades)return;
+        outs.middle=planRolling(view,*materials->middle,middleCasters,RoleMiddle,FrameTimings::SunShadow);
+        outs.distant=planRolling(view,*materials->distant,distantCasters,RoleDistant,FrameTimings::SunShadow);
+        outs.nearby=planRolling(view,*materials->nearby,nearCasters,RoleNearby,FrameTimings::MovingShadow);
+        outs.near=planNear(view);
     }
     void planMirrors(const SceneView& view){
         const uint32_t layers=view.reflectionPlanes.x==view.reflectionPlanes.y?1u:2u;
@@ -1328,10 +1085,14 @@ struct Renderer::Impl {
         ShadowWork work;
         if (materials) {
             flushStore(cmd);
-            if(!shadowReady)materials->resetFar();
-            restartSwitchedRebuilds();
+            if(!shadowReady)materials->resetShadows();
             materials->update(current,view,temporal,shadowRays,reflectionRays);
             work=shadowWork(view);
+            if(work.cascades){
+                chooseCasters(*materials->nearby,nearCasters);
+                chooseCasters(*materials->middle,middleCasters);
+                chooseCasters(*materials->distant,distantCasters);
+            }
             outs={};
             if(driven){
                 plan.clear();
@@ -1356,15 +1117,16 @@ struct Renderer::Impl {
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline->layout,1,sets,{});
             materials->atmosphere.record(cmd,view,*pipeline->atmosphere,work.relight);
             mark(cmd,2);
-            if (work.far) recordFar(cmd,view);
-            else if (work.sunAll) {
-                recordSun(cmd,view,false);
-                sunPatches.clear();
-            } else if (work.patchSun) patchSun(cmd,view);
+            if (work.cascades) {
+                recordRolling(cmd,view,*materials->middle,middleCasters,outs.middle,view.surfaceParams);
+                recordRolling(cmd,view,*materials->distant,distantCasters,outs.distant,view.distantParams.value_or(view.surfaceParams));
+            } else if (work.sunAll) recordSun(cmd,view,false);
             mark(cmd,3);
             count(cmd,0,true);
-            if (work.near) recordNear(cmd,view);
-            else if (work.movingAll) {
+            if (work.cascades) {
+                recordRolling(cmd,view,*materials->nearby,nearCasters,outs.nearby,view.surfaceParams);
+                recordNear(cmd,view);
+            } else if (work.movingAll) {
                 recordSun(cmd,view,true);
                 lastShadowTime=view.seconds;
                 lastSurface=view.surfaceParams;
@@ -1372,7 +1134,8 @@ struct Renderer::Impl {
             count(cmd,0,false);
             mark(cmd,4);
             shadowReady=true;
-            lastSunHour=materials->farHour;
+            sunStale=false;
+            lastSunHour=materials->steppedHour;
             count(cmd,1,true);
             if(pipeline->mirror)recordMirrors(cmd,view);
             count(cmd,1,false);

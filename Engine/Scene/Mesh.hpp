@@ -103,10 +103,11 @@ struct Mesh {
     glm::vec3 minimum{}, maximum{};
     std::vector<uint32_t> lodIndices; // Separate from the source triangles used by collision and ray queries.
     std::shared_ptr<const IrradianceVolume> irradiance;
-    float nearShadowRadius{}; // Metres. Positive values reserve a camera-centred cascade.
-    // Metres. Positive values make the distant shadow map a camera-centred
-    // window of this half width instead of covering the mesh's bounds, so the
-    // world can extend without limit. Needs nearShadowRadius.
+    // Metres. Positive values give the sun three shadow maps around the camera
+    // instead of one of the whole scene: this far to each side, about fifty
+    // metres, and as far as farShadowRadius, or where that is zero as the
+    // scene's own size. So the world can extend without limit.
+    float nearShadowRadius{};
     float farShadowRadius{};
 };
 

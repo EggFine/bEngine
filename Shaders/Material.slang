@@ -22,11 +22,11 @@ float spotCone(float4 spot,float3 toLight)
 
 struct Lighting
 {
-    float4x4 lightMatrix;
+    float4x4 lightMatrix; // The whole scene's shadow map, or the earlier of the distant ones.
     float4 sun;
     float4 radianceDay;
     float4 sky;
-    float4 localCount; // Lights, near cascade zoom (or dynamic texel size), snapped XY centre.
+    float4 localCount; // Lights, and how far the later near shadow map has faded in.
     PointLight lights[8];
     float4x4 previousViewProjection;
     float4 previousSurface;
@@ -43,9 +43,14 @@ struct Lighting
     float4 observer; // camera position and active diagnostic view
     float4 gridMin;
     float4 gridSize;
-    float4x4 closeMatrix;
+    float4x4 closeMatrix; // The near map of casters that move.
     float4 sunBody;
     float4 moonBody;
+    float4x4 laterMatrix;     // The later distant map.
+    float4x4 nearMatrix[2];   // Earlier and later, of the near casters that stay put.
+    float4x4 middleMatrix[2];
+    float4 cascades; // Half widths of the near and middle maps in metres, how far the later middle and distant ones have
+                     // faded in. Without cascades zero, whether casters that move have a map, and zeros.
 #ifdef BENGINE_OBJECT_PALETTE
     float4x4 pose[64];
     float4x4 previousPose[64];
@@ -80,8 +85,9 @@ struct DrawRecord
 };
 [[vk::binding(0,1)]] StructuredBuffer<DrawRecord> drawRecords;
 [[vk::binding(1,1)]] StructuredBuffer<Surface> surfaces;
-[[vk::binding(2,1)]] Sampler2D shadowMap;
-[[vk::binding(3,1)]] Sampler2D movingShadowMap;
+// Casters that move, then the near, middle and distant maps, each earlier and
+// later. The earlier distant one can be the map of the whole scene.
+[[vk::binding(2,1)]] Sampler2DShadow sunMaps[7];
 [[vk::binding(4,1)]] Sampler2D sceneTextures[];
 
 // Every entry point that draws scene parts calls useDraw first: vertex shaders

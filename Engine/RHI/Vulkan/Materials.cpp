@@ -34,6 +34,9 @@ struct Lighting {
     AtmosphereUniform atmosphere;
     glm::mat4 closeMatrix;
     glm::vec4 solar,lunar;
+    glm::mat4 laterMatrix{1};
+    std::array<glm::mat4,2> nearMatrix{glm::mat4(1),glm::mat4(1)},middleMatrix{glm::mat4(1),glm::mat4(1)};
+    glm::vec4 cascades{};
     std::array<glm::mat4,64> pose{};
     std::array<glm::mat4,64> previousPose{};
     DeformationPalette deformation{},previousDeformation{};
@@ -54,6 +57,9 @@ static_assert(sizeof(Parameters) == 256 && offsetof(Parameters, mapping) == 64 &
 constexpr uint32_t StreamedTextures = 16384;
 // Bytes of finished textures the worker may hold before frames copy them in.
 constexpr vk::DeviceSize StreamAhead = 96ull<<20;
+
+// The sun's maps, as Material.slang lists them.
+constexpr uint32_t SunMaps = 7;
 
 // Missing maps read the white texture, or the flat normal for slot 2; both
 // follow the mesh's own textures.
@@ -170,10 +176,8 @@ void Materials::bindRecords(uint32_t frame, vk::Buffer records) {
     device.updateDescriptorSets(write,{});
 }
 
-void Materials::invalidateNear() {
-    if(nearActive>=0)nearSlots[size_t(nearActive)].hour=-1;
-    nearBuilding=-1;
-    nearStep=nearChunks=0;
+void Materials::resetShadows() {
+    for(auto* map:{nearby.get(),middle.get(),distant.get()})if(map)map->reset();
 }
 
 Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKHR acceleration):atmosphere(ctx,mesh),ctx_(ctx) {
@@ -189,44 +193,44 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
     device = *ctx.device;
     std::vector<Parameters> uniforms(count);
 
-    shadow = std::make_unique<ImageResource>(ctx,vk::Extent2D(shadowSize,shadowSize),ctx.depthFormat,
-        Usage::eDepthStencilAttachment | Usage::eSampled | Usage::eTransferDst,vk::SampleCountFlagBits::e1);
     center = (mesh.maximum+mesh.minimum)*0.5f;
     radius = std::max(0.1f,glm::length(mesh.maximum-mesh.minimum)*0.505f);
-    if(mesh.farShadowRadius>0 && mesh.nearShadowRadius>0){
-        farRadius=mesh.farShadowRadius;
-        farTarget=std::make_unique<ImageResource>(ctx,vk::Extent2D(shadowSize,shadowSize),ctx.depthFormat,
-            Usage::eDepthStencilAttachment | Usage::eTransferSrc,vk::SampleCountFlagBits::e1);
-    }
-    shadowRadius=farRadius>0?farRadius:radius;
-    if(mesh.nearShadowRadius>0 && (mesh.nearShadowRadius<radius || farRadius>0)){
-        nearRadius=mesh.nearShadowRadius;
-        // The cached window is wider than the cascade by the drift margin.
-        // Its texels match a 3072 map over the cascade itself.
-        nearMargin=std::max(.5f,nearRadius*.08f);
-        nearCover=nearRadius+nearMargin;
-        dynamicSize=uint32_t(std::ceil(3072.f*nearCover/nearRadius/64.f))*64u;
-        for(auto& slot:nearStatic)
-            slot=std::make_unique<ImageResource>(ctx,vk::Extent2D(dynamicSize,dynamicSize),ctx.depthFormat,
-                Usage::eDepthStencilAttachment | Usage::eTransferSrc,vk::SampleCountFlagBits::e1);
-    }
+    shadowRadius = radius;
+    const auto sampled = Usage::eDepthStencilAttachment | Usage::eSampled;
+    if (mesh.nearShadowRadius>0) {
+        nearRadius = mesh.nearShadowRadius;
+        dynamicSize = NearSize;
+        if (mesh.farShadowRadius>0) shadowRadius = mesh.farShadowRadius;
+        nearby = std::make_unique<RollingShadow>(ctx,nearRadius,NearSize,NearSteps,shadowRadius);
+        middle = std::make_unique<RollingShadow>(ctx,std::min(MiddleRadius,shadowRadius),MiddleSize,MiddleSteps,shadowRadius);
+        distant = std::make_unique<RollingShadow>(ctx,shadowRadius,shadowSize,FarSteps,shadowRadius);
+    } else shadow = std::make_unique<ImageResource>(ctx,vk::Extent2D(shadowSize,shadowSize),ctx.depthFormat,sampled,vk::SampleCountFlagBits::e1);
     if (nearRadius>0||std::ranges::any_of(mesh.materials, &Material::animatedCaster))
-        movingShadow = std::make_unique<ImageResource>(ctx,vk::Extent2D(dynamicSize,dynamicSize),ctx.depthFormat,
-            Usage::eDepthStencilAttachment | Usage::eSampled | Usage::eTransferDst,vk::SampleCountFlagBits::e1);
+        movingShadow = std::make_unique<ImageResource>(ctx,vk::Extent2D(dynamicSize,dynamicSize),
+            nearRadius>0?RollingShadow::Format:ctx.depthFormat,sampled,vk::SampleCountFlagBits::e1);
     vk::SamplerCreateInfo sampler;
     sampler.addressModeU = sampler.addressModeV = vk::SamplerAddressMode::eClampToEdge;
-    shadowSampler = device.createSamplerUnique(sampler);
+    depthSampler = device.createSamplerUnique(sampler);
+    // One sample compares four texels and blends the results, where the format
+    // allows it. Elsewhere the edges are a little rougher.
+    auto comparing = sampler;
+    comparing.compareEnable = VK_TRUE;
+    comparing.compareOp = vk::CompareOp::eLessOrEqual;
+    const auto blends = [&](vk::Format f) {
+        return bool(ctx.gpu.getFormatProperties(f).optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
+    };
+    if (blends(ctx.depthFormat) && blends(RollingShadow::Format)) comparing.minFilter = comparing.magFilter = vk::Filter::eLinear;
+    shadowSampler = device.createSamplerUnique(comparing);
 
     using Type = vk::DescriptorType;
     using StageBit = vk::ShaderStageFlagBits;
     const auto both = StageBit::eVertex | StageBit::eFragment;
     const std::array bindings{vk::DescriptorSetLayoutBinding(0,Type::eStorageBuffer,1,both),
                               vk::DescriptorSetLayoutBinding(1,Type::eStorageBuffer,1,both),
-                              vk::DescriptorSetLayoutBinding(2,Type::eCombinedImageSampler,1,StageBit::eFragment),
-                              vk::DescriptorSetLayoutBinding(3,Type::eCombinedImageSampler,1,StageBit::eFragment),
+                              vk::DescriptorSetLayoutBinding(2,Type::eCombinedImageSampler,SunMaps,StageBit::eFragment),
                               vk::DescriptorSetLayoutBinding(4,Type::eCombinedImageSampler,textureLimit,both)};
     using Bind = vk::DescriptorBindingFlagBits;
-    const std::array<vk::DescriptorBindingFlags,5> bindingFlags{{{},{},{},{},Bind::ePartiallyBound|Bind::eVariableDescriptorCount}};
+    const std::array<vk::DescriptorBindingFlags,4> bindingFlags{{{},{},{},Bind::ePartiallyBound|Bind::eVariableDescriptorCount}};
     vk::DescriptorSetLayoutBindingFlagsCreateInfo flagInfo(bindingFlags);
     layout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{}.setBindings(bindings).setPNext(&flagInfo));
     const auto textures = uint32_t(images.size());
@@ -235,7 +239,7 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
     // Room for textures added while the scene runs.
     textureCapacity_=std::min(textureLimit,textures+StreamedTextures);
     const std::array sizes{vk::DescriptorPoolSize(Type::eStorageBuffer,2*FramesInFlight),
-                           vk::DescriptorPoolSize(Type::eCombinedImageSampler,(2+textureCapacity_)*FramesInFlight)};
+                           vk::DescriptorPoolSize(Type::eCombinedImageSampler,(SunMaps+textureCapacity_)*FramesInFlight)};
     pool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo({},FramesInFlight,sizes));
     const std::array<uint32_t,FramesInFlight> variableCounts=[&]{std::array<uint32_t,FramesInFlight> a{};a.fill(textureCapacity_);return a;}();
     vk::DescriptorSetVariableDescriptorCountAllocateInfo variable;
@@ -261,19 +265,14 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
     using BufferUse = vk::BufferUsageFlagBits;
     surfaces = std::make_unique<DeviceTable>(ctx,BufferUse::eStorageBuffer,std::max<size_t>(uniforms.size(),1)*sizeof(Parameters));
     surfaces->uploadNow(0,uniforms.data(),uniforms.size()*sizeof(Parameters));
-    // Binding 0, the draw records, is written by bindRecords.
+    // Binding 0, the draw records, is written by bindRecords, and binding 2, the shadow maps, by update.
     surfacesBound_.fill({surfaces->handle(),surfaces->size()});
     for (const auto scene : scenes) {
         const vk::DescriptorBufferInfo surfaceInfo(surfaces->handle(),0,VK_WHOLE_SIZE);
-        const vk::DescriptorImageInfo sun(*shadowSampler,shadow->view(),Layout::eDepthStencilReadOnlyOptimal);
-        const vk::DescriptorImageInfo moving(*shadowSampler,movingShadow?movingShadow->view():shadow->view(),
-                                             Layout::eDepthStencilReadOnlyOptimal);
         std::vector<vk::DescriptorImageInfo> maps;
         for (uint32_t t=0;t<textures;++t)
             maps.emplace_back(*samplers[t],images[t]->view(),Layout::eShaderReadOnlyOptimal);
         const std::array writes{vk::WriteDescriptorSet(scene,1,0,1,Type::eStorageBuffer,nullptr,&surfaceInfo),
-                                vk::WriteDescriptorSet(scene,2,0,1,Type::eCombinedImageSampler,&sun),
-                                vk::WriteDescriptorSet(scene,3,0,1,Type::eCombinedImageSampler,&moving),
                                 vk::WriteDescriptorSet(scene,4,0,textures,Type::eCombinedImageSampler,maps.data())};
         device.updateDescriptorSets(writes,{});
     }
@@ -332,7 +331,7 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
             writes.emplace_back(skySets[i],5+j,0,1,Type::eCombinedImageSampler,&maps[j]);
 #ifdef BENGINE_PLANAR
         vk::DescriptorImageInfo mirror(*mirrorSampler,mirrorColor->view(),Layout::eShaderReadOnlyOptimal);
-        vk::DescriptorImageInfo depth(*shadowSampler,mirrorDepth->view(),Layout::eDepthStencilReadOnlyOptimal);
+        vk::DescriptorImageInfo depth(*depthSampler,mirrorDepth->view(),Layout::eDepthStencilReadOnlyOptimal);
         writes.emplace_back(skySets[i],3,0,1,Type::eCombinedImageSampler,&mirror);
         writes.emplace_back(skySets[i],4,0,1,Type::eCombinedImageSampler,&depth);
 #endif
@@ -506,153 +505,54 @@ void Materials::adopt(Materials& old) {
         for (uint32_t k=ownTextures_;k<ownTextures_+slots_.size();++k) d.push_back(k);
 }
 
-void Materials::farRecorded() {
-    if(!farBuilding)return;
-    farStep+=farChunks;
-    farChunks=0;
-    if(farStep>=FarSteps){
-        farSlot=farNext;
-        farReady=true;
-        farBuilding=false;
-        farStep=0;
-    }
-}
-
-namespace {
-// Light view: the sun's direction from the world origin, so light-space XY is
-// a fixed frame for a given sun and texel snapping holds as the window moves.
-glm::mat4 lightView(glm::vec3 direction) {
-    return glm::lookAtRH(direction,glm::vec3(0),glm::vec3(0,1,0));
-}
-// An orthographic window of half width `half` around light-space XY `c`, whose
-// depth spans 1.9 `range` towards the sun and 2 `range` away from `depth`, as
-// the scene-wide map does around the scene's centre. Shaders assume 3.9 range.
-glm::mat4 cascade(const glm::mat4& view, glm::vec2 c, float half, float depth, float range) {
-    glm::mat4 flip(1.f);
-    flip[1][1]=-1;
-    return flip*glm::orthoRH_ZO(c.x-half,c.x+half,c.y-half,c.y+half,depth-1.9f*range,depth+2.f*range)*view;
-}
-} // namespace
-
-void Materials::nearRecorded() {
-    if(nearBuilding<0)return;
-    nearStep+=nearChunks;
-    nearChunks=0;
-    if(nearStep>=NearSteps){
-        nearActive=nearBuilding;
-        nearBuilding=-1;
-        nearStep=0;
-    }
-}
-
 void Materials::update(uint32_t frame,const SceneView& view,const TemporalFrame& temporal,bool shadowRays,bool reflectionRays) {
     const auto hour = view.solarHour;
     const auto sun = daylight(hour);
-    auto projection = glm::orthoRH_ZO(-radius,radius,-radius,radius,0.1f*radius,4.f*radius);
-    projection[1][1] *= -1;
-    // A tiny angular change can reuse the distant static map. Always sample
-    // with its own matrix. The near map and the celestial discs stay continuous.
-    farHour=nearRadius>0?std::round(hour*120.f)/120.f:hour;
-    const auto distant=daylight(farHour);
-    const auto light=projection*glm::lookAtRH(center+2.f*radius*distant.direction,center,glm::vec3(0,1,0));
-    glm::vec3 forward{-view.cameraView[0][2],-view.cameraView[1][2],-view.cameraView[2][2]};
-    auto sampled=light;
-    if(farRadius>0){
-        const auto basis=lightView(distant.direction);
-        const glm::vec3 f=basis*glm::vec4(view.eye+forward*(.25f*farRadius),1);
-        const glm::vec2 xy(f);
-        const float depth=-f.z;
-        const auto stale=[&](const FarSlot& s){
-            return s.hour!=farHour||s.variant!=view.variant||std::abs(depth-s.depth)>.3f*farRadius||
-                   glm::any(glm::greaterThan(glm::abs(xy-s.center),glm::vec2(.2f*farRadius)));
-        };
-        // A cut may land anywhere: draw the map it needs now.
-        const bool jump=view.cameraCut;
-        if(jump&&farBuilding&&stale(farNext))farBuilding=false;
-        if(!farBuilding&&(!farReady||stale(farSlot))){
-            const float step=2.f*farRadius/float(shadowSize);
-            const auto c=glm::round(xy/step)*step;
-            const float d=std::round(depth);
-            farNext={cascade(basis,c,farRadius,d,farRadius),c,d,farHour,view.variant};
-            farBuilding=true;
-            farStep=0;
+    steppedHour=nearRadius>0?std::round(hour*120.f)/120.f:hour;
+    const glm::vec3 forward{-view.cameraView[0][2],-view.cameraView[1][2],-view.cameraView[2][2]};
+    std::array<vk::ImageView,SunMaps> maps;
+    if(nearRadius>0){
+        // The windows reach farther ahead of the camera than behind it.
+        const auto ahead=[&](float metres){return view.eye+forward*metres;};
+        const auto close=ahead(std::min(4.f,nearRadius*.3f));
+        nearby->update(close,hour,view.seconds,view.cameraCut);
+        middle->update(ahead(.25f*middle->radius),hour,view.seconds,view.cameraCut);
+        distant->update(ahead(.25f*distant->radius),hour,view.seconds,view.cameraCut);
+        closeMatrix=sunWindow(sun.direction,close,nearRadius,dynamicSize,shadowRadius);
+        lightMatrix=distant->earlier().matrix;
+        maps[0]=movingShadow->view();
+        for(size_t k=1;const auto* map:{nearby.get(),middle.get(),distant.get()}){
+            maps[k++]=map->earlier().image->view();
+            maps[k++]=map->later().image->view();
         }
-        farChunks=farBuilding?(!farReady||jump?FarSteps-farStep:1u):0u;
-        sampled=farFinishing()?farNext.matrix:farSlot.matrix;
+    } else {
+        auto projection = glm::orthoRH_ZO(-radius,radius,-radius,radius,0.1f*radius,4.f*radius);
+        projection[1][1] *= -1;
+        lightMatrix=closeMatrix=projection*glm::lookAtRH(center+2.f*radius*sun.direction,center,glm::vec3(0,1,0));
+        maps.fill(shadow->view());
+        if(movingShadow)maps[0]=movingShadow->view();
     }
-    Lighting data{sampled,{sun.direction,shadowRadius},{sun.radiance,sun.day},
-                  {sun.sunset,float(panorama),hour,1.f/float(shadowSize)},{},{},
+    std::array<vk::DescriptorImageInfo,SunMaps> infos;
+    for(size_t k=0;k<maps.size();++k)infos[k]={*shadowSampler,maps[k],Layout::eDepthStencilReadOnlyOptimal};
+    device.updateDescriptorSets(vk::WriteDescriptorSet(scenes[frame],2,0,vk::DescriptorType::eCombinedImageSampler,infos),{});
+    Lighting data{lightMatrix,{sun.direction,shadowRadius},{sun.radiance,sun.day},
+                  {sun.sunset,float(panorama),hour,0},{},{},
                   temporal.previousViewProjection,temporal.previousSurface,
                   {temporal.jitterPixels,temporal.previousSeconds,float(temporal.reset)},
                   {float(shadowRays),float(reflectionRays),view.reflectionPlanes},view.viewProjection,
                   {1.f/mirrorWidth,1.f/mirrorHeight,-view.projection[2][2],view.projection[3][2]},
-                  atmosphere.constants(view,sun.direction),sampled,glm::vec4(sun.solar,0),glm::vec4(sun.lunar,0)};
+                  atmosphere.constants(view,sun.direction),closeMatrix,glm::vec4(sun.solar,0),glm::vec4(sun.lunar,0)};
     data.captureProjection=glm::scale(glm::mat4(1),glm::vec3(.88f,.88f,1))*view.viewProjection;
     const auto count = std::min(view.lights.size(),data.lights.size());
     std::copy_n(view.lights.begin(),count,data.lights.begin());
     data.localCount.x = float(count);
-    data.localCount.y = movingShadow ? 1.f/float(dynamicSize) : 0.f;
-    lightMatrix=closeMatrix=sampled;
-    if(nearRadius>0&&farRadius>0){
-        // The same light frame as the distant map, at the near sun step, with
-        // the depth window following the focus and the distant map's range.
-        const float zoom=shadowRadius/nearCover;
-        const float nearHour=std::round(hour*480.f)/480.f;
-        const auto basis=lightView(daylight(nearHour).direction);
-        const glm::vec3 f=basis*glm::vec4(view.eye+forward*std::min(4.f,nearRadius*.3f),1);
-        const glm::vec2 xy(f);
-        const float depth=-f.z;
-        const auto stale=[&](const NearSlot& s){
-            return s.hour!=nearHour||s.variant!=view.variant||std::abs(depth-s.depth)>.3f*shadowRadius||
-                   glm::any(glm::greaterThan(glm::abs(xy-s.center),glm::vec2(.5f*nearMargin)));
-        };
-        if(view.cameraCut)nearActive=nearBuilding=-1;
-        if(nearBuilding<0&&(nearActive<0||stale(nearSlots[size_t(nearActive)]))){
-            const float step=2.f*nearCover/float(dynamicSize);
-            const auto c=glm::round(xy/step)*step;
-            const float d=std::round(depth);
-            nearBuilding=nearActive==0?1:0;
-            nearSlots[size_t(nearBuilding)]={cascade(basis,c,nearCover,d,shadowRadius),c,d,nearHour,view.variant};
-            nearStep=0;
-        }
-        nearChunks=nearBuilding<0?0u:nearActive<0?NearSteps-nearStep:1u;
-        nearSource=nearBuilding>=0&&nearStep+nearChunks>=NearSteps?nearBuilding:nearActive;
-        const auto& source=nearSlots[size_t(nearSource)];
-        data.closeMatrix=closeMatrix=source.matrix;
-        data.localCount={float(count),zoom,source.center};
-    } else if(nearRadius>0){
-        // Retain the distant map's depth range, including tall occluders.
-        // Snap the XY window to texels in light space to avoid swimming. The
-        // sun steps by 7.5 game seconds, well under a texel for near casters.
-        const float zoom=radius/nearCover;
-        const float nearHour=std::round(hour*480.f)/480.f;
-        const auto close=projection*glm::lookAtRH(center+2.f*radius*daylight(nearHour).direction,center,glm::vec3(0,1,0));
-        const glm::vec2 focus=close*glm::vec4(view.eye+forward*std::min(4.f,nearRadius*.3f),1);
-        // Rebuild once the focus has used half the margin, leaving the other
-        // half for the frames the rebuild takes.
-        const float slack=.5f*nearMargin/radius;
-        const auto stale=[&](const NearSlot& s){
-            return s.hour!=nearHour||s.variant!=view.variant||
-                   glm::any(glm::greaterThan(glm::abs(focus-s.center),glm::vec2(slack)));
-        };
-        if(view.cameraCut)nearActive=nearBuilding=-1;
-        if(nearBuilding<0&&(nearActive<0||stale(nearSlots[size_t(nearActive)]))){
-            const float step=2.f/(zoom*float(dynamicSize));
-            const auto snapped=glm::round(focus/step)*step;
-            glm::mat4 crop(1);
-            crop[0][0]=crop[1][1]=zoom;
-            crop[3][0]=-snapped.x*zoom;crop[3][1]=-snapped.y*zoom;
-            nearBuilding=nearActive==0?1:0;
-            nearSlots[size_t(nearBuilding)]={crop*close,snapped,0.f,nearHour,view.variant};
-            nearStep=0;
-        }
-        // Without a ready slot the whole rebuild happens now.
-        nearChunks=nearBuilding<0?0u:nearActive<0?NearSteps-nearStep:1u;
-        nearSource=nearBuilding>=0&&nearStep+nearChunks>=NearSteps?nearBuilding:nearActive;
-        const auto& source=nearSlots[size_t(nearSource)];
-        data.closeMatrix=closeMatrix=source.matrix;
-        data.localCount={float(count),zoom,source.center};
-    }
+    if(nearRadius>0){
+        data.localCount.y=nearby->fade();
+        data.nearMatrix={nearby->earlier().matrix,nearby->later().matrix};
+        data.laterMatrix=distant->later().matrix;
+        data.middleMatrix={middle->earlier().matrix,middle->later().matrix};
+        data.cascades={nearRadius,middle->radius,middle->fade(),distant->fade()};
+    } else data.cascades={0,float(movingShadow!=nullptr),0,0};
     if(view.pose.size()>data.pose.size())throw std::invalid_argument("Object palette exceeds 64 transforms");
     std::copy(view.pose.begin(),view.pose.end(),data.pose.begin());
     size_t bytes=offsetof(Lighting,pose);

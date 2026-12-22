@@ -31,7 +31,7 @@ struct Pipeline final {
     vk::UniquePipeline coverage;
     vk::UniquePipeline lines;
     vk::UniquePipeline transparent;
-    vk::UniquePipeline shadow;
+    vk::UniquePipeline shadow, rollingShadow; // They differ in the depth format.
     vk::UniquePipeline mirror;
     vk::UniquePipeline atmosphere;
     vk::UniquePipeline rain;

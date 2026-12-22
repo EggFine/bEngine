@@ -92,6 +92,7 @@ target_sources(bEngine PRIVATE
     RHI/Presentation/PresentationSession.cpp
     RHI/Vulkan/Memory.cpp
     RHI/Vulkan/Materials.cpp
+    RHI/Vulkan/RollingShadow.cpp
     RHI/Vulkan/Textures.cpp
     RHI/Vulkan/Occlusion.cpp
     RHI/Vulkan/Parts.cpp

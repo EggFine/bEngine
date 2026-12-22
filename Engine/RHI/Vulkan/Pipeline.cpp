@@ -1,4 +1,5 @@
 #include "RHI/Vulkan/Pipeline.hpp"
+#include "RHI/Vulkan/RollingShadow.hpp"
 #include "RHI/Vulkan/Swapchain.hpp"
 #include <array>
 #include <fstream>
@@ -205,6 +206,8 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         shadowInfo.pRasterizationState = &bias;
         shadowInfo.pMultisampleState = &single;
         shadow = ctx.device->createGraphicsPipelineUnique({},shadowInfo).value;
+        shadowRender.depthAttachmentFormat = RollingShadow::Format;
+        rollingShadow = ctx.device->createGraphicsPipelineUnique({},shadowInfo).value;
     }
     if (atlas) {
         const auto uiVert = loadShader(*ctx.device, shaders / "Overlay.vertex.spv");
