@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iterator>
 
 namespace be::world::mesh {
@@ -49,6 +50,9 @@ std::shared_ptr<const Patch> Mesher::ground(ChunkPos c) {
         a.surface = Surface::Pad, a.pad = true, a.level = plotLevel(plot);
         areas.push_back(std::move(a));
     }
+    // Plots lie on whole decimetres, so one in a row may reach a few
+    // centimetres into the next. The higher one shows there and counts.
+    std::ranges::stable_sort(areas, std::ranges::greater{}, &Area::level);
     // The beds of ponds lie under everything a road brings.
     std::vector<Area> beds;
     for (const Pond& pond : p->features.ponds) {

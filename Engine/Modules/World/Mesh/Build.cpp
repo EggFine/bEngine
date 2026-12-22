@@ -61,7 +61,7 @@ void step(Assembler& parts, glm::dvec2 a, glm::dvec2 b, double ha, double hb, do
 
 // One piece of ground: bare or part of an area, flat within a triangle of the
 // grid. Where it stands above what lies beyond an edge, a kerb closes the step.
-void piece(const Patch& p, Assembler& parts, const Polygon& ring, const Area* on, Surface bare) {
+void piece(const Patch& p, Assembler& parts, const Polygon& ring, const Area* on, Surface bare, const std::vector<uint16_t>& over) {
     const Surface s = on ? on->surface : bare;
     const bool solid = s != Surface::Water;
     const uint64_t salt = on ? uint64_t(on - p.features.areas.data()) + 1 : 0;
@@ -80,21 +80,39 @@ void piece(const Patch& p, Assembler& parts, const Polygon& ring, const Area* on
         last = next;
     }
     if (p.level > 0) return;
+    const auto wall = [&](glm::dvec2 a, glm::dvec2 b, glm::dvec2 out) {
+        const Area* beyond = p.area((a + b) * 0.5 + out * 0.01);
+        if (beyond && beyond->pad) return; // Pads close the steps round them.
+        step(parts, a, b, p.lie(on, a), p.lie(on, b), p.lie(beyond, a), p.lie(beyond, b));
+    };
+    std::vector<double> stops;
     for (size_t k = 0; k < ring.size(); ++k) {
         const glm::dvec2 a = ring[k], b = ring[(k + 1) % ring.size()];
-        if (glm::length(b - a) < 1e-3 || alongGrid(p, a, b)) continue;
-        const glm::dvec2 d = glm::normalize(b - a);
-        const Area* beyond = p.area((a + b) * 0.5 + glm::dvec2(d.y, -d.x) * 0.01);
-        if (beyond && beyond->portal >= 0 && glm::dot(glm::dvec2(d.y, -d.x), p.features.portals[size_t(beyond->portal)].in) > 0.9) continue; // The way in.
-        const double ha = p.lie(on, a), hb = p.lie(on, b), ba = p.lie(beyond, a), bb = p.lie(beyond, b);
-        const Surface made = beyond && beyond->pad && beyond->surface == Surface::Dirt ? Surface::Dirt : Surface::Concrete;
-        step(parts, a, b, ha, hb, ba, bb, made);
-        // A pad is one flat sheet and leaves the step up to it to the ground.
-        if (beyond && beyond->pad) step(parts, b, a, bb, ba, hb, ha);
+        const double length = glm::length(b - a);
+        if (length < 1e-3 || alongGrid(p, a, b)) continue;
+        const glm::dvec2 d = (b - a) / length, out(d.y, -d.x);
+        // What lies beyond may change along the edge, at the corner of an
+        // area or where the side of one meets it.
+        stops.assign({0, length});
+        for (const uint16_t n : over) {
+            const Polygon& r = p.features.areas[n].ring;
+            for (size_t e = 0; e < r.size(); ++e) {
+                const glm::dvec2 c = r[e], side = r[(e + 1) % r.size()] - c;
+                const double turn = cross(d, side);
+                if (std::abs(turn) < 1e-3 * glm::length(side)) continue; // Runs along it.
+                const double t = cross(c - a, side) / turn, u = cross(c - a, d) / turn;
+                if (t > 0.005 && t < length - 0.005 && u > -0.001 && u < 1.001) stops.push_back(t);
+            }
+        }
+        std::ranges::sort(stops);
+        for (size_t n = 0; n + 1 < stops.size(); ++n)
+            if (stops[n + 1] - stops[n] > 1e-3) wall(a + d * stops[n], a + d * stops[n + 1], out);
     }
 }
 
-// A pad, cut at the rim of the tile, with the steps down to other pads.
+// A pad, cut at the rim of the tile, with the walls down from it and up to
+// what lies higher. They follow its own outline: the ground around comes in
+// pieces, and the finest are dropped.
 void sheet(const Patch& p, Assembler& parts, const Area& pad) {
     const double size = p.metres() * Patch::Cells;
     const Polygon tile = {{0, 0}, {size, 0}, {size, size}, {0, size}};
@@ -104,24 +122,47 @@ void sheet(const Patch& p, Assembler& parts, const Area& pad) {
     std::vector<glm::vec3> corners;
     for (const glm::dvec2& c : q) corners.push_back(lifted(c, pad.level));
     parts.face(pad.surface, true, corners);
+    std::vector<double> stops;
     for (size_t k = 0; k < q.size(); ++k) {
         const glm::dvec2 a = q[k], b = q[(k + 1) % q.size()];
         const double length = glm::length(b - a);
-        if (length < 0.01 || alongGrid(p, a, b)) continue;
+        const auto rim = [&](double u, double v) { return std::abs(u - v) < 1e-6 && (u < 1e-6 || u > size - 1e-6); };
+        if (length < 0.01 || rim(a.x, b.x) || rim(a.y, b.y)) continue;
         const glm::dvec2 d = (b - a) / length, out(d.y, -d.x);
-        // Neighbours change where their corners lie along the edge.
-        std::vector<double> stops{0, length};
+        if (pad.portal >= 0 && glm::dot(out, p.features.portals[size_t(pad.portal)].in) < -0.9) continue; // The way in.
+        // What lies beyond changes where the sides of other areas cross a
+        // line just outside, and its slope at every line of the grid.
+        constexpr double Beside = 0.03;
+        stops.assign({0, length});
+        const auto stop = [&](double t) {
+            if (t > 0.005 && t < length - 0.005) stops.push_back(t);
+        };
+        const auto grid = [&](double from, double slope) {
+            if (std::abs(slope) < 1e-6) return;
+            const double to = from + slope * length, m = p.metres();
+            for (double line = std::ceil(std::min(from, to) / m) * m; line <= std::max(from, to); line += m) stop((line - from) / slope);
+        };
+        grid(a.x, d.x), grid(a.y, d.y), grid(a.x - a.y, d.x - d.y);
+        const glm::dvec2 start = a + out * Beside, low = glm::min(a, b) - 0.1, high = glm::max(a, b) + 0.1;
         for (const Area& o : p.features.areas) {
-            if (!o.pad) break;
-            for (const glm::dvec2& c : o.ring)
-                if (const double t = glm::dot(c - a, d); t > 0.01 && t < length - 0.01 && std::abs(cross(d, c - a)) < 0.3) stops.push_back(t);
+            if (&o == &pad || o.low.x > high.x || o.low.y > high.y || o.high.x < low.x || o.high.y < low.y) continue;
+            for (size_t e = 0; e < o.ring.size(); ++e) {
+                const glm::dvec2 c = o.ring[e], side = o.ring[(e + 1) % o.ring.size()] - c;
+                const double turn = cross(d, side);
+                if (std::abs(turn) < 1e-9) continue;
+                if (const double u = cross(c - start, d) / turn; u >= 0 && u <= 1) stop(cross(c - start, side) / turn);
+            }
         }
         std::ranges::sort(stops);
         for (size_t n = 0; n + 1 < stops.size(); ++n) {
-            if (stops[n + 1] - stops[n] < 0.01) continue;
-            const glm::dvec2 from = a + d * stops[n], to = a + d * stops[n + 1];
-            const Area* beyond = p.area((from + to) * 0.5 + out * 0.03);
-            if (beyond && beyond->pad && beyond != &pad) step(parts, from, to, pad.level, pad.level, beyond->level, beyond->level);
+            if (stops[n + 1] - stops[n] < 1e-4) continue;
+            const glm::dvec2 from = a + d * stops[n], to = a + d * stops[n + 1], beside = out * Beside;
+            const Area* beyond = p.area((from + to) * 0.5 + beside);
+            if (beyond == &pad) continue;
+            const Surface made = pad.surface == Surface::Dirt || (beyond && beyond->surface == Surface::Dirt && beyond->pad) ? Surface::Dirt : Surface::Concrete;
+            const double ha = p.lie(beyond, from), hb = p.lie(beyond, to);
+            step(parts, from, to, pad.level, pad.level, ha, hb, made);
+            if (!beyond || !beyond->pad) step(parts, to, from, hb, ha, pad.level, pad.level, made);
         }
     }
 }
@@ -133,10 +174,10 @@ void cut(const Patch& p, Assembler& parts, const Polygon& triangle, const std::v
         const Area& a = p.features.areas[k];
         rest.clear();
         for (const Polygon& q : left)
-            if (const Polygon in = split(q, a.ring, rest); !in.empty() && !a.pad) piece(p, parts, in, &a, bare);
+            if (const Polygon in = split(q, a.ring, rest); !in.empty() && !a.pad) piece(p, parts, in, &a, bare, over);
         left.swap(rest);
     }
-    for (const Polygon& q : left) piece(p, parts, q, nullptr, bare);
+    for (const Polygon& q : left) piece(p, parts, q, nullptr, bare, over);
 }
 
 // A slab with a parapet on either side, cut at the rim of the tile.

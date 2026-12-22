@@ -104,13 +104,15 @@ void heights(Generator& g) {
         const TileMesh t = m.build(c);
         for (int k = 0; k < 60; ++k, ++tried) {
             const WorldPos p{c, rng.range(0, ChunkSize - 1), rng.range(0, ChunkSize - 1)};
-            float y;
-            check(under(t, float(p.x) / 10, -float(p.z) / 10, y), "The ground has a hole");
             const float x = float(p.x) / 10, z = -float(p.z) / 10;
             float mine = 0, theirs = 0;
             check(std::abs(t.height(x, z) - m.height(p)) < 0.005f && t.deck(x, z, mine) == m.deck(p, theirs) && std::abs(mine - theirs) < 0.005f, "A tile and its mesher answer differently");
-            float top = m.height(p), over;
-            if (m.deck(p, over)) top = std::max(top, over);
+            // Plots and streets lie on whole decimetres. A point right on the
+            // edge of one has two heights, so look a little beside it.
+            const float bx = x + 0.013f, bz = z - 0.017f;
+            float y, top = t.height(bx, bz), over;
+            check(under(t, bx, bz, y), "The ground has a hole");
+            if (t.deck(bx, bz, over)) top = std::max(top, over);
             worst = std::max(worst, double(std::abs(y - top)));
         }
     }
@@ -255,6 +257,100 @@ void plots(Generator& g) {
     check(wall <= 2.5, "A wall around a plot is taller than 2.5 m");
 }
 
+// Walls close the step all the way round a plot or a pond, corners included:
+// looks at every quarter of a metre for a face over the middle of the step.
+void walls(Generator& g) {
+    Mesher m(g);
+    int64_t points = 0, open = 0;
+    double most = 0;
+    const auto inside = [](const std::array<glm::dvec2, 4>& r, glm::dvec2 q) {
+        for (size_t k = 0; k < 4; ++k) {
+            const glm::dvec2 e = r[(k + 1) % 4] - r[k], o = q - r[k];
+            if (e.x * o.y - e.y * o.x < 0) return false;
+        }
+        return true;
+    };
+    const auto round = [&](const TileMesh& t, const std::array<glm::dvec2, 4>& ring, double level) { // Metres in the tile, counter-clockwise.
+        glm::dvec2 low = ring[0], high = ring[0];
+        for (const glm::dvec2& c : ring) low = glm::min(low, c), high = glm::max(high, c);
+        std::vector<std::array<glm::dvec3, 3>> faces; // Upright ones nearby, z to the north.
+        for (size_t k = 0; k + 2 < t.indices.size(); k += 3) {
+            std::array<glm::dvec3, 3> f;
+            for (size_t c = 0; c < 3; ++c) f[c] = glm::dvec3(t.vertices[t.indices[k + c]].position) * glm::dvec3(1, 1, -1);
+            const glm::dvec3 n = glm::cross(f[1] - f[0], f[2] - f[0]);
+            if (std::abs(n.y) > 0.01 * glm::length(n)) continue;
+            const glm::dvec3 a = glm::min(f[0], glm::min(f[1], f[2])), b = glm::max(f[0], glm::max(f[1], f[2]));
+            if (b.x > low.x - 0.1 && a.x < high.x + 0.1 && b.z > low.y - 0.1 && a.z < high.y + 0.1) faces.push_back(f);
+        }
+        // The plots around. Houses in a row stand wall to wall, and as plots
+        // lie on whole decimetres one may reach a little into the next: the
+        // step between the two is where the higher one ends.
+        std::vector<std::array<glm::dvec2, 4>> others;
+        for (int n = 0; n < 9; ++n)
+            for (const Plot* near : g.plots(ChunkPos{t.tile.x + n % 3 - 1, t.tile.z + n / 3 - 1})) {
+                const Plot& p = *near;
+                if (p.use == LandUse::Green) continue;
+                const glm::dvec2 c(double(p.gx - int64_t(t.tile.x) * ChunkSize) / 10, double(p.gz - int64_t(t.tile.z) * ChunkSize) / 10);
+                const glm::dvec2 u = glm::dvec2(p.dirX, p.dirZ) / double(Unit) * (p.width / 20.0), v = glm::dvec2(-p.dirZ, p.dirX) / double(Unit) * (p.depth / 20.0);
+                if (glm::length(c - (ring[0] + ring[2]) * 0.5) > 0.2) others.push_back({c - u - v, c + u - v, c + u + v, c - u + v});
+            }
+        for (size_t e = 0; e < 4; ++e) {
+            const glm::dvec2 a = ring[e], b = ring[(e + 1) % 4];
+            const double length = glm::length(b - a);
+            const glm::dvec2 d = (b - a) / length, out(d.y, -d.x);
+            for (double at = 0.1; at < length - 0.1; at += 0.25) {
+                const glm::dvec2 q = a + d * at, beside = q + out * 0.03;
+                if (std::min(beside.x, beside.y) < 0.1 || std::max(beside.x, beside.y) > 63.9) continue;
+                const double ground = t.height(float(beside.x), -float(beside.y));
+                if (std::abs(ground - level) < 0.1) continue;
+                ++points;
+                double into = 0;
+                for (const auto& o : others)
+                    if (ground > level && inside(o, beside))
+                        while (into < 0.15 && inside(o, q - out * (into + 0.01))) into += 0.01;
+                most = std::max(most, into);
+                const glm::dvec3 middle(q.x - out.x * into, (ground + level) / 2, q.y - out.y * into);
+                const bool shut = std::ranges::any_of(faces, [&](const std::array<glm::dvec3, 3>& f) {
+                    const glm::dvec3 n = glm::cross(f[1] - f[0], f[2] - f[0]);
+                    const double size = glm::length(n);
+                    if (size < 1e-9 || std::abs(glm::dot(middle - f[0], n)) > 0.04 * size) return false;
+                    for (size_t c = 0; c < 3; ++c)
+                        if (glm::dot(glm::cross(f[(c + 1) % 3] - f[c], middle - f[c]), n) < -0.03 * size * glm::length(f[(c + 1) % 3] - f[c])) return false;
+                    return true;
+                });
+                if (shut) continue;
+                ++open;
+                std::printf("Open: tile %d %d at %.3f %.3f, %.2f of %.2f m along side %zu towards %.3f %.3f, ground %.3f against %.3f, %.2f m into another plot\n", t.tile.x, t.tile.z, q.x, q.y, at, length, e, d.x, d.y, ground,
+                            level, into);
+            }
+        }
+    };
+    const auto centres = samples(g);
+    for (size_t k = 0; k < 12; k += 3)
+        for (int n = 0; n < 9; ++n) {
+            const TileMesh t = m.build(ChunkPos{centres[k].x + n % 3 - 1, centres[k].z + n / 3 - 1});
+            for (const Placement& at : t.plots) {
+                if (at.plot.use == LandUse::Green) continue;
+                const double w = at.plot.width / 10.0, d = at.plot.depth / 10.0;
+                const glm::dvec2 c(at.corner.x, -at.corner.z), u(at.turn), v(-u.y, u.x);
+                round(t, {c, c + u * w, c + u * w + v * d, c + v * d}, at.ground);
+            }
+        }
+    const int64_t plots = points;
+    for (int64_t cell = 0; cell < 1600 && points < plots + 2000; ++cell)
+        for (const Pond& p : g.ponds(cell % 40 - 20, cell / 40 - 20)) {
+            const ChunkPos c = WorldPos::at((p.x[0] + p.x[2]) / 2, (p.z[0] + p.z[2]) / 2).chunk;
+            std::array<glm::dvec2, 4> ring;
+            for (size_t e = 0; e < 4; ++e) ring[e] = {double(p.x[e] - int64_t(c.x) * ChunkSize) / 10, double(p.z[e] - int64_t(c.z) * ChunkSize) / 10};
+            const TileMesh t = m.build(c);
+            round(t, ring, t.height(float(ring[0].x + ring[2].x) / 2, -float(ring[0].y + ring[2].y) / 2));
+        }
+    std::printf("Walls: %lld points around plots and %lld around ponds, %lld open; plots reach at most %.2f m into the next\n", (long long)plots, (long long)(points - plots), (long long)open, most);
+    check(plots > 500 && points > plots + 500, "Too few steps to tell");
+    check(open == 0, "A wall has a hole in it");
+    check(most < 0.12, "Plots overlap by more than their rounding");
+}
+
 // Every tunnel has a mouth at both ends: the road runs level into it and the
 // hill stands over it.
 void tunnels(Generator& g) {
@@ -274,7 +370,21 @@ void tunnels(Generator& g) {
                 const bool beside = std::ranges::any_of(g.linksNear(at.gx - 600, at.gz - 600, at.gx + 600, at.gz + 600), [&](const Link* o) {
                     return o != l && std::ranges::any_of(o->points, [&](const LinkPoint& q) { return std::abs(q.gx - at.gx) < 600 && std::abs(q.gz - at.gz) < 600; });
                 });
-                if (beside) ++besides;
+                if (beside) {
+                    ++besides;
+                    // Metre by metre over the last 20 m to the mouth.
+                    const double dx = double(road.gx - at.gx), dz = double(road.gz - at.gz), span = std::hypot(dx, dz);
+                    double off = 0, rise = 0, front = 0, last = 0;
+                    for (int k = 1; k <= 20 && k * 10 < span; ++k) {
+                        const double u = k * 10 / span, ground = m.height(WorldPos::at(at.gx + std::llround(dx * u), at.gz + std::llround(dz * u)));
+                        const double wanted = (at.height + (road.height - at.height) * u) / 100;
+                        if (k == 1) front = ground - wanted;
+                        else rise = std::max(rise, std::abs(ground - last));
+                        off = std::max(off, std::abs(ground - wanted)), last = ground;
+                    }
+                    std::printf("Mouth beside a road at %lld %lld: 1 m in front the ground is %.2f m off, at most %.2f m within 20 m, at most %.2f m from one metre to the next\n", (long long)at.gx,
+                                (long long)at.gz, front, off, rise);
+                }
                 else gap = std::max(gap, std::abs(double(m.height(out)) - (at.height * 0.75 + road.height * 0.25) / 100));
                 int64_t walls = 0;
                 const glm::vec3 centre(float(at.gx - int64_t(t.tile.x) * ChunkSize) / 10, float(at.height) / 100 + 3, -float(at.gz - int64_t(t.tile.z) * ChunkSize) / 10);
@@ -382,6 +492,10 @@ void timing(Generator& g) {
         Generator fresh(Seed);
         Mesher first(fresh);
         const auto t0 = std::chrono::steady_clock::now();
+        fresh.links(c);
+        const auto roads = std::chrono::steady_clock::now();
+        fresh.plots(c);
+        const auto blocks = std::chrono::steady_clock::now();
         first.build(c);
         const auto t1 = std::chrono::steady_clock::now();
         for (int k = 0; k < 49; ++k) first.build(ChunkPos{c.x + k % 7 - 3, c.z + k / 7 - 3});
@@ -390,6 +504,7 @@ void timing(Generator& g) {
         const auto t3 = std::chrono::steady_clock::now();
         const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
         std::printf("From nothing: %.0f ms for the first chunk of a town, %.0f ms for the 48 around it, %.0f ms for 3 by 3 km at level 2\n", ms(t0, t1), ms(t1, t2), ms(t2, t3));
+        std::printf("Of the first chunk %.0f ms go to its roads, %.0f ms to its plots\n", ms(t0, roads), ms(roads, blocks));
     }
     Mesher m(g);
     const Settlement town = place(g, Region::OldCity, SettlementKind::City);
@@ -460,15 +575,15 @@ int main(int argc, char** argv) {
             obj(g, argv[2], "lake", at);
             return 0;
         }
-        shape(g);
-        seams(g);
-        heights(g);
-        roads(g);
-        plots(g);
-        tunnels(g);
-        water(g);
-        ponds(g);
-        timing(g);
+        // One part that fails does not hide what the others find.
+        int failed = 0;
+        for (void (*part)(Generator&) : {shape, seams, heights, roads, plots, walls, tunnels, water, ponds, timing}) try {
+                part(g);
+            } catch (const std::exception& e) {
+                std::printf("FAIL %s\n", e.what());
+                ++failed;
+            }
+        if (failed) return 1;
         std::printf("World mesh tests passed.\n");
         return 0;
     } catch (const std::exception& e) {

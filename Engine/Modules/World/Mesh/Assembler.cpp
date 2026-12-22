@@ -24,7 +24,9 @@ void Assembler::triangle(Surface s, bool solid, uint32_t a, uint32_t b, uint32_t
 
 void Assembler::face(Surface s, bool solid, std::span<const glm::vec3> corners) {
     if (corners.size() < 3) return;
-    const glm::vec3 across = glm::cross(corners[1] - corners[0], corners[2] - corners[0]);
+    // Over all the corners: a wall that starts from nothing has two in one place.
+    glm::vec3 across(0);
+    for (size_t k = 2; k < corners.size(); ++k) across += glm::cross(corners[k - 1] - corners[0], corners[k] - corners[0]);
     const float area = glm::length(across);
     if (area < 1e-6f) return;
     const glm::vec3 normal = across / area;
@@ -39,7 +41,7 @@ void Assembler::face(Surface s, bool solid, std::span<const glm::vec3> corners) 
         v.tangent = glm::vec4(right, 1);
         const uint32_t n = loose(s, solid, v);
         if (k == 0) first = n;
-        if (k >= 2) triangle(s, solid, first, n - 1, n);
+        if (k >= 2 && glm::length(glm::cross(corners[k - 1] - corners[0], p - corners[0])) > 1e-7f) triangle(s, solid, first, n - 1, n);
     }
 }
 
