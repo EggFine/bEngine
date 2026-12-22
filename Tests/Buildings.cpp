@@ -215,7 +215,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0xf63d220776d3b377;
+    constexpr uint64_t expected = 0x733c4133de539a26;
     std::printf("Digest of 16 walk-ups, 8 self-built houses, 4 shophouses, 4 towers and 4 offices: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -392,6 +392,18 @@ void breakages() {
                                Side::Front});
     });
     broken(Rule::Fitted, [](Building& b) { b.floors[3].furniture.clear(); });
+    // A storey too low to walk under the stair of the next, and a well too short to turn round in.
+    broken(Rule::Stairs, [](Building& b) { b.floors[1].height = 2000; });
+    broken(Rule::Stairs, [](Building& b) {
+        for (Room& r : b.floors[1].rooms)
+            if (r.type == RoomType::Stair) r.box.y1 -= 1500;
+    });
+    // A door half way up.
+    broken(Rule::Stairs, [](Building& b) {
+        Floor& f = b.floors[2];
+        for (Door& d : f.doors)
+            if (d.from >= 0 && f.rooms[size_t(d.from)].type == RoomType::Stair) d.offset += 1500;
+    });
     broken(Rule::Balcony, [](Building& b) { b.floors[1].balconies[0].box = b.floors[1].rooms[2].box; });
     broken(Rule::Window, [](Building& b) { b.floors[1].walls[size_t(b.floors[1].windows[0].wall)].party = true; });
     broken(Rule::Tiling, [](Building& b) { b.floors[1].outline[0].x1 += Grid; });

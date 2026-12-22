@@ -189,7 +189,9 @@ void doors(Building& b, Floor& f, const Unit& u, det::Rng& rng) {
     }
     // Fire doors between the corridor, the lobby before the lifts and the stairs.
     addDoor(f, u.corridor, u.lobby, 1200, true, DoorAt::Middle);
-    for (int32_t s : u.stairs) addDoor(f, u.lobby, s, 1000, true, DoorAt::Middle);
+    // A lobby as deep as the stair is long keeps its door by the corridor,
+    // where the landing is; further along it would open onto the steps.
+    for (int32_t s : u.stairs) addDoor(f, u.lobby, s, 1000, true, u.stairs.size() > 1 ? DoorAt::Middle : DoorAt::Start);
     for (int32_t l : u.lifts) addDoor(f, u.lobby, l, LiftDoor, false, DoorAt::Middle);
     for (int32_t r = 0; r < int32_t(f.rooms.size()); ++r)
         if (f.rooms[size_t(r)].type == RoomType::Storage && f.rooms[size_t(r)].household < 0 && findWall(f, u.lobby, r, 1200) >= 0)

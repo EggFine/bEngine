@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Modules/Building/Building.hpp"
+#include "Modules/Building/Stairs.hpp"
 #include "Scene/Mesh.hpp"
 
 #include <array>
@@ -124,22 +124,10 @@ int32_t plinth(const Building&);
 // back along the other side; or straight on, in wells too narrow to turn.
 // Millimetres, in the frame of the well: `x` from the clear face behind the
 // floor landing towards the far end, `z` across from 0 to `width`.
-struct StairPlan {
-    int32_t flight = -1, floor = 0; // Index into Building::flights, and the storey it starts from.
-    glm::vec3 origin{};             // Of the well's frame in the building frame, metres.
+struct StairPlan : Staircase {
+    glm::vec3 origin{}; // Of the well's frame in the building frame, metres.
     glm::vec2 turn{1, 0};
-    int32_t width = 0, length = 0; // Clear of the walls.
-    int32_t landing = 0;           // Depth of the floor landing.
-    int32_t lane = 0, tread = 0;   // Width of a run, and going of a step.
-    int32_t first = 0, second = 0; // Risers in the runs. No second run: straight.
-    int32_t storey = 0;            // Height climbed.
-    bool firstHigh = false;        // The first run is on the side of larger z.
-    bool top = false;              // No flight above it.
-    int32_t sunken = 0;            // Depth of the street door's floor below the landing.
 
-    int32_t risers() const { return first + second; }
-    int32_t turnAt() const { return landing + (first - 1) * tread; } // Where the half landing begins.
-    int32_t backAt() const { return second ? turnAt() - (second - 1) * tread : turnAt(); } // Where the flight reaches the storey above.
     float height(int32_t riser) const { return metres(storey) * float(riser) / float(risers()); } // Metres.
     // From the frame of the well to the building frame.
     glm::vec3 at(float x, float y, float z) const;

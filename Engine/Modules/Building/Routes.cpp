@@ -1,4 +1,5 @@
 #include "Modules/Building/Routes.hpp"
+#include "Modules/Building/Stairs.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -178,6 +179,20 @@ void checkEgress(const Building& b, Report& rep) {
         if (nearest > farthest) rep.add(Rule::Egress, std::format("household {} is {} mm from a stair", h, nearest));
         if ((offices || storeys > 18) && stairs.size() < 2) rep.add(Rule::Egress, std::format("household {} has {} stairs to escape by", h, stairs.size()));
         if (storeys >= 12 && lifts.size() < 2) rep.add(Rule::Egress, std::format("household {} has {} lifts", h, lifts.size()));
+    }
+}
+
+void checkStairs(const Building& b, Report& rep) {
+    const std::vector<Staircase> all = staircases(b);
+    for (const Staircase& s : all) {
+        const auto fail = [&](const char* what, int32_t have, int32_t need) {
+            rep.add(Rule::Stairs, std::format("floor {} flight {} has {} mm {}, not {}", s.floor, s.flight, have, what, need));
+        };
+        if (const int32_t head = headroom(s, above(b, all, s)); head < StairHeadroom) fail("of headroom", head, StairHeadroom);
+        if (s.lane < StairLane) fail("of width", s.lane, StairLane);
+        if (s.second && s.length - s.turnAt() < HalfLanding) fail("to turn round in", s.length - s.turnAt(), HalfLanding);
+        for (const bool up : {false, true})
+            if (s.second && !open(b, s, up)) rep.add(Rule::Stairs, std::format("floor {} flight {} {} has a door on the steps, or none at the landing", s.floor, s.flight, up ? "where it arrives" : "where it begins"));
     }
 }
 

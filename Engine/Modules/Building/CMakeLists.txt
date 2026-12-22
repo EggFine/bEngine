@@ -13,6 +13,7 @@ add_library(bEngineBuilding STATIC EXCLUDE_FROM_ALL
     Flats.cpp
     Validate.cpp
     Routes.cpp
+    Stairs.cpp
     Text.cpp
     Space.cpp
     Furniture.cpp

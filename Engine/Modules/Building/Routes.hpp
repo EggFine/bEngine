@@ -16,5 +16,7 @@ void checkStoreys(const Building&, Report&);
 // through shared space. Above 18 storeys there are two stairs to choose from,
 // and from 12 storeys two lifts.
 void checkEgress(const Building&, Report&);
+// People fit under and between the parts of every stair.
+void checkStairs(const Building&, Report&);
 
 } // namespace be::building

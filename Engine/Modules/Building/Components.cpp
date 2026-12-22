@@ -52,7 +52,7 @@ Sill sill(RoomType t) {
     switch (t) {
     case RoomType::Bath: return {1500, 600};
     case RoomType::Kitchen: return {1000, 1200};
-    case RoomType::Stair: return {1500, 1200}; // At the half landing.
+    case RoomType::Stair: return {1800, 900}; // Over the half landing, which may stand a riser or two above the middle.
     default: return {900, 1500};
     }
 }

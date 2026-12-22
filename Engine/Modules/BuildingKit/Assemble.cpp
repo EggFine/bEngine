@@ -304,7 +304,12 @@ struct Assembler {
         // of the wall, so it stands beside the wall there.
         const bool two = d.width >= 1200;
         const int32_t clear = d.width - 2 * Lining, wide = two ? clear / 2 : clear;
-        const bool nearStart = d.offset <= w.length() - d.offset - d.width;
+        bool nearStart = d.offset <= w.length() - d.offset - d.width;
+        // In a stairwell it hangs from the jamb away from the steps, or it
+        // would stand across the end of a run.
+        const int32_t room = swing == Side::Right || swing == Side::Back ? w.high : w.low;
+        const StairPlan* well = room < 0 ? nullptr : from(floor, room) ? from(floor, room) : into(floor, room);
+        if (well && w.vertical() == well->alongY) nearStart = !well->highEnd;
         for (const bool start : {true, false}) {
             if (!two && start != nearStart) continue;
             const int32_t at = d.offset + (start ? Lining : d.width - Lining);

@@ -8,109 +8,32 @@ namespace {
 
 enum Kind : int32_t { FlightPiece = 40, LandingPiece };
 
-// Old walk-ups climb in steps of 175 mm. Going under 220 mm is a ladder.
-inline constexpr int32_t Rise = 175, LeastTread = 220, MostTread = 280, LeastLanding = 1080, Gap = 60;
-// The street door of a stair that doubles back opens this far below the
-// ground floor, so its head clears the half landing over it: four steps.
-inline constexpr int32_t Sunken = 600, SunkenSteps = 4, SunkenTread = 280;
-inline constexpr int32_t HalfWall = 120;
-inline constexpr float Waist = .16f, Beam = .35f, BeamWidth = .2f, RailHeight = .95f;
-
-struct Well {
-    Rect clear; // Inside the walls.
-    bool alongY = false, highEnd = false; // The run's axis, and whether the flats' doors are at its high end.
-    bool doubled = false, sunken = false;
-    int32_t landing = LeastLanding;
-};
-
-// How far a door reaches from the end of the well its doors gather at.
-struct Reach {
-    int32_t near, far; // From the low end of the clear well.
-};
-
-Well well(const Building& b, int32_t floor, int32_t room) {
-    const Floor& f = b.floors[size_t(floor)];
-    const Rect r = f.rooms[size_t(room)].box;
-    Well w;
-    w.clear = {r.x0 + HalfWall, r.y0 + HalfWall, r.x1 - HalfWall, r.y1 - HalfWall};
-    w.alongY = r.depth() >= r.width();
-    const int32_t low = w.alongY ? w.clear.y0 : w.clear.x0, high = w.alongY ? w.clear.y1 : w.clear.x1;
-    w.doubled = (w.alongY ? w.clear.width() : w.clear.depth()) >= 1900;
-    // Doors to homes gather at the floor landing; the way in from the street
-    // is at the other end when the stair doubles back.
-    std::vector<Reach> homes, street;
-    for (const Door& d : f.doors) {
-        if (d.from != room && d.to != room) continue;
-        const Wall& wall = f.walls[size_t(d.wall)];
-        const bool across = wall.vertical() != w.alongY; // On an end wall.
-        const int32_t line = w.alongY ? wall.y0 : wall.x0;
-        const int32_t from = across ? line : line + d.offset, to = across ? line : from + d.width;
-        (d.from == Outside || d.to == Outside ? street : homes).push_back({from - low, to - low});
-    }
-    const int32_t length = high - low;
-    int64_t sum = 0;
-    for (const Reach& h : homes) sum += h.near + h.far;
-    w.highEnd = !homes.empty() ? sum > int64_t(homes.size()) * length : !street.empty() && street[0].near + street[0].far < length;
-    for (const Reach& h : homes) {
-        const int32_t reach = w.highEnd ? length - h.near : h.far;
-        if (reach < length / 2) w.landing = std::max(w.landing, reach + 80);
-    }
-    w.sunken = w.doubled && floor == 0 && !street.empty() && (street[0].near + street[0].far > length) != w.highEnd;
-    return w;
-}
+inline constexpr float Waist = metres(StairWaist), Beam = metres(StairBeam), BeamWidth = metres(StairBeamWidth), RailHeight = .95f;
 
 } // namespace
 
 int32_t plinth(const Building& b) {
-    for (const Flight& s : b.flights)
-        if (!s.lift && s.floor == 0 && well(b, 0, s.lower).sunken) return Sunken;
+    for (const Staircase& s : staircases(b))
+        if (s.sunken) return s.sunken;
     // A step up from the street keeps the rain out.
     return 150;
 }
 
 std::vector<StairPlan> stairs(const Building& b) {
     std::vector<StairPlan> out;
-    for (int32_t i = 0; i < int32_t(b.flights.size()); ++i) {
-        const Flight& s = b.flights[size_t(i)];
-        if (s.lift) continue;
-        // The landing serves the doors of both storeys.
-        Well w = well(b, s.floor, s.lower);
-        w.landing = std::max(w.landing, well(b, s.floor + 1, s.upper).landing);
-        const Rect& c = w.clear;
-        StairPlan p;
-        p.flight = i;
-        p.floor = s.floor;
-        p.width = w.alongY ? c.width() : c.depth();
-        p.length = w.alongY ? c.depth() : c.width();
-        p.landing = std::min(w.landing, p.length / 2);
-        p.storey = b.floors[size_t(s.floor)].height;
-        p.sunken = w.sunken ? Sunken : 0;
-        p.top = std::ranges::none_of(b.flights, [&](const Flight& o) { return o.floor == s.floor + 1 && o.lower == s.upper; });
-        const int32_t risers = (p.storey + Rise / 2) / Rise;
-        const int32_t run = p.length - p.landing;
-        if (w.doubled) {
-            // Over a street door the first run climbs higher, to clear its head.
-            p.lane = (p.width - Gap) / 2;
-            p.first = p.sunken ? risers / 2 + 2 : (risers + 1) / 2;
-            p.second = risers - p.first;
-            // The same going on every storey, with a metre left for the longest run's half landing.
-            p.tread = std::clamp((run - 1000) / (risers / 2 + 1) / 5 * 5, LeastTread, MostTread);
-        } else {
-            p.lane = p.width;
-            p.first = risers;
-            p.tread = std::clamp((run - 800) / (risers - 1) / 5 * 5, 160, MostTread);
-        }
+    for (const Staircase& s : staircases(b)) {
         // From the plan's corner behind the floor landing: +X down the well, +Z to its right.
-        const float low = metres(w.alongY ? c.y0 : c.x0), high = metres(w.alongY ? c.y1 : c.x1);
+        StairPlan& p = out.emplace_back(StairPlan{s});
+        const Rect& c = s.well;
+        const float low = metres(s.alongY ? c.y0 : c.x0), high = metres(s.alongY ? c.y1 : c.x1);
         const float y = metres(b.floors[size_t(s.floor)].elevation);
-        if (w.alongY) {
-            p.turn = w.highEnd ? glm::vec2(0, -1) : glm::vec2(0, 1);
-            p.origin = {metres(w.highEnd ? c.x1 : c.x0), y, -(w.highEnd ? high : low)};
+        if (s.alongY) {
+            p.turn = s.highEnd ? glm::vec2(0, -1) : glm::vec2(0, 1);
+            p.origin = {metres(s.highEnd ? c.x1 : c.x0), y, -(s.highEnd ? high : low)};
         } else {
-            p.turn = w.highEnd ? glm::vec2(-1, 0) : glm::vec2(1, 0);
-            p.origin = {w.highEnd ? high : low, y, -metres(w.highEnd ? c.y0 : c.y1)};
+            p.turn = s.highEnd ? glm::vec2(-1, 0) : glm::vec2(1, 0);
+            p.origin = {s.highEnd ? high : low, y, -metres(s.highEnd ? c.y0 : c.y1)};
         }
-        out.push_back(p);
     }
     return out;
 }
@@ -190,8 +113,8 @@ void rail(Builder& b, const Run& r, float z) {
             b.box(Surface::Railing, {x - d, r.y + float(k + 1) * r.rise, z - d}, {x + d, h, z + d}, sides);
         }
     const float a = r.at(0), c = r.at(last), p = .02f;
-    b.box(Surface::Railing, {a - p, r.y, z - p}, {a + p, line(a) + RailHeight, z + p}, sides);
-    b.box(Surface::Railing, {c - p, line(c) - r.rise, z - p}, {c + p, line(c) + RailHeight, z + p}, sides);
+    b.box(Surface::Railing, {a - p, r.y, z - p}, {a + p, line(a) + RailHeight, z + p}, sides | Builder::Top);
+    b.box(Surface::Railing, {c - p, line(c) - r.rise, z - p}, {c + p, line(c) + RailHeight, z + p}, sides | Builder::Top);
     b.bar(Surface::Handrail, {a, line(a) + RailHeight - .03f, z}, {c, line(c) + RailHeight - .03f, z}, .055f, .06f);
     b.solid = true;
     // People meet a plain sheet.
@@ -325,6 +248,9 @@ uint32_t landing(Library& library, const StairPlan& p, bool above) {
             if (high) b.quad(Surface::Concrete, {back, -thick, s.back0}, -X, Y, back - foot, thick);
             else b.quad(Surface::Concrete, {foot, -thick, s.back1}, X, Y, back - foot, thick);
             edge(back, s.back0, s.back1, -rise);
+            // The end of that beam shows in the gap between the runs.
+            if (high) b.quad(Surface::Concrete, {back, -Beam, s.back0}, -X, Y, BeamWidth, Beam - thick);
+            else b.quad(Surface::Concrete, {back - BeamWidth, -Beam, s.back1}, X, Y, BeamWidth, Beam - thick);
         }
         if (p.top) {
             // Nothing climbs on from here: close the edge over the first run.
