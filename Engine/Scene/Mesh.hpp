@@ -31,6 +31,12 @@ struct Texture {
     std::vector<uint8_t> rgba;
     TextureFormat format = TextureFormat::RGBA8;
     std::vector<std::vector<uint8_t>> levels; // Level 0 first, 16 bytes per 4x4 block.
+    std::string name; // As in the source file, for messages.
+    // Its entry in the texture cache, which holds the same levels, or zero.
+    // Clear it when changing the pixels. See releaseTexture in TextureCook.hpp.
+    uint64_t cooked{};
+    // Its pixels are only in the cache. Restore it before anything reads them.
+    [[nodiscard]] bool released() const { return cooked && levels.empty() && rgba.empty(); }
 };
 
 // Coverage shaders output fractional cutout coverage. They still write depth.

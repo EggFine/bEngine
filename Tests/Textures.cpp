@@ -2,6 +2,7 @@
 #include "Core/Log.hpp"
 #include "Platform/Window.hpp"
 #include "Renderer/Renderer.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -10,6 +11,7 @@
 #include <random>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 using namespace be;
 namespace fs = std::filesystem;
@@ -182,6 +184,93 @@ void testCache() {
     fs::remove_all(dir);
 }
 
+// Textures leave memory once uploaded and come back from the cache.
+void testRelease() {
+    const auto dir = fs::temp_directory_path() / "bengine-texture-release-test";
+    fs::remove_all(dir);
+    setTextureCache(dir);
+    // Two textures of one size with other pixels, and the first once more.
+    Mesh mesh;
+    const auto add = [&](Texture t, uint64_t key, const char* name) {
+        cookTexture(t, TextureUse::Color);
+        t.name = name;
+        if (storeCooked(key, t)) t.cooked = key;
+        mesh.textures.push_back(std::move(t));
+    };
+    add(edges(), 101, "edges");
+    add(gradient(), 102, "gradient");
+    add(edges(), 101, "edges");
+    const auto whole = mesh;
+    const auto same = [&] {
+        bool all = mesh.textures.size() == whole.textures.size();
+        for (size_t i = 0; all && i < whole.textures.size(); ++i) all = mesh.textures[i].levels == whole.textures[i].levels;
+        return all;
+    };
+    size_t bytes = 0;
+    for (const auto& t : whole.textures) bytes += textureBytes(t);
+    check(releaseTextures(mesh) == bytes, "release frees every byte", double(bytes));
+    bool gone = true;
+    for (const auto& t : mesh.textures) gone &= t.released() && t.levels.capacity() == 0;
+    check(gone, "released textures hold no pixels");
+    check(!sameTexture(mesh.textures[0], mesh.textures[1]), "released textures of one size stay apart");
+    check(sameTexture(mesh.textures[0], mesh.textures[2]), "one released texture equals itself");
+    check(sameTexture(mesh.textures[0], whole.textures[0]) && !sameTexture(mesh.textures[1], whole.textures[0]),
+          "a released texture compares with one in memory");
+    const auto refused = [](auto&& read) {
+        try { read(); } catch (const std::logic_error&) { return true; }
+        return false;
+    };
+    check(refused([&] { (void)texel(mesh.textures[0], 0, 0); }) && refused([&] { (void)texturePixels(mesh.textures[0]); }),
+          "reading a released texture is refused");
+    restoreTextures(mesh);
+    check(same(), "restored textures are the same byte for byte");
+    // Several threads at once, each with a mesh of its own.
+    std::vector<Mesh> meshes(8, whole);
+    std::vector<uint8_t> right(meshes.size());
+    {
+        std::vector<std::jthread> threads;
+        for (size_t i = 0; i < meshes.size(); ++i) threads.emplace_back([&, i] {
+            bool all = true;
+            for (int round = 0; round < 10; ++round) {
+                all &= releaseTextures(meshes[i]) == bytes;
+                restoreTextures(meshes[i]);
+                for (size_t k = 0; k < whole.textures.size(); ++k) all &= meshes[i].textures[k].levels == whole.textures[k].levels;
+            }
+            right[i] = all;
+        });
+    }
+    check(std::ranges::all_of(right, [](uint8_t r) { return r != 0; }), "several threads release and restore at once");
+    // A lost entry is named, and nothing else changes.
+    releaseTextures(mesh);
+    const auto lost = dir / "0000000000000066.btex", aside = dir / "aside"; // Key 102.
+    fs::rename(lost, aside);
+    std::string message;
+    try { restoreTextures(mesh); } catch (const std::runtime_error& e) { message = e.what(); }
+    check(message.contains("gradient") && !message.contains("edges"), "a lost entry is named");
+    check(mesh.textures[0].released() && mesh.textures[1].released(), "a failed restore changes nothing");
+    fs::rename(aside, lost);
+    restoreTextures(mesh);
+    check(same(), "an entry that is back restores");
+    // Nothing leaves memory that the cache could not give back.
+    fs::resize_file(lost, fs::file_size(lost) / 2);
+    check(releaseTexture(mesh.textures[1]) == 0 && !mesh.textures[1].levels.empty(), "a truncated entry keeps the pixels");
+    for (const auto& name : {"0000000000000065.btex", "0000000000000066.btex"}) fs::remove(dir / name);
+    check(releaseTextures(mesh) == 0 && same(), "missing entries keep the pixels");
+    auto plain = edges();
+    plain.cooked = 101;
+    check(releaseTexture(plain) == 0 && !plain.rgba.empty(), "RGBA8 textures keep their pixels");
+    setTextureCache({});
+    check(!storeCooked(101, whole.textures[0]), "without a cache nothing is stored");
+    check(releaseTextures(mesh) == 0 && same(), "without a cache nothing is released");
+    // A file has the directory's name, so writing fails and says so.
+    fs::remove_all(dir);
+    std::ofstream(dir) << "taken";
+    setTextureCache(dir);
+    check(!storeCooked(101, whole.textures[0]), "a failed write is reported");
+    setTextureCache({});
+    fs::remove_all(dir);
+}
+
 // The hardware decoder is the reference: every partition, rotation and mode
 // the encoder writes, and BC5, must decode the same on the GPU.
 int gpuCheck(const fs::path& bin) {
@@ -262,6 +351,7 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::string_view(argv[1]) == "--gpu") return gpuCheck(fs::absolute(argv[0]).parent_path());
     testCodec();
     testCache();
+    testRelease();
     std::printf(failures ? "Texture tests failed\n" : "Texture tests passed\n");
     return failures ? 1 : 0;
 }

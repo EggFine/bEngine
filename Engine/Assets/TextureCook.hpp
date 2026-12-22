@@ -48,7 +48,20 @@ void setTextureCache(const std::filesystem::path& directory);
 [[nodiscard]] std::filesystem::path textureCache();
 [[nodiscard]] uint64_t hashBytes(std::span<const uint8_t>, uint64_t seed = 0);
 [[nodiscard]] std::optional<Texture> loadCooked(uint64_t key);
-void storeCooked(uint64_t key, const Texture&);
+// True once the entry is on the disk with that texture's header and full size.
+bool storeCooked(uint64_t key, const Texture&);
+
+// Once uploaded, a cooked texture can leave memory and come back from the cache.
+// Whoever holds the mesh releases it, and restores it before giving it to a
+// renderer again; nothing reads a released texture from the disk by itself.
+// Releases it if its cache entry is there to read back. Returns the bytes freed.
+size_t releaseTexture(Texture&);
+size_t releaseTextures(Mesh&);
+// Reads every released texture back, each once and whole. If any is lost, throws
+// with their names and leaves the mesh as it was.
+void restoreTextures(Mesh&);
+// Whether both sample the same. Released textures are told apart by their entries.
+[[nodiscard]] bool sameTexture(const Texture&, const Texture&);
 
 // Totals across every load since the last reset, for logs and tests.
 struct CookStats {

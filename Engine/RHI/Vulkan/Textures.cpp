@@ -52,6 +52,7 @@ TextureUpload prepare(Context& ctx, uint32_t slot, uint64_t serial, Texture sour
 } // namespace
 
 void checkTexture(const Texture& t) {
+    if (t.released()) throw std::logic_error("Texture "+t.name+" was released: restore it before uploading it");
     if (t.format==TextureFormat::RGBA8) {
         if (!t.width || !t.height || size_t(t.width)*t.height*4!=t.rgba.size()) throw std::invalid_argument("Invalid RGBA texture");
         return;

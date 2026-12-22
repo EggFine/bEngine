@@ -745,6 +745,7 @@ void parallelFor(size_t count, const std::function<void(size_t)>& work) {
 float cookTexture(Texture& t, TextureUse use) {
     if (!t.width || !t.height || t.rgba.size() != size_t(t.width) * t.height * 4)
         throw std::invalid_argument("Cooking expects an RGBA8 texture");
+    t.cooked = 0;
     t.format = use == TextureUse::Normal ? TextureFormat::BC5 : TextureFormat::BC7;
     const bool srgb = t.srgb && use == TextureUse::Color;
     const size_t count = size_t(std::bit_width(std::max(t.width, t.height)));
@@ -789,7 +790,14 @@ float cookTexture(Texture& t, TextureUse use) {
     return mse <= 1e-10 ? 99.f : float(10 * std::log10(255.0 * 255.0 / mse));
 }
 
+namespace {
+void requirePixels(const Texture& t) {
+    if (t.released()) throw std::logic_error("Texture " + t.name + " was released: restore it before reading its pixels");
+}
+} // namespace
+
 std::vector<uint8_t> texturePixels(const Texture& t, size_t level) {
+    requirePixels(t);
     if (t.format == TextureFormat::RGBA8) {
         if (level) throw std::invalid_argument("RGBA8 textures keep only level 0 on the CPU");
         return t.rgba;
@@ -811,6 +819,7 @@ std::vector<uint8_t> texturePixels(const Texture& t, size_t level) {
 }
 
 glm::u8vec4 texel(const Texture& t, uint32_t x, uint32_t y) {
+    requirePixels(t);
     if (x >= t.width || y >= t.height) throw std::out_of_range("Texel outside texture");
     if (t.format == TextureFormat::RGBA8) {
         const auto* p = &t.rgba.at((size_t(y) * t.width + x) * 4);
@@ -891,6 +900,17 @@ std::filesystem::path entry(uint64_t key) {
     std::snprintf(name, sizeof(name), "%016llx.btex", static_cast<unsigned long long>(key));
     return textureCache() / name;
 }
+// Whether the cache has an entry for this texture, whole by its header and size.
+bool stored(uint64_t key, const Texture& t) {
+    if (textureCache().empty()) return false;
+    std::error_code failed;
+    const auto bytes = std::filesystem::file_size(entry(key), failed);
+    if (failed || bytes != sizeof(Header) + textureBytes(t)) return false;
+    std::ifstream in(entry(key), std::ios::binary);
+    Header h{};
+    return in.read(reinterpret_cast<char*>(&h), sizeof(h)) && !std::memcmp(h.magic, "BTEX", 4) && h.version == CookVersion &&
+           h.width == t.width && h.height == t.height && h.format == uint8_t(t.format) && h.levels == t.levels.size();
+}
 } // namespace
 
 std::optional<Texture> loadCooked(uint64_t key) {
@@ -918,27 +938,75 @@ std::optional<Texture> loadCooked(uint64_t key) {
     return t;
 }
 
-void storeCooked(uint64_t key, const Texture& t) {
-    if (textureCache().empty() || t.format == TextureFormat::RGBA8) return;
+bool storeCooked(uint64_t key, const Texture& t) {
+    if (textureCache().empty() || t.format == TextureFormat::RGBA8) return false;
     const auto target = entry(key);
     auto temporary = target;
     temporary += ".tmp" + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id()));
     {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        if (!out) return;
+        if (!out) return false;
         Header h{{'B', 'T', 'E', 'X'}, CookVersion, t.width, t.height, uint8_t(t.format), uint8_t(t.srgb), uint16_t(t.levels.size())};
         out.write(reinterpret_cast<const char*>(&h), sizeof(h));
         for (const auto& l : t.levels) out.write(reinterpret_cast<const char*>(l.data()), std::streamsize(l.size()));
+        out.flush();
         if (!out) {
             out.close();
             std::error_code ignored;
             std::filesystem::remove(temporary, ignored);
-            return;
+            return false;
         }
     }
     std::error_code failed;
     std::filesystem::rename(temporary, target, failed);
     if (failed) std::filesystem::remove(temporary, failed);
+    return stored(key, t); // Another load may have written it first.
+}
+
+size_t releaseTexture(Texture& t) {
+    if (!t.cooked || t.format == TextureFormat::RGBA8 || t.levels.empty() || !stored(t.cooked, t)) return 0;
+    const size_t bytes = textureBytes(t);
+    t.levels.clear();
+    t.levels.shrink_to_fit();
+    return bytes;
+}
+
+size_t releaseTextures(Mesh& mesh) {
+    size_t bytes = 0;
+    for (auto& t : mesh.textures) bytes += releaseTexture(t);
+    return bytes;
+}
+
+void restoreTextures(Mesh& mesh) {
+    std::vector<size_t> gone;
+    for (size_t i = 0; i < mesh.textures.size(); ++i)
+        if (mesh.textures[i].released()) gone.push_back(i);
+    if (gone.empty()) return;
+    std::vector<std::vector<std::vector<uint8_t>>> levels(gone.size());
+    parallelFor(gone.size(), [&](size_t k) {
+        const auto& t = mesh.textures[gone[k]];
+        auto back = loadCooked(t.cooked);
+        if (back && back->width == t.width && back->height == t.height && back->format == t.format) levels[k] = std::move(back->levels);
+    });
+    std::string lost;
+    size_t missing = 0;
+    for (size_t k = 0; k < gone.size(); ++k) {
+        if (!levels[k].empty() || ++missing > 8) continue; // The whole cache may be gone.
+        const auto& t = mesh.textures[gone[k]];
+        lost += (lost.empty() ? "" : ", ") + (t.name.empty() ? std::string("unnamed") : t.name) + " (" + std::to_string(t.width) + "x" +
+                std::to_string(t.height) + ", " + entry(t.cooked).filename().string() + ")";
+    }
+    if (missing > 8) lost += " and " + std::to_string(missing - 8) + " more";
+    if (missing) throw std::runtime_error("The texture cache no longer has " + lost);
+    for (size_t k = 0; k < gone.size(); ++k) mesh.textures[gone[k]].levels = std::move(levels[k]);
+}
+
+bool sameTexture(const Texture& a, const Texture& b) {
+    if (a.srgb != b.srgb || a.width != b.width || a.height != b.height || a.nearest != b.nearest || a.u != b.u || a.v != b.v ||
+        a.format != b.format)
+        return false;
+    if (a.cooked && a.cooked == b.cooked) return true;
+    return !a.released() && !b.released() && a.rgba == b.rgba && a.levels == b.levels;
 }
 
 } // namespace be

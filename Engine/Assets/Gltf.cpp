@@ -103,6 +103,8 @@ Texture placeholder(const cgltf_texture& texture, bool color) {
     if (!texture.image) throw std::runtime_error("Expected a PNG or JPEG texture");
     Texture result;
     result.srgb = color;
+    if (texture.image->name) result.name = texture.image->name;
+    else if (texture.image->uri && !std::string_view(texture.image->uri).starts_with("data:")) result.name = texture.image->uri;
     if (texture.sampler) {
         result.u = wrap(texture.sampler->wrap_s);
         result.v = wrap(texture.sampler->wrap_t);
@@ -214,6 +216,7 @@ struct Loader {
                 keys[i] = hashBytes(bytes, uint64_t(job.use) * 2 + uint64_t(t.srgb));
                 if (auto cached = loadCooked(keys[i])) {
                     cached->u = t.u; cached->v = t.v; cached->nearest = t.nearest; cached->srgb = t.srgb;
+                    cached->name = std::move(t.name); cached->cooked = keys[i];
                     t = std::move(*cached);
                     noteCooked(true, 0, 99.f);
                     report();
@@ -229,7 +232,7 @@ struct Loader {
             auto& t = list[size_t(jobs[i].index)];
             const auto start = std::chrono::steady_clock::now();
             const float quality = cookTexture(t, jobs[i].use);
-            storeCooked(keys[i], t);
+            if (storeCooked(keys[i], t)) t.cooked = keys[i];
             noteCooked(false, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), quality);
             report();
         }
