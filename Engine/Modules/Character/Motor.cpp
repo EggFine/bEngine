@@ -62,6 +62,7 @@ RefConst<Shape> capsule(float height){
                                         new CapsuleShape(height*.5f-radius,radius));
 }
 constexpr double tick=1./120.;
+constexpr float Settled=4.74f; // A critically damped motion is 95% there at this over its rate.
 struct Piece {
     Box box;
     BodyID id;
@@ -82,7 +83,9 @@ struct Motor::Impl {
     std::vector<std::unique_ptr<Agent>> agents;
     std::unordered_map<uint32_t,std::vector<Piece>> regions;
     Motion state;
-    glm::vec2 horizontal{};
+    glm::vec2 horizontal{},surge{}; // Speed along the ground, and how fast it changes.
+    float spin{};                   // Turning speed in rad/s.
+    Movement ways;
     double accumulator{};
     float jumpBuffer{},windup{},coyote{},climbSeconds{},climbHeading{};
     float footing{}; // Feet height at the last ground contact. Limits ledges reached mid-air.
@@ -159,7 +162,7 @@ struct Motor::Impl {
         p.climbing=true;p.climbProgress=0;p.grounded=false;p.speed=0;p.velocity={};p.landing=0;p.takeoff=0;
         climbHeading=std::atan2(inward.x,-inward.z);
         climbSeconds=.536f+.427f*(dest.y-p.feet.y)/stature;
-        horizontal={};coyote=jumpBuffer=windup=0;pressed=false;
+        horizontal=surge={};spin=0;coyote=jumpBuffer=windup=0;pressed=false;
         pawn->SetLinearVelocity(Vec3::sZero());
         return true;
     }
@@ -192,6 +195,19 @@ struct Motor::Impl {
             surfaces.erase(it);found=true;
         }
         return found;
+    }
+    // Turns the body toward a heading.
+    void turn(float goal,float dt){
+        const float quick=glm::length(horizontal)/ways.sprint.forward;
+        const float most=glm::mix(ways.turn,ways.turnSprinting,glm::smoothstep(.2f,.9f,quick));
+        float off=std::remainder(goal-state.facing,6.2831853f);
+        if(ways.turnTime<=0){state.facing+=glm::clamp(off,-dt*most,dt*most);spin=0;return;}
+        // Half way round both ways are as long. The one begun stays.
+        if(std::abs(off)>2.4f&&off*spin<0&&std::abs(spin)>.6f)off+=std::copysign(6.2831853f,spin);
+        // A quarter of the time to gather speed, however far it is to go.
+        const float w=Settled/ways.turnTime,gain=4*most/ways.turnTime;
+        spin=glm::clamp(spin+glm::clamp(w*w*off-2*w*spin,-gain,gain)*dt,-most,most);
+        state.facing+=spin*dt;
     }
     void step(const Drive& drive){
         constexpr float dt=float(tick);
@@ -230,15 +246,26 @@ struct Motor::Impl {
         const float c=std::cos(drive.heading),s=std::sin(drive.heading);
         const auto input=stick(drive.movement,0);
         const glm::vec2 dir{input.x*c+input.y*s,input.x*s-input.y*c};
-        const float speed=p.crouched?1.47f:(drive.sprint?5.22f:2.35f);
-        const auto delta=dir*speed-horizontal;
-        const float accel=!p.grounded?4.8f:(glm::dot(dir,horizontal)<=0?18.5f:12.6f);
-        horizontal+=delta*std::min(1.f,accel*dt/std::max(.0001f,glm::length(delta)));
-        if(drive.face)p.facing+=glm::clamp(std::remainder(drive.heading-p.facing,6.2831853f),-dt*14.f,dt*14.f);
-        else if(glm::length(dir)>.05f){
-            const float angle=std::atan2(dir.x,-dir.y);
-            p.facing+=glm::clamp(std::remainder(angle-p.facing,6.2831853f),-dt*9.6f,dt*9.6f);
+        auto now=p;
+        now.velocity={horizontal.x,0,horizontal.y}; // Without what a slope or a wall takes away.
+        const auto want=wish(ways,drive,now);
+        const auto delta=want.velocity-horizontal;
+        if(p.grounded&&want.seconds>0){
+            // Critically damped, so it eases in, never overshoots and takes up new wishes midway.
+            const float w=Settled/want.seconds,e=std::exp(-w*dt);
+            const auto pull=surge-delta*w;
+            horizontal=want.velocity+(pull*dt-delta)*e;
+            surge=(surge-pull*w*dt)*e;
+            if(glm::length(input)<.01f&&glm::length(horizontal)<.04f)horizontal=surge={};
+        }else{
+            const float accel=!p.grounded?4.8f:(glm::dot(dir,horizontal)<=0?ways.brake:ways.push);
+            horizontal+=delta*std::min(1.f,accel*dt/std::max(.0001f,glm::length(delta)));
+            surge={};
         }
+        if(drive.face){
+            const float by=glm::clamp(std::remainder(drive.heading-p.facing,6.2831853f),-dt*14.f,dt*14.f);
+            p.facing+=by;spin=by/dt;
+        }else turn(glm::length(dir)>.05f?std::atan2(dir.x,-dir.y):p.facing,dt);
         if(p.grounded)coyote=.083f;
         else coyote=std::max(0.f,coyote-dt);
         // Jump doubles as the climb button, checked once per press. Standing still,
@@ -286,7 +313,7 @@ struct Motor::Impl {
         p.speed=glm::length(actual);
         p.distance+=p.speed*dt;
         // Keep desired speed separate from displacement projected onto a slope.
-        if(p.grounded && glm::length(input)<.01f && p.speed<.01f)horizontal={};
+        if(p.grounded && glm::length(input)<.01f && p.speed<.01f)horizontal=surge={};
         if(scene.GetNumActiveBodies(EBodyType::RigidBody)>0)
             scene.Update(dt,1,&temp,&jobs);
     }
@@ -563,7 +590,7 @@ CookReport Motor::loadModels(uint32_t key,std::span<const CollisionModel> models
 bool Motor::unload(uint32_t key){return impl->remove(key);}
 void Motor::reset(glm::vec3 feet,float facing){
     auto& x=*impl;
-    x.accumulator=0;x.state={};x.horizontal={};x.state.feet=feet;x.state.facing=facing;
+    x.accumulator=0;x.state={};x.horizontal=x.surge={};x.spin=0;x.state.feet=feet;x.state.facing=facing;
     x.jumpBuffer=x.coyote=x.windup=0;x.requestClimb=x.pressed=false;x.footing=feet.y;
     CharacterVirtualSettings settings;
     settings.mShape=x.high;
@@ -600,6 +627,47 @@ bool Motor::beginClimb(float heading){
     auto& x=*impl;auto& p=x.state;
     if(!p.grounded||p.crouched||p.climbing||x.windup>0)return false;
     return x.mount(heading,p.feet.y,false);
+}
+void Motor::setMovement(const Movement& m){
+    for(const auto* g:{&m.walk,&m.run,&m.sprint,&m.crouch,&m.crouchSprint})
+        if(!(g->forward>0&&g->sideways>0&&g->backward>0&&g->start>=0&&g->stop>=0))throw std::invalid_argument("Invalid gait");
+    if(!(m.push>0&&m.brake>0&&m.turn>0&&m.turnSprinting>0&&m.turnTime>=0&&m.backing>=0&&m.backing<=1))
+        throw std::invalid_argument("Invalid movement");
+    impl->ways=m;
+}
+const Movement& Motor::movement() const{return impl->ways;}
+Wish wish(const Movement& m,const Drive& drive,const Motion& body){
+    const auto input=stick(drive.movement,0);
+    const float c=std::cos(drive.heading),s=std::sin(drive.heading),push=std::min(1.f,glm::length(input));
+    const glm::vec2 now{body.velocity.x,body.velocity.z};
+    const float speed=glm::length(now);
+    Wish to;
+    if(push>1e-4f){
+        const glm::vec2 way=input/glm::length(input);
+        const glm::vec2 dir{way.x*c+way.y*s,way.x*s-way.y*c};
+        // On an ellipse between the speeds ahead and aside, and behind and aside.
+        const auto top=[&](const Movement::Gait& g){
+            const float along=way.y>=0?g.forward:g.backward;
+            if(!drive.face)return g.forward;
+            return along==g.sideways?along:1.f/glm::length(glm::vec2(way.x/g.sideways,way.y/along));
+        };
+        float pace=body.crouched?push*top(drive.sprint?m.crouchSprint:m.crouch):drive.sprint?push*top(m.sprint):
+                   push<.5f?2*push*top(m.walk):glm::mix(top(m.walk),top(m.run),2*push-1);
+        if(!drive.face&&m.backing<1){
+            const float ahead=glm::dot(dir,glm::vec2(std::sin(body.facing),-std::cos(body.facing)));
+            pace*=glm::mix(m.backing,1.f,glm::smoothstep(-.6f,.6f,ahead));
+        }
+        to.velocity=dir*pace;
+    }
+    // The times belong to the faster of both speeds.
+    const bool slower=glm::dot(to.velocity-now,now)<0;
+    const auto time=[&](const Movement::Gait& g){return slower?g.stop:g.start;};
+    const float quick=std::max(speed,glm::length(to.velocity));
+    const auto between=[&](const Movement::Gait& a,const Movement::Gait& b){
+        return glm::mix(time(a),time(b),glm::clamp((quick-a.forward)/std::max(.01f,b.forward-a.forward),0.f,1.f));
+    };
+    to.seconds=body.crouched?between(m.crouch,m.crouchSprint):quick<m.run.forward?between(m.walk,m.run):between(m.run,m.sprint);
+    return to;
 }
 void Motor::update(double dt,const Drive& drive){
     auto& x=*impl;

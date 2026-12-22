@@ -24,6 +24,23 @@ struct Drive {
     bool jump{},climb{};
     bool face{}; // Turn to the heading, also when standing or moving sideways, for example to aim.
 };
+// How the character of a motor gets about. The defaults speed up, brake and turn
+// at constant rates. Times replace them with curves that ease in and out.
+struct Movement {
+    // Top speeds in m/s. Sideways and backward count while facing the heading,
+    // with a smooth passage in between. `start` and `stop` are the seconds until
+    // nearly at speed or at a stand. Zero uses `push` and `brake` instead.
+    struct Gait {float forward,sideways,backward,start=0,stop=0;};
+    Gait walk{1.175f,1.175f,1.175f}; // With the stick pushed half way.
+    Gait run{2.35f,2.35f,2.35f};     // Pushed all the way.
+    Gait sprint{5.22f,5.22f,5.22f};
+    Gait crouch{1.47f,1.47f,1.47f};
+    Gait crouchSprint{1.47f,1.47f,1.47f}; // Sprinting while crouched, which stays low.
+    float push=12.6f,brake=18.5f;    // m/s².
+    float turn=9.6f,turnSprinting=9.6f; // Fastest turn in rad/s, up to a walk and at a sprint.
+    float turnTime=0; // Seconds until nearly come round. Zero turns at the fastest rate at once.
+    float backing=1;  // Share of the speed kept while the back is still turned to the way to go.
+};
 struct Motion {
     glm::vec3 feet{}, velocity{};
     float facing{}, speed{}, distance{}, stance{};
@@ -32,6 +49,10 @@ struct Motion {
     bool climbing{};
     glm::vec3 ledge{},climbGoal{},climbStart{},climbBase{};
 };
+// What a drive asks for: the ground velocity along world X and Z that the
+// character is on its way to, and the seconds the curve there takes, or zero.
+struct Wish {glm::vec2 velocity{};float seconds{};};
+Wish wish(const Movement&,const Drive&,const Motion&);
 struct Fragment {
     glm::vec3 center;
     glm::quat rotation;
@@ -102,6 +123,8 @@ public:
     // Resize vertically without changing the footprint or teleporting the feet.
     // Returns false when even the crouched height will not fit.
     bool setStature(float scale);
+    void setMovement(const Movement&); // May change at any time. Agents are not affected.
+    const Movement& movement() const;
     void update(double dt,const Drive&);
     const Motion& state() const;
     // Other characters in the same scene, such as people or creatures the game

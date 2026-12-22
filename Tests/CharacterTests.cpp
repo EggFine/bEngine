@@ -90,8 +90,89 @@ void boxMesh(std::vector<glm::vec3>& p,std::vector<uint32_t>& t,glm::vec3 lo,glm
     static constexpr uint32_t faces[]{0,1,3,0,3,2, 4,6,7,4,7,5, 0,4,5,0,5,1, 2,3,7,2,7,6, 0,2,6,0,6,4, 1,5,7,1,7,3};
     for(auto f:faces)t.push_back(base+f);
 }
+// Speeds, times and turns a game may set. Without them nothing changes.
+void testMovement(){
+    Motor m;
+    const auto& s=m.state();
+    const Drive on{{0,1}};
+    m.load(0,std::array{ground});
+    const auto still=[&]{m.reset({});walk(m,{},.2f);};
+    const auto speed=[&](Drive d,float seconds=1.5f){still();walk(m,d,seconds);return s.speed;};
+    check(std::abs(speed(on)-2.35f)<.001f&&std::abs(speed({{0,1},0,true})-5.22f)<.001f&&std::abs(speed({{0,1},0,false,true})-1.47f)<.001f&&
+          std::abs(speed({{0,.5f}})-1.175f)<.001f&&std::abs(speed({{1,0},0,false,false,false,false,true})-2.35f)<.001f,"speeds unless told otherwise",s.speed);
+    still();walk(m,on,.1f);
+    check(std::abs(s.speed-1.26f)<.12f,"constant push unless told otherwise",s.speed);
+    Movement ways;
+    ways.walk={1.4f,1.f,.9f,.3f,.25f};ways.run={2.8f,1.7f,1.5f,.4f,.35f};
+    ways.sprint={4.8f,1.9f,1.6f,.65f,.5f};ways.crouch={1.2f,1.f,.8f,.35f,.25f};
+    ways.turn=9;ways.turnSprinting=4.5f;ways.turnTime=.38f;ways.backing=.3f;
+    m.setMovement(ways);
+    for(int fps:{30,60,144}){
+        still();walk(m,on,.1f,fps);
+        const float soon=s.speed;
+        walk(m,on,.3f,fps);
+        const float later=s.speed;
+        check(soon>.6f&&soon<1.4f&&later>.93f*2.8f&&later<2.801f,"a run eases in and is there in time",later);
+    }
+    walk(m,on,1);walk(m,{},.35f);
+    check(s.speed<.07f*2.8f,"comes to a stand in time",s.speed);
+    walk(m,{},.5f);
+    check(s.speed==0,"stands still");
+    Drive aim=on;aim.face=true;
+    aim.movement={1,0};const float aside=speed(aim);
+    aim.movement={0,-1};const float back=speed(aim);
+    aim.movement={.70711f,.70711f};const float across=speed(aim);
+    check(std::abs(aside-1.7f)<.01f&&std::abs(back-1.5f)<.01f&&across>1.7f&&across<2.8f,"slower aside and backward",across);
+    check(std::abs(speed({{0,.5f}})-1.4f)<.01f,"half a push walks",s.speed);
+    check(speed({{0,.75f}})>1.5f&&s.speed<2.7f,"no gap between walk and run",s.speed);
+    // A sprint while crouched is quicker and stays low, also under a ceiling that keeps the body down.
+    check(std::abs(speed({{0,1},0,true,true})-1.47f)<.001f,"crouched sprint unless told otherwise",s.speed);
+    ways.crouchSprint={2.2f,1.3f,1.1f,.45f,.36f};
+    m.setMovement(ways);
+    for(bool ceiling:{false,true}){
+        if(ceiling)m.load(3,std::array{Box{{0,1.45f,-8},{3,.1f,7}}});
+        still();
+        Drive low{{0,1},0,false,true};
+        walk(m,low,1.2f);
+        const float creeping=s.speed;
+        low.sprint=true;
+        if(ceiling)low.crouch=false; // Asks to stand and cannot.
+        bool down=true;float tallest=0;
+        for(int k=0;k<120;++k){m.update(1./60,low);down&=s.crouched;tallest=std::max(tallest,1-s.stance);}
+        const float quick=s.speed;
+        low.sprint=false;walk(m,low,.8f);
+        check(down&&tallest<.01f&&std::abs(creeping-1.2f)<.01f&&std::abs(quick-2.2f)<.01f&&std::abs(s.speed-1.2f)<.02f&&s.crouched,
+              ceiling?"crouched sprint under a ceiling":"crouched sprint stays low",quick);
+    }
+    m.unload(3);
+    // Round: the turn gathers and settles, keeps its side, and the feet wait for it.
+    still();
+    const Drive away{{0,-1}};
+    float fastest=0,last=s.facing,first=0,wait=0;
+    for(int k=0;k<90;++k){
+        m.update(1./60,away);
+        const float rate=std::abs(s.facing-last)*60;last=s.facing;
+        if(k==0)first=rate;
+        if(std::abs(s.facing)<1.f)wait=std::max(wait,s.speed);
+        fastest=std::max(fastest,rate);
+    }
+    check(first<3&&fastest>6&&fastest<9.01f&&std::abs(std::abs(s.facing)-3.14159f)<.01f,"a turn gathers and settles",fastest);
+    check(wait<1.f&&s.speed>2.7f,"turns before it walks away",wait);
+    const auto quickest=[&](Drive d,Drive then){
+        still();walk(m,d,2);
+        float most=0,was=s.facing;
+        for(int k=0;k<20;++k){m.update(1./60,then);most=std::max(most,std::abs(s.facing-was)*60);was=s.facing;}
+        return most;
+    };
+    const float running=quickest(on,{{1,0}}),sprinting=quickest({{0,1},0,true},{{1,0},0,true});
+    check(sprinting<.9f*running,"turns wider at a sprint",sprinting);
+    bool refused=false;
+    try{Movement bad;bad.run.forward=0;m.setMovement(bad);}catch(const std::invalid_argument&){refused=true;}
+    check(refused&&m.movement().run.forward==2.8f,"refuses a gait that goes nowhere");
+}
 int main(){
     testCloth();
+    testMovement();
     Motor m;
     const Drive forward{{0,1}};
     const auto& s=m.state();
