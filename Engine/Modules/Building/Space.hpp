@@ -36,6 +36,9 @@ Rect doorZone(const Floor&, const Door&, int32_t room);
 // wall. It stands open beside the wall there, unless that would put it before
 // another door of the room. Stairwells have their own way.
 bool hungFromStart(const Floor&, int32_t door, int32_t room);
+// Whether one of the two leaves of a double door stands before another door of
+// the room it opens into.
+bool standsBefore(const Floor&, int32_t door, int32_t other, int32_t room);
 // A window's span across the thickness of its wall.
 Rect windowBand(const Floor&, const Window&);
 // True when `item` fits its room beside `others` (the room's other furniture):

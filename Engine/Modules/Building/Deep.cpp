@@ -177,8 +177,10 @@ void wire(Building& b, Floor& f, const Deep& d, const Layout& l, const Plot& plo
         const bool row = !w.vertical() && ((w.y0 == d.front && !stair) || std::ranges::find(rows, w.y0) != rows.end());
         w.bearing = f.facade(w) || (row && !w.exterior()) || (w.vertical() && stair);
         w.thickness = w.bearing ? BrickWall : Partition;
-        // The passage runs on under a beam into the back house and the gallery.
-        const bool on = !w.vertical() && type(w.low) == RoomType::Hall && type(w.high) == RoomType::Hall;
+        // The passage runs on under a beam into the gallery. A door parts it
+        // from the hall, or one could see from the front rooms to the back wall.
+        const bool on = !w.vertical() && type(w.low) == RoomType::Hall && type(w.high) == RoomType::Hall &&
+                        !(l.passage >= 0 && (w.low == l.hall || w.high == l.hall));
         w.open = on || (l.arcade >= 0 && !w.vertical() && w.y0 == 0);
         if (w.open) w.bearing = true;
     }
@@ -212,6 +214,7 @@ void wire(Building& b, Floor& f, const Deep& d, const Layout& l, const Plot& plo
     const auto passage = [&](int32_t room) { // From whichever stretch of the passage runs beside it.
         return door(!d.slim && findWall(f, l.hall, room, size::RoomDoor + 4 * Grid) >= 0 ? l.hall : l.passage, room);
     };
+    if (l.passage >= 0) addDoorOn(f, findWall(f, l.hall, l.passage, size::DoubleDoor + 2 * Grid), l.hall, l.passage, size::DoubleDoor, true, DoorAt::Middle);
     for (int32_t r : l.courts) {
         const int32_t from = !d.slim && findWall(f, l.hall, r, 1500) >= 0 ? l.hall : l.passage;
         addDoor(f, from, r, size::RoomDoor, true, DoorAt::Middle);

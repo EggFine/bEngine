@@ -12,7 +12,7 @@ const glm::vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
 enum Kind : int32_t { WallPiece = 1, SlabPiece, BlockPiece, MassPiece };
 
 Library::Key key(const WallSpec& w) {
-    Library::Key k{WallPiece, w.length, w.thickness, w.height, w.capStart, w.capEnd, w.coping, w.copingStart, w.copingEnd,
+    Library::Key k{WallPiece, w.length, w.thickness, w.height, w.capStart, w.capEnd, w.stepStart, w.stepEnd, w.coping, w.copingStart, w.copingEnd,
                    w.facadeOnly};
     for (const WallSpec::Face& f : w.faces)
         k.insert(k.end(), {f.base, f.start, f.end, f.band, int32_t(f.surface), int32_t(f.low)});
@@ -26,6 +26,7 @@ WallSpec reversed(const WallSpec& w) {
     std::swap(r.faces[0], r.faces[1]);
     for (WallSpec::Face& f : r.faces) std::swap(f.start, f.end);
     std::swap(r.capStart, r.capEnd);
+    std::swap(r.stepStart, r.stepEnd);
     std::swap(r.copingStart, r.copingEnd);
     for (Hole& h : r.holes) h.offset = w.length - h.offset - h.width;
     std::ranges::sort(r.holes, {}, &Hole::offset);
@@ -77,11 +78,22 @@ void build(Builder& b, const WallSpec& w) {
     const float base = metres(std::min(w.faces[0].base, w.faces[1].base));
     // The bare end of a wall round the building is outside too.
     const Surface end = w.faces[1].surface == Surface::Facade ? Surface::Facade : w.faces[0].surface;
-    const auto caps = [&](float high) {
-        if (w.capStart) b.quad(end, {-half, base, -t}, Z, Y, t * 2, high - base);
-        if (w.capEnd) b.quad(end, {half, base, t}, -Z, Y, t * 2, high - base);
+    const auto caps = [&](float high, bool far) {
+        for (const bool start : {true, false}) {
+            if (!(start ? w.capStart : w.capEnd)) continue;
+            if (!(start ? w.stepStart : w.stepEnd)) {
+                start ? b.quad(end, {-half, base, -t}, Z, Y, t * 2, high - base) : b.quad(end, {half, base, t}, -Z, Y, t * 2, high - base);
+                continue;
+            }
+            for (int side = 0; side < 2; ++side) {
+                const Surface s = w.faces[size_t(side)].surface;
+                if ((w.facadeOnly || far) && s != Surface::Facade) continue;
+                const float z0 = side ? -t : 0.f, z1 = side ? 0.f : t;
+                start ? b.quad(s, {-half, base, z0}, Z, Y, t, high - base) : b.quad(s, {half, base, z1}, -Z, Y, t, high - base);
+            }
+        }
     };
-    caps(top);
+    caps(top, false);
     if (w.coping) {
         const float lip = .03f;
         b.box(Surface::Concrete, {-half - metres(w.copingStart), top, -t - lip},
@@ -93,7 +105,7 @@ void build(Builder& b, const WallSpec& w) {
     b.same(NearError);
     b.plainer(WallError);
     faces(b, w, high, true);
-    caps(high);
+    caps(high, true);
 }
 
 } // namespace

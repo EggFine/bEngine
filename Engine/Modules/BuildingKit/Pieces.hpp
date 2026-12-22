@@ -34,6 +34,7 @@ struct WallSpec {
     int32_t length = 0, thickness = 0, height = 0;
     std::array<Face, 2> faces; // Seen from +Z and from -Z.
     bool capStart = false, capEnd = false; // Closed at the ends, where no other wall covers them.
+    bool stepStart = false, stepEnd = false; // A thinner wall goes on there, so either half shows on its own side.
     // A parapet's coping, and how far it runs past the ends.
     bool coping = false;
     int32_t copingStart = 0, copingEnd = 0;

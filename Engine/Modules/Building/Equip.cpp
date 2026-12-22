@@ -17,14 +17,15 @@ struct Outfitter {
     det::Rng rng;
     Items placed{};
     const Rect clear = clearBox(f.rooms[size_t(room)]);
+    bool ajar = true; // Leaves a way past the doors as they stand open, or only once they are shut.
 
     bool put(const Furniture& item) {
         if (!fits(f, item, placed, shafts)) return false;
         placed.push_back(item);
         return true;
     }
-    bool open() const { return passable(f, room, placed, shafts); }
-    bool stand(FurnitureType t) { return place(f, rng, room, t, placed, shafts); }
+    bool open() const { return passable(f, room, placed, shafts, ajar); }
+    bool stand(FurnitureType t) { return place(f, rng, room, t, placed, shafts, ajar); }
 
     // A box `u`, `v` from the clear box's corner, `long_` along the rows and
     // `deep` across; rows run along x or along y.
@@ -60,20 +61,7 @@ struct Outfitter {
         }
     }
 
-    void middle(FurnitureType t) {
-        const FurnitureSpec s = spec(t);
-        for (const bool alongX : {clear.width() >= clear.depth(), clear.width() < clear.depth()}) {
-            const int32_t length = alongX ? clear.width() : clear.depth(), across = alongX ? clear.depth() : clear.width();
-            if (length < s.width || across < s.depth) continue;
-            Furniture item{t, room, at(alongX, (length - s.width) / 2 / Grid * Grid, (across - s.depth) / 2 / Grid * Grid, s.width, s.depth)};
-            for (const bool far : {false, true}) {
-                item.facing = alongX ? (far ? Side::Back : Side::Front) : (far ? Side::Right : Side::Left);
-                if (!put(item)) continue;
-                if (open()) return;
-                placed.pop_back();
-            }
-        }
-    }
+    void middle(FurnitureType t) { placeFree(f, room, t, placed, shafts, ajar); }
 
     // Side by side along one wall, up to `most`. Returns how many stand.
     int32_t row(FurnitureType t, Side wall, int32_t most) {
@@ -109,7 +97,11 @@ struct Outfitter {
         }
         placed = empty;
         row(FurnitureType::Stall, best, men ? 3 : 5);
-        stand(FurnitureType::Basin);
+        const bool washes = stand(FurnitureType::Basin);
+        if (ajar && (most < 2 || !washes)) {
+            ajar = false;
+            return restroom(men);
+        }
         if (men) row(FurnitureType::Urinal, Side((int(best) + 2) % 4), 4);
         stand(FurnitureType::Basin);
     }
@@ -135,15 +127,19 @@ void equip(Floor& f, std::span<const Rect> shafts, std::span<const Household> ho
                 x.desks(unlet(*firm) ? 2 : x.rng.chance(1, 4) ? 6 : 8);
             }
             if (std::ranges::none_of(x.placed, [](const Furniture& i) { return i.type == FurnitureType::Workstation; }) &&
-                !x.stand(FurnitureType::Workstation)) {
+                !x.stand(FurnitureType::Workstation) && (x.ajar = false, !x.stand(FurnitureType::Workstation))) {
                 room.type = RoomType::Storage;
                 x.placed.clear();
             }
             break;
         case RoomType::Meeting:
-            x.middle(FurnitureType::MeetingTable);
-            if (x.placed.empty()) x.middle(FurnitureType::Table);
-            if (x.placed.empty() && !x.stand(FurnitureType::Table)) room.type = RoomType::Storage;
+            for (const bool ajar : {true, false}) {
+                x.ajar = ajar;
+                if (x.placed.empty()) x.middle(FurnitureType::MeetingTable);
+                if (x.placed.empty()) x.middle(FurnitureType::Table);
+                if (x.placed.empty()) x.stand(FurnitureType::Table);
+            }
+            if (x.placed.empty()) room.type = RoomType::Storage;
             break;
         case RoomType::Restroom: x.restroom(men = !men); break;
         case RoomType::Lobby:

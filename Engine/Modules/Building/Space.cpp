@@ -79,28 +79,40 @@ Rect doorZone(const Floor& f, const Door& d, int32_t room) {
 }
 
 namespace {
-// Where a single leaf stands open in the room: from its hinge out from the
-// wall, and to either side of the jamb by so much.
+// Where a leaf stands open in the room: from its hinge out from the wall, and
+// to either side of the jamb by so much.
 Rect standing(const Floor& f, const Door& d, int32_t room, bool start, int32_t before, int32_t behind) {
     Opening o = opening(f, d, room);
     const int32_t at = start ? o.from : o.to, in = start ? 1 : -1;
     o.from = std::min(at - in * before, at + in * behind), o.to = std::max(at - in * before, at + in * behind);
-    return band(o, 0, d.width);
+    return band(o, 0, d.width >= size::DoubleDoor ? d.width / 2 : d.width);
 }
 } // namespace
+
+bool standsBefore(const Floor& f, int32_t door, int32_t other, int32_t room) {
+    const Door& d = f.doors[size_t(door)];
+    if (!d.leaf || d.slides || d.to != room || d.width < size::DoubleDoor) return false;
+    const Rect way = doorZone(f, f.doors[size_t(other)], room);
+    return meets(way, standing(f, d, room, true, Grid, Grid)) || meets(way, standing(f, d, room, false, Grid, Grid));
+}
 
 bool hungFromStart(const Floor& f, int32_t door, int32_t room) {
     const Door& d = f.doors[size_t(door)];
     const bool nearer = d.offset <= f.walls[size_t(d.wall)].length() - d.offset - d.width;
-    const auto blocks = [&](bool start) {
+    // How much way it leaves before the other doors of the room.
+    const auto leaves = [&](bool start) {
         const Rect leaf = standing(f, d, room, start, Grid, Grid);
+        int32_t least = INT32_MAX;
         for (int32_t i = 0; i < int32_t(f.doors.size()); ++i) {
             const Door& e = f.doors[size_t(i)];
-            if (i != door && e.wall != d.wall && (e.from == room || e.to == room) && meets(doorZone(f, e, room), leaf)) return true;
+            if (i == door || e.wall == d.wall || (e.from != room && e.to != room) || !meets(doorZone(f, e, room), leaf)) continue;
+            int32_t way = 0;
+            while (!meets(band(opening(f, e, room), 0, way + Grid), leaf)) way += Grid;
+            least = std::min(least, way);
         }
-        return false;
+        return least;
     };
-    return blocks(nearer) && !blocks(!nearer) ? !nearer : nearer;
+    return leaves(nearer) < leaves(!nearer) ? !nearer : nearer;
 }
 
 Rect windowBand(const Floor& f, const Window& w) {
@@ -168,7 +180,11 @@ bool passable(const Floor& f, int32_t room, std::span<const Furniture> items, st
     // street.
     for (int32_t i = 0; ajar && i < int32_t(f.doors.size()); ++i) {
         const Door& d = f.doors[size_t(i)];
-        if (!d.leaf || d.slides || d.to != room || d.width >= size::DoubleDoor || d.width < Passage + 2 * Grid) continue;
+        if (!d.leaf || d.slides || d.to != room || d.width < Passage + 2 * Grid) continue;
+        if (d.width >= size::DoubleDoor) {
+            for (const bool start : {true, false}) mark(standing(f, d, room, start, 0, Grid), 0);
+            continue;
+        }
         const bool start = hungFromStart(f, i, room);
         mark(standing(f, d, room, start, 0, Grid), 0);
         if (2 * d.offset + d.width == f.walls[size_t(d.wall)].length()) mark(standing(f, d, room, !start, 0, Grid), 0);

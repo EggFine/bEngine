@@ -153,6 +153,8 @@ struct Assembler {
         }
         s.capStart = a.open(w.thickness);
         s.capEnd = b.open(w.thickness);
+        s.stepStart = a.on > 0;
+        s.stepEnd = b.on > 0;
         return s;
     }
     void stand(const Wall& w, const WallSpec& s, int32_t height, float reach) {

@@ -25,19 +25,50 @@ struct Wish {
     uint32_t chance; // In eighths; 8 means required.
 };
 
-std::vector<Wish> wishes(RoomType t) {
+constexpr int64_t M2 = 1'000'000;
+
+// Large rooms hold more, so none stands empty in the middle.
+std::vector<Wish> wishes(RoomType t, int64_t area, bool roomy) {
     using F = FurnitureType;
+    std::vector<Wish> out;
+    const auto want = [&](F type, uint32_t chance) { out.push_back({type, type, chance}); };
     switch (t) {
-    case RoomType::Bedroom: return {{F::Bed, F::SingleBed, 8}, {F::Wardrobe, F::Wardrobe, 7}, {F::Desk, F::Desk, 5}, {F::Shelf, F::Shelf, 3}, {F::Wardrobe, F::Wardrobe, 2}};
-    case RoomType::Living: return {{F::Sofa, F::Sofa, 8}, {F::TvStand, F::TvStand, 7}, {F::Table, F::Table, 5}, {F::Shelf, F::Shelf, 4}, {F::Sofa, F::Sofa, 2}};
-    case RoomType::Kitchen: return {{F::Stove, F::Stove, 8}, {F::Sink, F::Sink, 8}, {F::Fridge, F::Fridge, 6}, {F::Counter, F::Counter, 4}, {F::Table, F::Table, 2}};
-    case RoomType::Bath: return {{F::Toilet, F::Toilet, 8}, {F::Basin, F::Basin, 8}, {F::Shower, F::Shower, 5}};
-    case RoomType::Dining: return {{F::Table, F::Table, 8}, {F::Shelf, F::Shelf, 4}};
-    case RoomType::Hall: return {{F::Table, F::Table, 4}, {F::ShoeCabinet, F::ShoeCabinet, 5}};
-    case RoomType::Shop: return {{F::Counter, F::Counter, 8}, {F::Shelf, F::Shelf, 7}, {F::Shelf, F::Shelf, 5}};
-    case RoomType::Storage: return {{F::Shelf, F::Shelf, 6}};
-    default: return {};
+    case RoomType::Bedroom:
+        out.push_back({F::Bed, F::SingleBed, 8});
+        want(F::Wardrobe, 7), want(F::Desk, 5), want(F::Shelf, area >= 14 * M2 ? 5 : 3), want(F::Wardrobe, area >= 14 * M2 ? 4 : 2);
+        if (area >= 18 * M2) want(F::Sofa, 3);
+        break;
+    case RoomType::Living:
+        want(F::Sofa, 8), want(F::TvStand, 7), want(F::Table, 5), want(F::Shelf, 4), want(F::Sofa, area >= 18 * M2 ? 4 : 2);
+        if (area >= 18 * M2) want(F::ShoeCabinet, 4);
+        if (area >= 22 * M2) want(F::Table, 5), want(F::Shelf, 4);
+        break;
+    case RoomType::Kitchen:
+        want(F::Stove, 8), want(F::Sink, 8), want(F::Fridge, 6), want(F::Counter, 4), want(F::Table, area >= 11 * M2 ? 5 : 2);
+        break;
+    case RoomType::Bath: want(F::Toilet, 8), want(F::Basin, 8), want(F::Shower, 5); break;
+    case RoomType::Dining:
+        want(F::Table, 8), want(F::Shelf, 4);
+        if (area >= 14 * M2) want(F::Fridge, 3), want(F::Sofa, 3), want(F::ShoeCabinet, 4);
+        break;
+    case RoomType::Hall:
+        // One wide enough to sit in is the family's room on that storey.
+        if (roomy && area >= 12 * M2) want(F::Sofa, 6), want(F::TvStand, 5), want(F::Table, 6), want(F::Shelf, 5), want(F::Desk, 4);
+        else want(F::Table, 4);
+        want(F::ShoeCabinet, 5);
+        break;
+    case RoomType::Shop:
+        want(F::Counter, 8), want(F::Shelf, 7), want(F::Shelf, 5);
+        for (int64_t more = std::min<int64_t>(area / (7 * M2), 8); more > 2; --more) want(F::Shelf, 6);
+        if (area >= 25 * M2) want(F::Fridge, 5), want(F::Table, 4);
+        break;
+    case RoomType::Storage:
+        want(F::Shelf, 6);
+        for (int64_t more = std::min<int64_t>(area / (5 * M2), 4); more > 1; --more) want(F::Shelf, 5);
+        break;
+    default: break;
     }
+    return out;
 }
 
 // What a room becomes when no arrangement holds what its use requires. Baths,
@@ -73,19 +104,46 @@ bool place(Floor& f, det::Rng& rng, int32_t room, FurnitureType type, std::vecto
     const Rect c = clearBox(f.rooms[size_t(room)]);
     std::array<Side, 4> sides{Side::Front, Side::Right, Side::Back, Side::Left};
     for (size_t i = sides.size(); i > 1; --i) std::swap(sides[i - 1], sides[rng.below(uint32_t(i))]);
-    // A television faces the sofa from the opposite wall.
+    const auto alongX = [](Side s) { return s == Side::Front || s == Side::Back; };
+    // A sofa looks across a long room rather than down it.
+    if (type == FurnitureType::Sofa && std::abs(c.width() - c.depth()) >= 1000)
+        std::ranges::stable_partition(sides, [&](Side s) { return alongX(s) == (c.width() > c.depth()); });
+    // A television faces the sofa from the opposite wall, as straight as may be.
+    const Furniture* seat = nullptr;
     if (type == FurnitureType::TvStand)
         for (const Furniture& o : placed)
-            if (o.type == FurnitureType::Sofa) sides = {o.facing, o.facing, o.facing, o.facing};
+            if (o.type == FurnitureType::Sofa && !seat) seat = &o, sides = {o.facing, o.facing, o.facing, o.facing};
     const int32_t width = spec(type).width;
     for (size_t si = 0; si < sides.size(); ++si) {
         const Side s = sides[si];
         if (si > 0 && s == sides[si - 1]) continue;
-        const int32_t length = (s == Side::Front || s == Side::Back) ? c.width() : c.depth();
+        const int32_t length = alongX(s) ? c.width() : c.depth();
         const int32_t steps = (length - width) / Grid;
-        for (int32_t k = 0; k <= steps; ++k) {
-            const int32_t along = (k % 2 ? steps - k / 2 : k / 2) * Grid;
+        if (steps < 0) continue;
+        const int32_t straight = !seat ? 0 : std::clamp((alongX(s) ? seat->box.x0 + seat->box.x1 - 2 * c.x0 : seat->box.y0 + seat->box.y1 - 2 * c.y0) / 2 - width / 2, 0, steps * Grid) / Grid;
+        for (int32_t k = 0; k <= (seat ? 2 * steps + 1 : steps); ++k) {
+            const int32_t at = seat ? straight + (k % 2 ? -(k + 1) / 2 : k / 2) : k % 2 ? steps - k / 2 : k / 2;
+            if (at < 0 || at > steps) continue;
+            const int32_t along = at * Grid;
             Furniture item = against(room, type, c, s, along);
+            if (!fits(f, item, placed, shafts)) continue;
+            placed.push_back(item);
+            if (passable(f, room, placed, shafts, ajar)) return true;
+            placed.pop_back();
+        }
+    }
+    return false;
+}
+
+bool placeFree(Floor& f, int32_t room, FurnitureType type, std::vector<Furniture>& placed, std::span<const Rect> shafts, bool ajar) {
+    const Rect c = clearBox(f.rooms[size_t(room)]);
+    const FurnitureSpec s = spec(type);
+    for (const bool alongX : {c.width() >= c.depth(), c.width() < c.depth()}) {
+        const int32_t w = alongX ? s.width : s.depth, d = alongX ? s.depth : s.width;
+        if (c.width() < w || c.depth() < d) continue;
+        const int32_t x = c.x0 + (c.width() - w) / 2 / Grid * Grid, y = c.y0 + (c.depth() - d) / 2 / Grid * Grid;
+        for (const bool far : {false, true}) {
+            const Furniture item{type, room, {x, y, x + w, y + d}, alongX ? (far ? Side::Back : Side::Front) : (far ? Side::Right : Side::Left)};
             if (!fits(f, item, placed, shafts)) continue;
             placed.push_back(item);
             if (passable(f, room, placed, shafts, ajar)) return true;
@@ -103,7 +161,9 @@ int32_t arrange(Floor& f, int32_t r, uint64_t seed, std::span<const Rect> shafts
     // small room also needs, so later attempts place them the other way round.
     // The last ones only leave a way once the doors are shut.
     int32_t bestMissing = INT32_MAX;
-    const std::vector<Wish> list = wishes(f.rooms[size_t(r)].type);
+    const Rect box = f.rooms[size_t(r)].box;
+    const bool roomy = std::min(box.width(), box.depth()) >= 3000;
+    const std::vector<Wish> list = wishes(f.rooms[size_t(r)].type, box.area(), roomy);
     for (uint64_t attempt = 0; attempt < 24 && bestMissing > 0; ++attempt) {
         const bool ajar = attempt < 12;
         det::Rng rng(det::child(seed, uint64_t(r) + (attempt << 32)));
@@ -113,7 +173,10 @@ int32_t arrange(Floor& f, int32_t r, uint64_t seed, std::span<const Rect> shafts
         int32_t missing = 0;
         for (const Wish& w : order) {
             if (!rng.chance(w.chance, 8)) continue;
-            const bool ok = place(f, rng, r, w.type, placed, shafts, ajar) ||
+            // Many a table stands in the middle of the floor, with people all round it.
+            const bool free = roomy && w.type == FurnitureType::Table && f.rooms[size_t(r)].type != RoomType::Kitchen && rng.chance(5, 8);
+            const bool ok = (free && placeFree(f, r, w.type, placed, shafts, ajar)) ||
+                            place(f, rng, r, w.type, placed, shafts, ajar) ||
                             (w.fallback != w.type && place(f, rng, r, w.fallback, placed, shafts, ajar));
             missing += !ok && w.chance == 8;
         }
@@ -168,7 +231,7 @@ std::vector<std::vector<FurnitureType>> requirements(RoomType room) {
     default: break;
     }
     std::vector<std::vector<F>> out;
-    for (const Wish& w : wishes(room))
+    for (const Wish& w : wishes(room, 0, false))
         if (w.chance == 8) out.push_back(w.fallback == w.type ? std::vector{w.type} : std::vector{w.type, w.fallback});
     return out;
 }

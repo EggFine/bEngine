@@ -1,5 +1,6 @@
 #include "Modules/Building/Flats.hpp"
 #include "Modules/Building/Sizes.hpp"
+#include "Modules/Building/Space.hpp"
 
 #include <algorithm>
 #include <array>
@@ -264,7 +265,13 @@ struct Planner {
             const DoorAt at = rng.chance(1, 2) ? DoorAt::Start : rng.chance(1, 2) ? DoorAt::Middle : DoorAt::End;
             in = addDoor(f, k.corridor, k.office, 1500, true, at);
             if (in < 0) in = addDoor(f, k.corridor, k.office, size::HomeDoor, true, DoorAt::Middle);
-            for (const int32_t r : k.rooms) addDoor(f, k.office, r, size::RoomDoor, true, rng.chance(1, 2) ? DoorAt::Start : DoorAt::End);
+            for (const int32_t r : k.rooms) {
+                const bool start = rng.chance(1, 2);
+                const int32_t door = addDoor(f, k.office, r, size::RoomDoor, true, start ? DoorAt::Start : DoorAt::End);
+                if (door < 0 || in < 0 || !standsBefore(f, in, door, k.office)) continue;
+                f.doors.pop_back(); // At the other end nothing stands before it.
+                addDoor(f, k.office, r, size::RoomDoor, true, start ? DoorAt::End : DoorAt::Start);
+            }
         }
         const int32_t main = s.corridors[0], rear = d.block ? s.corridors[1] : main;
         if (d.block) {
