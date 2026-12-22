@@ -1,5 +1,6 @@
 #include "Core/Deterministic.hpp"
 #include "Modules/World/Noise.hpp"
+#include "Modules/World/Streetscape.hpp"
 #include "Modules/World/World.hpp"
 
 #include <algorithm>
@@ -9,7 +10,9 @@
 #include <cstdio>
 #include <stdexcept>
 #include <map>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -989,12 +992,105 @@ void timing() {
 
 } // namespace
 
-int main() {
+// What stands along the streets of a new city, an old one, a town and a village.
+void streetscape() {
+    Generator g(Seed);
+    Streetscape scape(g);
+    struct Place { const char* name; std::vector<const Settlement*> at; };
+    const Place places[] = {{"new city", placesOf(g, Region::NewCity, SettlementKind::City, 1)}, {"old city", placesOf(g, Region::OldCity, SettlementKind::City, 1)},
+                            {"town", placesOf(g, Region::Town, SettlementKind::Town, 1)}, {"village", placesOf(g, Region::Wasteland, SettlementKind::Village, 1)}};
+    std::unordered_set<uint64_t> keys;
+    int64_t onPlot = 0, onRoad = 0, crowded = 0, blocked = 0, unlinked = 0;
+    Digest d;
+    for (const Place& place : places) {
+        check(!place.at.empty(), "No place to look at");
+        const ChunkPos c = WorldPos::at(place.at[0]->gx, place.at[0]->gz).chunk;
+        constexpr int32_t Reach = 6; // Chunks either way.
+        for (int32_t z = -3; z <= 3; ++z)
+            for (int32_t x = -3; x <= 3; ++x) g.plots({c.x + x * 8, c.z + z * 8});
+        for (const Link* l : g.linksNear(place.at[0]->gx - 2000, place.at[0]->gz - 2000, place.at[0]->gx + 2000, place.at[0]->gz + 2000)) g.laid(*l, 0);
+        const auto start = std::chrono::steady_clock::now();
+        scape.fixtures(c);
+        const double cold = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::array<int64_t, FixtureKindCount> kinds{};
+        std::array<int64_t, BayKindCount> bays{};
+        int64_t spans = 0, feeds = 0, houses = 0, fed = 0, taken = 0;
+        std::unordered_set<uint64_t> feet, supplied;
+        std::vector<Wire> lines;
+        std::vector<const Plot*> plots;
+        for (int32_t z = -Reach; z <= Reach; ++z)
+            for (int32_t x = -Reach; x <= Reach; ++x) {
+                const ChunkPos at{c.x + x, c.z + z};
+                std::vector<const Plot*> near;
+                std::vector<const Street*> streets = g.streets(at);
+                for (int32_t k = 0; k < 9; ++k)
+                    for (const Plot* p : g.plots({at.x + k % 3 - 1, at.z + k / 3 - 1})) near.push_back(p);
+                for (const Plot* p : g.plots(at)) plots.push_back(p);
+                for (const Fixture& f : scape.fixtures(at)) {
+                    ++kinds[size_t(f.kind)];
+                    d.add(uint64_t(f.gx) ^ uint64_t(f.gz) << 24 ^ uint64_t(f.kind) << 58), d.add(f.key);
+                    check(f.key != 0 && keys.insert(f.key).second, "Two things along the streets share a key");
+                    if (f.kind == FixtureKind::PowerPole) feet.insert(f.key);
+                    if (f.kind == FixtureKind::GuardRail) continue;
+                    // A post of 3 dm, with a metre before the front of a plot.
+                    Plot post;
+                    post.gx = f.gx, post.gz = f.gz, post.width = post.depth = 3;
+                    for (const Plot* p : near) {
+                        Plot kept = *p;
+                        const int64_t before = f.kind == FixtureKind::BusStop && place.at[0]->kind == SettlementKind::Village ? 2 : 8;
+                        kept.gx += p->dirZ * (before / 2) / Unit, kept.gz -= p->dirX * (before / 2) / Unit, kept.depth += int32_t(before);
+                        onPlot += overlap(kept, post);
+                    }
+                    int64_t in = 0;
+                    for (const Street* s : streets) in += s->width > PathWidth && offStreet(*s, f.gx, f.gz) < s->width / 2 - (s->kind == StreetKind::Arterial ? 40 : s->width >= 120 ? 25 : s->width >= 80 ? 20 : 8);
+                    if (in > 0 && onRoad++ == 0) std::printf("On a carriageway: a %.*s at %lld %lld\n", int(name(f.kind).size()), name(f.kind).data(), (long long)f.gx, (long long)f.gz);
+                }
+                for (const Wire& w : scape.wires(at)) {
+                    lines.push_back(w);
+                    d.add(w.pole ^ w.next << 1 ^ w.plot << 2);
+                    ++(w.next ? spans : feeds);
+                    if (w.plot) supplied.insert(w.plot);
+                }
+                for (const Bay& b : scape.bays(at)) {
+                    ++bays[size_t(b.kind)], taken += b.taken;
+                    check(b.key != 0 && keys.insert(b.key).second, "Two parking bays share a key");
+                    Plot car;
+                    car.gx = b.gx, car.gz = b.gz, car.dirX = b.dirX, car.dirZ = b.dirZ, car.width = b.length, car.depth = b.width;
+                    for (const Plot* p : near) crowded += overlap(*p, car);
+                    d.add(uint64_t(b.gx) ^ uint64_t(b.gz) << 24 ^ uint64_t(b.taken) << 58);
+                    // Only at the kerb does a car stand on a street.
+                    if (b.kind == BayKind::Kerb) continue;
+                    for (const Street* s : streets) blocked += s->width > PathWidth && offStreet(*s, b.gx, b.gz) < s->width / 2 + 10;
+                }
+            }
+        for (const Wire& w : lines) unlinked += Reach * 640 > std::max(std::abs(w.from.gx - place.at[0]->gx), std::abs(w.from.gz - place.at[0]->gz)) && !feet.contains(w.pole);
+        for (const Plot* p : plots)
+            if (p->building != BuildingType::None && p->use != LandUse::Green && std::max(std::abs(p->gx - place.at[0]->gx), std::abs(p->gz - place.at[0]->gz)) < (Reach - 1) * 640) ++houses, fed += supplied.contains(p->seed);
+        std::printf("Along the streets of a %s, 832 m square:", place.name);
+        for (int k = 0; k < FixtureKindCount; ++k) std::printf(" %.*s %lld", int(name(FixtureKind(k)).size()), name(FixtureKind(k)).data(), (long long)kinds[size_t(k)]);
+        std::printf("; %lld wires between poles, %lld to houses, %lld of %lld houses on a wire; bays:", (long long)spans, (long long)feeds, (long long)fed, (long long)houses);
+        for (int k = 0; k < BayKindCount; ++k) std::printf(" %.*s %lld", int(name(BayKind(k)).size()), name(BayKind(k)).data(), (long long)bays[size_t(k)]);
+        std::printf(", %lld taken; first chunk %.1f ms once its streets and roads are there\n", (long long)taken, cold);
+        // A chunk asked for alone.
+        Generator alone(Seed);
+        Streetscape fresh(alone);
+        for (const ChunkPos at : {c, ChunkPos{c.x + 3, c.z - 2}})
+            check(fresh.fixtures(at) == scape.fixtures(at) && fresh.wires(at) == scape.wires(at) && fresh.bays(at) == scape.bays(at), "The things along a street depend on what was asked before");
+        if (place.name != places[0].name) check(fed * 100 >= houses * 90, "Houses in a wired place have no wire");
+        check(kinds[0] + kinds[1] > 0 && kinds[size_t(FixtureKind::BusStop)] > 0, "Streets without poles or bus stops");
+    }
+    std::printf("Of them %lld stand on or right before a plot, %lld on a carriageway; %lld bays on a plot, %lld off the kerb on a street, %lld wires without a pole; digest %016llx\n", (long long)onPlot, (long long)onRoad, (long long)crowded, (long long)blocked, (long long)unlinked, (unsigned long long)d.value);
+    check(onPlot == 0 && onRoad == 0 && crowded == 0 && blocked == 0 && unlinked == 0, "Something along the streets stands where it must not");
+}
+
+int main(int argc, char** argv) {
     try {
         check(be::world::generatorVersion() == GeneratorVersion, "Version");
         // One part that fails does not hide what the others find.
         int failed = 0;
+        // Names on the command line run only those parts.
         const auto timed = [&](const char* what, void (*run)()) {
+            if (argc > 1 && std::none_of(argv + 1, argv + argc, [&](const char* a) { return std::string_view(a) == what; })) return;
             const auto start = std::chrono::steady_clock::now();
             try {
                 run();
@@ -1013,6 +1109,7 @@ int main() {
         timed("urban", urban);
         timed("suburbs", suburbs);
         timed("villages", villages);
+        timed("streetscape", streetscape);
         timed("timing", timing);
         timed("determinism", determinism);
         if (failed) return 1;

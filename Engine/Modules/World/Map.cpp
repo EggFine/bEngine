@@ -1,7 +1,7 @@
 // Dumps generated layers for Tools/WorldMaps.py, which draws the PNG maps
-// with legends. Usage: bEngineWorldMap <directory> [seed [villages]], with a
-// number of villages to draw only those.
-#include "Modules/World/World.hpp"
+// with legends. Usage: bEngineWorldMap <directory> [seed [villages | streets]],
+// with a number of villages, or "streets", to draw only those.
+#include "Modules/World/Streetscape.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -50,7 +50,11 @@ bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t
 // "plot <use> <building> <frontage> <x> <z> <dirX> <dirZ> <width> <depth>",
 // "landmark <kind> <x> <z>",
 // "pond (<x> <z>)x4", the ponds of villages; the others are in the raster,
-// "court <kind> (<x> <z>)x4".
+// "court <kind> (<x> <z>)x4",
+// and close up, a pixel of half a metre or less:
+// "fixture <kind> <lamp> <x> <z> <dirX> <dirZ> <length>",
+// "wire <house> <ax> <az> <bx> <bz>",
+// "bay <kind> <taken> <x> <z> <dirX> <dirZ> <length> <width>".
 // Streets, blocks and plots only when `urban` is set: a 48 km map would hold millions.
 bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t cz, int width, int height, int64_t pixel, bool urban) {
     std::ofstream f(file);
@@ -114,6 +118,16 @@ bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64
                   << p.dirZ << ' ' << p.width << ' ' << p.depth << '\n';
         }
     }
+    if (urban && pixel <= 5) {
+        Streetscape scape(g);
+        for (int64_t z = floorDiv(z0, ChunkSize); z <= floorDiv(z1, ChunkSize); ++z)
+            for (int64_t x = floorDiv(x0, ChunkSize); x <= floorDiv(x1, ChunkSize); ++x) {
+                const ChunkPos c{int32_t(x), int32_t(z)};
+                for (const Fixture& t : scape.fixtures(c)) f << "fixture " << int(t.kind) << ' ' << int(t.lamp) << ' ' << t.gx << ' ' << t.gz << ' ' << t.dirX << ' ' << t.dirZ << ' ' << t.length << '\n';
+                for (const Wire& w : scape.wires(c)) f << "wire " << int(w.next == 0) << ' ' << w.from.gx << ' ' << w.from.gz << ' ' << w.to.gx << ' ' << w.to.gz << '\n';
+                for (const Bay& b : scape.bays(c)) f << "bay " << int(b.kind) << ' ' << int(b.taken) << ' ' << b.gx << ' ' << b.gz << ' ' << b.dirX << ' ' << b.dirZ << ' ' << b.length << ' ' << b.width << '\n';
+            }
+    }
     return bool(f);
 }
 
@@ -139,15 +153,23 @@ std::vector<const Settlement*> places(Generator& g, Region region, SettlementKin
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "Usage: bEngineWorldMap <directory> [seed [villages]]\n");
+        std::fprintf(stderr, "Usage: bEngineWorldMap <directory> [seed [villages | streets]]\n");
         return 2;
     }
     const std::filesystem::path dir = argv[1];
     const uint64_t seed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 20261221;
     std::filesystem::create_directories(dir);
     Generator g(seed);
+    const struct { Region region; SettlementKind kind; const char* name; } kinds[] = {
+        {Region::NewCity, SettlementKind::City, "new_city"}, {Region::OldCity, SettlementKind::City, "old_city"}, {Region::Town, SettlementKind::Town, "town"}};
+    // The middle of each kind of town, 360 m across, with what stands along its streets.
+    const bool streets = argc > 3 && std::string(argv[3]) == "streets";
+    if (streets || argc <= 3)
+        for (const auto& k : kinds)
+            for (const Settlement* s : places(g, k.region, k.kind, 1))
+                if (!map(g, dir, std::string("street_") + k.name + "_1", s->gx, s->gz, 1200, 3, true)) return 1;
     // Villages 600 m across at half a metre a pixel.
-    const size_t wanted = argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 2;
+    const size_t wanted = streets ? 1 : argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 2;
     int villages = 0;
     for (const Settlement* s : places(g, Region::Wasteland, SettlementKind::Village, wanted))
         if (!map(g, dir, "plan_village_" + std::to_string(++villages), s->gx, s->gz, 1200, 5, true)) return 1;
@@ -155,8 +177,6 @@ int main(int argc, char** argv) {
     // 48 km at 40 m a pixel.
     if (!map(g, dir, "overview", 0, 0, 1200, 400, false)) return 1;
     // Several kilometres at 5 m a pixel, and about a kilometre at 1 m a pixel.
-    const struct { Region region; SettlementKind kind; const char* name; } kinds[] = {
-        {Region::NewCity, SettlementKind::City, "new_city"}, {Region::OldCity, SettlementKind::City, "old_city"}, {Region::Town, SettlementKind::Town, "town"}};
     for (const auto& k : kinds) {
         int n = 0;
         for (const Settlement* s : places(g, k.region, k.kind, 2)) {

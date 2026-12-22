@@ -31,6 +31,11 @@ CULVERT = (20, 60, 120)
 SETTLEMENTS = [("城市", 9, (120, 20, 20)), ("镇", 6, (90, 50, 10)), ("村", 3, (40, 40, 40))]
 
 
+FIXTURES = [("路灯", (255, 215, 0)), ("电线杆", (20, 20, 20)), ("公交站", (0, 120, 220)), ("垃圾桶", (0, 150, 70)), ("护栏", (230, 230, 230))]
+WIRES = [("杆间电线", (150, 0, 150)), ("入户电线", (225, 150, 225))]
+BAYS = [("空车位", (255, 255, 255)), ("停着车的车位", (210, 40, 40))]
+
+
 def read_features(path):
     out = {"settlement": []}
     if path.exists():
@@ -210,6 +215,23 @@ def draw_urban(image, layer, features, plots):
         if w > 3:  # Round where stretches meet.
             for x, y in (at(ax, az), at(bx, bz)):
                 draw.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=color + (255,))
+    for kind, taken, x, z, dx, dz, length, width in features.get("bay", []):
+        ux, uz = dx / 16384 * length / 2, dz / 16384 * length / 2
+        vx, vz = -dz / 16384 * width / 2, dx / 16384 * width / 2
+        draw.polygon([at(x + a * ux + b * vx, z + a * uz + b * vz) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))],
+                     fill=BAYS[1][1] + (255,) if taken else None, outline=BAYS[taken][1] + (255,))
+    for house, ax, az, bx, bz in sorted(features.get("wire", []), key=lambda w: -w[0]):
+        draw.line([at(ax, az), at(bx, bz)], fill=WIRES[house][1] + (255,), width=1 if house else 2)
+    for kind, lamp, x, z, dx, dz, length in features.get("fixture", []):
+        cx, cy = at(x, z)
+        ux, uz = dx / 16384, dz / 16384
+        if kind == 4:
+            draw.line([at(x - ux * length / 2, z - uz * length / 2), at(x + ux * length / 2, z + uz * length / 2)], fill=FIXTURES[4][1] + (255,), width=3)
+            continue
+        if lamp:  # Its arm, over the carriageway.
+            draw.line([(cx, cy), at(x + uz * 25, z - ux * 25)], fill=FIXTURES[0][1] + (255,), width=2)
+        r = (4, 4, 7, 3)[kind]
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=FIXTURES[kind][1] + (255,), outline=(255, 255, 255, 255))
     label = font(15)
     for kind, x, z in features.get("landmark", []):
         cx, cy = at(x, z)
@@ -252,6 +274,12 @@ def compose_urban(layer, features, title, path, plots):
             draw.rectangle([x, y, x + 22, y + 18], fill=color, outline=(140, 130, 110))
             draw.text((x + 30, y - 2), name, fill=(20, 20, 20), font=small)
             y += 26
+        y += 8
+    if "fixture" in features:
+        for name, color in FIXTURES + WIRES + BAYS:
+            draw.rectangle([x, y, x + 22, y + 14], fill=color, outline=(40, 40, 40))
+            draw.text((x + 30, y - 4), name, fill=(20, 20, 20), font=small)
+            y += 24
         y += 8
     draw.rectangle([x, y, x + 14, y + 14], fill=(200, 30, 30), outline=(255, 255, 255))
     draw.text((x + 22, y - 3), "地标", fill=(20, 20, 20), font=small)
@@ -339,7 +367,7 @@ def title_of(stem):
     scale, kind, n = stem.split("_", 1)[0], stem.split("_", 1)[1].rsplit("_", 1)[0], stem.rsplit("_", 1)[1]
     if kind == "village":
         return f"村庄 {n}：600 米"
-    return f"{KINDS.get(kind, kind)} {n}：" + ("区域图 6 公里" if scale == "area" else "城区图 1.2 公里")
+    return f"{KINDS.get(kind, kind)} {n}：" + {"area": "区域图 6 公里", "plan": "城区图 1.2 公里", "street": "街面图 360 米"}[scale]
 
 
 def main():
@@ -350,7 +378,7 @@ def main():
         if path.stem == "overview":
             compose(layer, features, title_of(path.stem), path.with_suffix(".png"))
         else:
-            compose_urban(layer, features, title_of(path.stem), path.with_suffix(".png"), path.stem.startswith("plan"))
+            compose_urban(layer, features, title_of(path.stem), path.with_suffix(".png"), path.stem.startswith(("plan", "street")))
         print(f"Wrote {path.with_suffix('.png')}")
 
 
