@@ -16,6 +16,7 @@ using Feature = std::array<float, FeatureCount>;
 
 // The path ahead in the character's frame now.
 struct Path {
+    Vec3 velocity; // The character's own, now. A clip that stands does not fit one that moves.
     std::array<Vec3, PathPoints> position{};
     std::array<float, PathPoints> yaw{}; // Heading relative to the heading now.
 };
@@ -37,10 +38,12 @@ public:
     // The closest frame among clips with any of `tags`, skipping the last
     // second of clips that do not loop: nothing is known about what follows.
     // `best` starts as the cost to beat. Returns -1 when nothing beats it.
-    int search(const Feature& query, uint32_t tags, float& best) const;
-    int searchAll(const Feature& query, uint32_t tags, float& best) const; // Every frame in turn, for checking.
+    // With `travelling`, only frames that get somewhere count.
+    int search(const Feature& query, uint32_t tags, float& best, bool travelling = false) const;
+    int searchAll(const Feature& query, uint32_t tags, float& best, bool travelling = false) const; // Every frame in turn, for checking.
+    bool travels(uint32_t frame) const { return length(leads[frame]) > .15f; }
     float cost(const Feature& query, uint32_t frame) const;
-    // The current frame's body with another path ahead.
+    // The current frame's feet, on a character with this velocity and path.
     Feature query(uint32_t frame, const Path& path) const;
     // Metres per second in the character's frame, and radians per second.
     Vec3 velocity(uint32_t frame) const { return speeds[frame]; }
@@ -51,6 +54,7 @@ private:
     static constexpr uint32_t Small = 16, Large = 64; // Frames per bounding box.
     struct Range {
         uint32_t first, count, tags; // Frames that may be chosen.
+        bool travels;
     };
     struct Box {
         Feature low, high;
@@ -59,6 +63,7 @@ private:
     std::vector<Range> ranges;
     std::vector<Box> small, large;
     std::vector<Vec3> speeds;
+    std::vector<Vec3> leads; // Where the character is two thirds of a second later.
     std::vector<float> turns;
     Feature mean{}, scale{};
 };

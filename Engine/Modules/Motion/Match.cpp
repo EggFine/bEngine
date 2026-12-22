@@ -32,6 +32,7 @@ Root compose(Root base, Root step) {
 
 Path predict(Vec3 velocity, Vec3 wanted, float turn, float speedHalfLife, float turnHalfLife) {
     Path path;
+    path.velocity = velocity;
     // Critically damped towards the wanted velocity, integrated in small steps.
     constexpr float step = 1.f / 60;
     Vec3 at, speed = velocity, pull;
@@ -54,6 +55,7 @@ Database::Database(const Library& library, std::array<int, 2> feet, const Weight
     const size_t total = library.frames();
     features.resize(total);
     speeds.resize(total);
+    leads.resize(total);
     turns.resize(total);
     std::vector<Vec3> foot[2], pelvis(total);
     std::vector<Root> roots(total);
@@ -102,6 +104,7 @@ Database::Database(const Library& library, std::array<int, 2> feet, const Weight
             put(f, 12, speed(pelvis));
             for (size_t k = 0; k < size_t(PathPoints); ++k) {
                 const Root r = ahead(i, uint32_t(std::lround(PathTimes[k] * rate)));
+                if (k == 1) leads[i] = {r.x, 0, r.z};
                 f[15 + 2 * k] = r.x;
                 f[16 + 2 * k] = r.z;
                 f[15 + 2 * PathPoints + 2 * k] = std::sin(r.yaw);
@@ -109,7 +112,13 @@ Database::Database(const Library& library, std::array<int, 2> feet, const Weight
             }
         }
         const uint32_t tail = clip.loop ? 0 : std::min(clip.count - 1, uint32_t(std::lround(rate)));
-        ranges.push_back({first, clip.count - tail, clip.tags});
+        // Travelling frames are kept apart from standing ones. A start that has
+        // yet to get going counts as standing: chosen again and again, it would never leave.
+        const auto going = [&](uint32_t i) { return travels(i) && length(speeds[i]) > .2f; };
+        for (uint32_t i = first; i < first + clip.count - tail; ++i) {
+            if (i == first || going(i) != going(i - 1)) ranges.push_back({i, 0, clip.tags, going(i)});
+            ++ranges.back().count;
+        }
     }
 
     // Each group is divided by its own spread, not each number by its own:
@@ -157,6 +166,10 @@ Database::Database(const Library& library, std::array<int, 2> feet, const Weight
 Feature Database::query(uint32_t frame, const Path& path) const {
     Feature f = features[frame];
     const auto set = [&](size_t c, float v) { f[c] = (v - mean[c]) * scale[c]; };
+    // The hips' bob comes from the clip, their travel from the character. With
+    // the clip's own travel, staying in a clip that stands would look free.
+    set(12, path.velocity.x);
+    set(14, path.velocity.z);
     for (size_t k = 0; k < size_t(PathPoints); ++k) {
         set(15 + 2 * k, path.position[k].x);
         set(16 + 2 * k, path.position[k].z);
@@ -168,10 +181,10 @@ Feature Database::query(uint32_t frame, const Path& path) const {
 
 float Database::cost(const Feature& query, uint32_t frame) const { return squaredCost(query, features[frame]); }
 
-int Database::searchAll(const Feature& query, uint32_t tags, float& best) const {
+int Database::searchAll(const Feature& query, uint32_t tags, float& best, bool travelling) const {
     int found = -1;
     for (const auto& r : ranges) {
-        if (!(r.tags & tags)) continue;
+        if (!(r.tags & tags) || (travelling && !r.travels)) continue;
         for (uint32_t i = r.first; i < r.first + r.count; ++i)
             if (const float c = squaredCost(query, features[i]); c < best) {
                 best = c;
@@ -181,7 +194,7 @@ int Database::searchAll(const Feature& query, uint32_t tags, float& best) const 
     return found;
 }
 
-int Database::search(const Feature& query, uint32_t tags, float& best) const {
+int Database::search(const Feature& query, uint32_t tags, float& best, bool travelling) const {
     // The distance to a box bounds every frame inside it, so most are skipped.
     const auto toBox = [&](const Box& b) {
         float sum = 0;
@@ -193,7 +206,7 @@ int Database::search(const Feature& query, uint32_t tags, float& best) const {
     };
     int found = -1;
     for (const auto& r : ranges) {
-        if (!(r.tags & tags)) continue;
+        if (!(r.tags & tags) || (travelling && !r.travels)) continue;
         const uint32_t end = r.first + r.count;
         for (uint32_t i = r.first; i < end;) {
             const uint32_t nextLarge = std::min(end, (i / Large + 1) * Large);
@@ -219,7 +232,7 @@ int Database::search(const Feature& query, uint32_t tags, float& best) const {
 }
 
 size_t Database::bytes() const {
-    return features.size() * (sizeof(Feature) + sizeof(Vec3) + sizeof(float)) + (small.size() + large.size()) * sizeof(Box);
+    return features.size() * (sizeof(Feature) + 2 * sizeof(Vec3) + sizeof(float)) + (small.size() + large.size()) * sizeof(Box);
 }
 
 void Inertializer::start(size_t joints, const Pose& shown, const Pose& shownBefore, const Pose& next,
@@ -278,11 +291,14 @@ void Player::update(const Library& library, const Database& database, const Path
     if (first || ending || changed || sinceSearch >= settings.interval) {
         sinceSearch = 0;
         const Feature query = database.query(current, path);
-        const bool stay = !first && !ending && (clips[size_t(playing)].tags & tags);
+        // While the character travels, a body that stands would be carried along.
+        const bool travelling = length(path.velocity) > .5f && length(path.position[1]) > .3f;
+        const bool stay = !first && !ending && (clips[size_t(playing)].tags & tags) && (!travelling || database.travels(current));
         const float here = stay ? database.cost(query, current) : std::numeric_limits<float>::max();
         const float loyalty = sinceJump < settings.minimumStay ? .5f : settings.loyalty;
         float best = stay ? here * (1 - loyalty) : here;
-        const int found = database.search(query, tags, best);
+        int found = database.search(query, tags, best, travelling);
+        if (found < 0 && !stay) found = database.search(query, tags, best); // Nothing of this kind travels.
         // A frame a few steps along the same clip is where playback is going anyway.
         const bool nearby = !first && found >= 0 && library.clipOf(uint32_t(found)) == playing &&
                             std::abs(found - int(current)) < int(rate * .2f);

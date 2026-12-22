@@ -269,6 +269,7 @@ void testLibrary() {
 
 Path straight(Vec3 velocity) {
     Path p;
+    p.velocity = velocity;
     for (size_t k = 0; k < size_t(PathPoints); ++k) p.position[k] = velocity * PathTimes[k];
     return p;
 }
@@ -293,9 +294,10 @@ void testSearch() {
         const uint32_t tags = 1 + uint32_t(random() * 6.9f);
         float a = 1e30f, b = 1e30f;
         const auto t0 = std::chrono::steady_clock::now();
-        const int x = database.search(query, tags, a);
+        const bool travelling = i % 3 == 0;
+        const int x = database.search(query, tags, a, travelling);
         const auto t1 = std::chrono::steady_clock::now();
-        const int y = database.searchAll(query, tags, b);
+        const int y = database.searchAll(query, tags, b, travelling);
         const auto t2 = std::chrono::steady_clock::now();
         boxed += std::chrono::duration<double, std::micro>(t1 - t0).count();
         plain += std::chrono::duration<double, std::micro>(t2 - t1).count();
@@ -358,6 +360,7 @@ void testPlayer() {
 
     // Asked to turn left, it picks the clip that turns left.
     Path left;
+    left.velocity = {0, 0, 1.4f};
     for (size_t k = 0; k < size_t(PathPoints); ++k) {
         const float a = PathTimes[k];
         left.position[k] = Vec3{1 - std::cos(a), 0, std::sin(a)} * 1.4f;
@@ -369,6 +372,17 @@ void testPlayer() {
         turning += i >= 60 && library.clips()[size_t(player.clip())].name == "walk left";
     }
     check(turning > 100, "The player does not follow a turning path");
+
+    // Nothing here goes sideways or leads from standing into a walk. The legs
+    // must still move when the character does, or the body is carried along.
+    Player pushed;
+    int carried = 0;
+    for (int i = 0; i < 60 * 4; ++i) {
+        const Vec3 velocity{i < 90 ? 0 : std::min(1.f, float(i - 90) / 12) * 1.9f, 0, 0};
+        pushed.update(library, database, straight(velocity), Idle | Walk | Run, length(velocity), dt);
+        carried += i > 120 && library.clips()[size_t(pushed.clip())].name == "idle";
+    }
+    check(carried == 0, "The body stands while the character moves");
 }
 
 void testAdjust() {
