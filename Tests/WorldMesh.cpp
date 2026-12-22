@@ -468,22 +468,27 @@ void ponds(Generator& g) {
     Mesher m(g);
     int64_t count = 0;
     double off = 0, freeboard = 1e9;
-    for (int64_t cell = 0; cell < 1600 && count < 40; ++cell)
-        for (const Pond& p : g.ponds(cell % 40 - 20, cell / 40 - 20)) {
-            const int64_t cx = (p.x[0] + p.x[2]) / 2, cz = (p.z[0] + p.z[2]) / 2;
-            const WorldPos centre = WorldPos::at(cx, cz);
-            const TileMesh t = m.build(centre.chunk);
-            float y;
-            check(afloat(t, float(centre.x) / 10, -float(centre.z) / 10, y), "A pond without water");
-            off = std::max(off, double(std::abs(y - float(p.level) / 100)));
-            check(m.height(centre) < y - 1, "A pond is not dug out");
-            check(g.surface(cx, cz).crop == Crop::FishPond && g.surface(cx, cz).level == p.level, "The layout and the mesh disagree on a pond");
-            for (size_t e = 0; e < 4; ++e) // A metre outside each corner.
-                freeboard = std::min(freeboard, double(m.height(WorldPos::at(p.x[e] + (p.x[e] > cx ? 10 : -10), p.z[e] + (p.z[e] > cz ? 10 : -10)))) - double(y));
-            ++count;
-        }
+    // Those between the fields, and those of villages.
+    std::vector<Pond> all;
+    for (int64_t cell = 0; cell < 1600 && all.size() < 40; ++cell) all.append_range(g.ponds(cell % 40 - 20, cell / 40 - 20));
+    for (int64_t cell = 0; cell < 81; ++cell)
+        for (const Settlement& s : g.settlements(cell % 9 - 4, cell / 9 - 4))
+            if (s.kind == SettlementKind::Village) all.append_range(g.village(s).ponds);
+    for (const Pond& p : all) {
+        const int64_t cx = (p.x[0] + p.x[2]) / 2, cz = (p.z[0] + p.z[2]) / 2;
+        const WorldPos centre = WorldPos::at(cx, cz);
+        const TileMesh t = m.build(centre.chunk);
+        float y;
+        check(afloat(t, float(centre.x) / 10, -float(centre.z) / 10, y), "A pond without water");
+        off = std::max(off, double(std::abs(y - float(p.level) / 100)));
+        check(m.height(centre) < y - 1, "A pond is not dug out");
+        check(g.surface(cx, cz).crop == Crop::FishPond && g.surface(cx, cz).level == p.level, "The layout and the mesh disagree on a pond");
+        for (size_t e = 0; e < 4; ++e) // A metre outside each corner.
+            freeboard = std::min(freeboard, double(m.height(WorldPos::at(p.x[e] + (p.x[e] > cx ? 10 : -10), p.z[e] + (p.z[e] > cz ? 10 : -10)))) - double(y));
+        ++count;
+    }
     std::printf("Ponds: %lld, the water at most %.3f m off its level, the lowest bank %.2f m above it\n", (long long)count, off, freeboard);
-    check(count > 10, "Too few ponds to tell");
+    check(count > 40, "Too few ponds to tell");
     check(off < 0.01 && freeboard > 0, "A pond does not hold its water");
 }
 

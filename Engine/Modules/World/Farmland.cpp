@@ -38,21 +38,15 @@ Sample Generator::surface(int64_t gx, int64_t gz) {
             return s;
         }
     }
+    if (const Pond* p = s.water ? nullptr : pondAt(gx, gz)) {
+        s.region = Region::Farmland, s.crop = Crop::FishPond, s.water = s.still = true, s.level = p->level;
+        return s;
+    }
     // Town and city land that is not built up is country.
     if (s.region == Region::NewCity || s.region == Region::OldCity || s.region == Region::Town || s.region == Region::Suburb) s.region = countryside(gx, gz);
     int32_t here;
     if (!farmed(s, gx, gz, here)) return s;
     s.region = Region::Farmland;
-    for (const Pond& p : ponds(i, j)) {
-        bool in = true;
-        for (size_t e = 0; e < 4 && in; ++e) {
-            const size_t n = (e + 1) % 4;
-            in = (p.x[n] - p.x[e]) * (gz - p.z[e]) - (p.z[n] - p.z[e]) * (gx - p.x[e]) >= 0;
-        }
-        if (!in) continue;
-        s.crop = Crop::FishPond, s.water = s.still = true, s.level = p.level;
-        return s;
-    }
     // One crop over whole stretches of land: rice on the valley floors, dry
     // fields at the foot of the slopes, fruit trees above. A slow noise moves
     // the lines between them.
@@ -61,6 +55,31 @@ Sample Generator::surface(int64_t gx, int64_t gz) {
     const int64_t lie = int64_t(s.valley) * 2 + high + int64_t(rise) * One / 400 + int64_t(fractal(det::child(seed_, Patches), gx, gz, 900 * Metre, 2)) * 2 / 5;
     s.crop = lie < One * 9 / 20 ? Crop::Paddy : lie < One * 19 / 20 ? Crop::Field : Crop::Orchard;
     return s;
+}
+
+// The pond over a point: one between the fields or that of a village.
+const Pond* Generator::pondAt(int64_t gx, int64_t gz) {
+    const auto among = [&](const std::vector<Pond>& ponds) -> const Pond* {
+        for (const Pond& p : ponds) {
+            bool in = true;
+            for (size_t e = 0; e < 4 && in; ++e) {
+                const size_t n = (e + 1) % 4;
+                in = (p.x[n] - p.x[e]) * (gz - p.z[e]) - (p.z[n] - p.z[e]) * (gx - p.x[e]) >= 0;
+            }
+            if (in) return &p;
+        }
+        return nullptr;
+    };
+    if (const Pond* p = among(ponds(floorDiv(gx, SuperblockSize), floorDiv(gz, SuperblockSize)))) return p;
+    const int64_t cx = floorDiv(gx, RegionCell), cz = floorDiv(gz, RegionCell);
+    for (int64_t z = cz - 1; z <= cz + 1; ++z)
+        for (int64_t x = cx - 1; x <= cx + 1; ++x)
+            for (const Settlement& v : settlements(x, z)) {
+                const int64_t reach = v.radius + VillageReach;
+                if (v.kind != SettlementKind::Village || std::abs(v.gx - gx) > reach || std::abs(v.gz - gz) > reach) continue;
+                if (const Pond* p = among(villageCore(v).ponds)) return p;
+            }
+    return nullptr;
 }
 
 // Centimetres the ground rises over a distance, rivers left out. `here` is

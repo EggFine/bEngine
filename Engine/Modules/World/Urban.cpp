@@ -4,25 +4,6 @@
 #include <algorithm>
 
 namespace be::world {
-namespace urban {
-
-const Style& style(Region r) {
-    // Widths: arterial, local street, alley. New towns are planned on wide
-    // straight streets; old quarters are dense with crooked lanes.
-    static const Style newCity{400, 2600, 900, {360, 160, 60}, fixed(1, 20)};
-    static const Style oldCity{900, 1100, 450, {240, 100, 40}, fixed(3, 20)};
-    static const Style town{700, 1400, 500, {200, 100, 40}, fixed(1, 10)};
-    static const Style suburb{600, 3000, 600, {260, 120, 50}, fixed(1, 10)};
-    switch (r) {
-    case Region::NewCity: return newCity;
-    case Region::OldCity: return oldCity;
-    case Region::Town: return town;
-    default: return suburb;
-    }
-}
-
-} // namespace urban
-
 namespace {
 using urban::Quad;
 using urban::Style;

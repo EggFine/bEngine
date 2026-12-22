@@ -1,5 +1,6 @@
 // Dumps generated layers for Tools/WorldMaps.py, which draws the PNG maps
-// with legends. Usage: bEngineWorldMap <directory> [seed]
+// with legends. Usage: bEngineWorldMap <directory> [seed [villages]], with a
+// number of villages to draw only those.
 #include "Modules/World/World.hpp"
 
 #include <cstdio>
@@ -47,7 +48,9 @@ bool raster(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t
 // "street <kind> <width> <bridge> <ax> <az> <bx> <bz>",
 // "block <use> (<x> <z>)x4",
 // "plot <use> <building> <frontage> <x> <z> <dirX> <dirZ> <width> <depth>",
-// "landmark <kind> <x> <z>".
+// "landmark <kind> <x> <z>",
+// "pond (<x> <z>)x4", the ponds of villages; the others are in the raster,
+// "court <kind> (<x> <z>)x4".
 // Streets, blocks and plots only when `urban` is set: a 48 km map would hold millions.
 bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64_t cz, int width, int height, int64_t pixel, bool urban) {
     std::ofstream f(file);
@@ -96,6 +99,16 @@ bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64
                 for (int k = 0; k < 4; ++k) f << ' ' << b.x[size_t(k)] << ' ' << b.z[size_t(k)];
                 f << '\n';
             }
+            for (const Pond& p : sb.ponds) {
+                f << "pond";
+                for (size_t e = 0; e < 4; ++e) f << ' ' << p.x[e] << ' ' << p.z[e];
+                f << '\n';
+            }
+            for (const Court& c : sb.courts) {
+                f << "court " << int(c.kind);
+                for (size_t e = 0; e < 4; ++e) f << ' ' << c.x[e] << ' ' << c.z[e];
+                f << '\n';
+            }
             for (const Plot& p : sb.plots)
                 f << "plot " << int(p.use) << ' ' << int(p.building) << ' ' << int(p.frontage) << ' ' << p.gx << ' ' << p.gz << ' ' << p.dirX << ' '
                   << p.dirZ << ' ' << p.width << ' ' << p.depth << '\n';
@@ -126,21 +139,24 @@ std::vector<const Settlement*> places(Generator& g, Region region, SettlementKin
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "Usage: bEngineWorldMap <directory> [seed]\n");
+        std::fprintf(stderr, "Usage: bEngineWorldMap <directory> [seed [villages]]\n");
         return 2;
     }
     const std::filesystem::path dir = argv[1];
     const uint64_t seed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 20261221;
     std::filesystem::create_directories(dir);
     Generator g(seed);
+    // Villages 600 m across at half a metre a pixel.
+    const size_t wanted = argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 2;
+    int villages = 0;
+    for (const Settlement* s : places(g, Region::Wasteland, SettlementKind::Village, wanted))
+        if (!map(g, dir, "plan_village_" + std::to_string(++villages), s->gx, s->gz, 1200, 5, true)) return 1;
+    if (argc > 3) return 0;
     // 48 km at 40 m a pixel.
     if (!map(g, dir, "overview", 0, 0, 1200, 400, false)) return 1;
     // Several kilometres at 5 m a pixel, and about a kilometre at 1 m a pixel.
     const struct { Region region; SettlementKind kind; const char* name; } kinds[] = {
         {Region::NewCity, SettlementKind::City, "new_city"}, {Region::OldCity, SettlementKind::City, "old_city"}, {Region::Town, SettlementKind::Town, "town"}};
-    int villages = 0;
-    for (const Settlement* s : places(g, Region::Wasteland, SettlementKind::Village, 2))
-        if (!map(g, dir, "plan_village_" + std::to_string(++villages), s->gx, s->gz, 1200, 5, true)) return 1;
     for (const auto& k : kinds) {
         int n = 0;
         for (const Settlement* s : places(g, k.region, k.kind, 2)) {

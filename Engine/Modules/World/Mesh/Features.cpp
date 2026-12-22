@@ -194,7 +194,7 @@ Features gather(Generator& world, int64_t x0, int64_t z0, int64_t x1, int64_t z1
     // every tile must agree. The biggest roads come last.
     std::vector<const Link*> links = world.linksNear(x0 - reach - 400, z0 - reach - 400, x1 + reach + 400, z1 + reach + 400);
     std::ranges::sort(links, [](const Link* a, const Link* b) { return Generator::leads(*b, *a); });
-    std::vector<Area> roads, carriageways, lanes, pavements, water;
+    std::vector<Area> roads, carriageways, lanes, open, pavements, water;
     addRivers(world, box, level, out, water);
     std::vector<std::vector<Area>> drawn(links.size());
     for (size_t k = 0; k < links.size(); ++k) addLink(world, box, *links[k], out, drawn[k]);
@@ -221,7 +221,8 @@ Features gather(Generator& world, int64_t x0, int64_t z0, int64_t x1, int64_t z1
             const bool plain = s.kind == StreetKind::Alley || n >= towns; // Concrete from wall to wall.
             const double half = double(s.width) / 20, walk = plain ? 0 : s.kind == StreetKind::Arterial ? 4.0 : s.width >= 120 ? 2.5 : 2.0;
             const double road = half - walk;
-            const Surface surface = plain ? Surface::Lane : Surface::Asphalt;
+            const bool path = s.kind == StreetKind::Alley && s.width <= PathWidth;
+            const Surface surface = path ? Surface::Dirt : plain ? Surface::Lane : Surface::Asphalt;
             const auto strip = [&](double t0, double t1, double from, double to, Surface what, double lift, std::vector<Area>& into) {
                 Area r;
                 r.ring = {a + d * t0 + side * from, a + d * t1 + side * from, a + d * t1 + side * to, a + d * t0 + side * to};
@@ -236,7 +237,7 @@ Features gather(Generator& world, int64_t x0, int64_t z0, int64_t x1, int64_t z1
             double t = -road;
             for (const auto& [t0, t1] : spans) {
                 if (t0 - t > 0.05) {
-                    strip(t, t0, -road, road, surface, 0, plain ? lanes : carriageways);
+                    strip(t, t0, -road, road, surface, 0, path ? open : plain ? lanes : carriageways);
                     if (walk > 0) {
                         const double lift = level == 0 ? Kerb : 0;
                         // On to the plots, a metre behind the edge of the street.
@@ -247,18 +248,26 @@ Features gather(Generator& world, int64_t x0, int64_t z0, int64_t x1, int64_t z1
                 t = t1;
             }
         }
+    const auto ground = [&](const auto& piece, Surface surface) {
+        Area a;
+        for (size_t e = 0; e < 4; ++e) a.ring.push_back(box.at(piece.x[e], piece.z[e]));
+        a.surface = surface;
+        return a;
+    };
+    const auto addPonds = [&](const std::vector<Pond>& ponds) {
+        for (const Pond& p : ponds) {
+            if (level > 0) water.push_back(ground(p, Surface::Water));
+            else if (std::ranges::max(p.x) >= x0 && std::ranges::min(p.x) <= x1 && std::ranges::max(p.z) >= z0 && std::ranges::min(p.z) <= z1) out.ponds.push_back(p);
+        }
+    };
     for (int64_t j = floorDiv(z0, SuperblockSize); j <= floorDiv(z1, SuperblockSize); ++j)
-        for (int64_t i = floorDiv(x0, SuperblockSize); i <= floorDiv(x1, SuperblockSize); ++i)
-            for (const Pond& p : world.ponds(i, j)) {
-                if (level == 0) {
-                    if (std::ranges::max(p.x) >= x0 && std::ranges::min(p.x) <= x1 && std::ranges::max(p.z) >= z0 && std::ranges::min(p.z) <= z1) out.ponds.push_back(p);
-                    continue;
-                }
-                Area a;
-                for (size_t e = 0; e < 4; ++e) a.ring.push_back(box.at(p.x[e], p.z[e]));
-                a.surface = Surface::Water;
-                water.push_back(std::move(a));
-            }
+        for (int64_t i = floorDiv(x0, SuperblockSize); i <= floorDiv(x1, SuperblockSize); ++i) addPonds(world.ponds(i, j));
+    // Those of villages, and the open ground there.
+    for (const Superblock* s : villages) {
+        addPonds(s->ponds);
+        if (level < 2)
+            for (const Court& c : s->courts) open.push_back(ground(c, Surface::Lane));
+    }
     // Plots. A park keeps the lie of the land.
     std::vector<Area> parks;
     for (const Superblock* s : places)
@@ -270,7 +279,7 @@ Features gather(Generator& world, int64_t x0, int64_t z0, int64_t x1, int64_t z1
         }
     // Carriageways cross everything, and alleys cross pavements.
     const glm::dvec2 size = box.at(x1, z1);
-    for (auto* group : {&roads, &carriageways, &lanes, &pavements, &parks, &water})
+    for (auto* group : {&roads, &carriageways, &lanes, &open, &pavements, &parks, &water})
         for (Area& r : *group) {
             r.low = r.high = r.ring.front();
             for (const glm::dvec2& p : r.ring) r.low = glm::min(r.low, p), r.high = glm::max(r.high, p);

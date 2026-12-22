@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 #include <map>
@@ -735,45 +736,130 @@ void suburbs() {
 
 void villages() {
     Generator g(Seed);
-    int64_t count = 0, plots = 0, halls = 0, overlaps = 0, empty = 0, lanes = 0;
-    std::vector<int64_t> sizes;
+    int64_t count = 0, plots = 0, halls = 0, yards = 0, floors = 0, pools = 0, facing = 0, overlaps = 0, few = 0, loose = 0, gapped = 0, roadEnds = 0, misses = 0;
+    int64_t main = 0, lanes = 0, paths = 0, straight = 0, turned = 0, rows = 0, even = 0;
+    std::vector<int64_t> sizes, spread;
     const Settlement* sampleVillage = nullptr;
+    const auto front = [](const Plot& p, int64_t out) { // From the middle of its front.
+        return std::array{p.gx + int64_t(p.dirZ) * (p.depth / 2 + out) / Unit, p.gz - int64_t(p.dirX) * (p.depth / 2 + out) / Unit};
+    };
+    // Open ground and ponds as rectangles; a pond is a little smaller.
+    const auto box = [](const auto& piece) {
+        Plot p;
+        const int64_t ex = piece.x[1] - piece.x[0], ez = piece.z[1] - piece.z[0], length = std::max<int64_t>(1, int64_t(isqrt(uint64_t(ex * ex + ez * ez))));
+        const int64_t mx = (piece.x[2] + piece.x[3] - piece.x[0] - piece.x[1]) / 2, mz = (piece.z[2] + piece.z[3] - piece.z[0] - piece.z[1]) / 2;
+        for (int e = 0; e < 4; ++e) p.gx += piece.x[size_t(e)], p.gz += piece.z[size_t(e)];
+        p.gx /= 4, p.gz /= 4, p.dirX = int32_t(ex * Unit / length), p.dirZ = int32_t(ez * Unit / length);
+        p.width = int32_t(length), p.depth = int32_t(isqrt(uint64_t(mx * mx + mz * mz)));
+        return p;
+    };
     for (int64_t z = -4; z <= 4; ++z)
         for (int64_t x = -4; x <= 4; ++x)
             for (const Settlement& s : g.settlements(x, z)) {
                 if (s.kind != SettlementKind::Village) continue;
                 if (!sampleVillage) sampleVillage = &s;
                 const Superblock& v = g.village(s);
+                const VillageCore& core = g.villageCore(s);
                 ++count;
                 sizes.push_back(int64_t(v.plots.size()));
-                empty += v.plots.empty();
-                check(!v.streets.empty(), "A village has no street");
-                // Every lane starts on the main street, the first street.
-                const Street& spine = v.streets.front();
-                for (const Street& st : v.streets) check(!st.bridge, "A village street runs over water");
-                for (size_t k = 1; k < v.streets.size(); ++k, ++lanes)
-                    check(offStreet(spine, v.streets[k].ax, v.streets[k].az) <= 3, "A village lane does not start on the main street");
-                check(offStreet(spine, s.gx, s.gz) <= 3, "The main street misses the village centre where the roads end");
+                few += v.plots.size() < 12;
+                pools += !v.ponds.empty();
+                yards += std::ranges::any_of(v.courts, [](const Court& c) { return c.kind == CourtKind::Yard; });
+                floors += std::ranges::any_of(v.courts, [](const Court& c) { return c.kind == CourtKind::Threshing; });
+                // The pond lies across the street from the hall.
+                if (!v.ponds.empty() && !v.landmarks.empty()) {
+                    const Plot pond = box(v.ponds[0]), &hall = v.plots.front();
+                    facing += (pond.gx - hall.gx) * hall.dirZ - (pond.gz - hall.gz) * hall.dirX > int64_t(hall.depth) * Unit;
+                }
+                int64_t centre = INT64_MAX;
+                Unions net;
+                for (size_t k = 0; k < v.streets.size(); ++k) {
+                    const Street& st = v.streets[k];
+                    check(!st.bridge, "A village street runs over water");
+                    if (st.kind == StreetKind::Local) centre = std::min(centre, offStreet(st, s.gx, s.gz));
+                    const int64_t run = int64_t(isqrt(uint64_t((st.bx - st.ax) * (st.bx - st.ax) + (st.bz - st.az) * (st.bz - st.az))));
+                    (st.kind == StreetKind::Local ? main : st.width > PathWidth ? lanes : paths) += run;
+                    for (size_t o = 0; o < v.streets.size(); ++o)
+                        if (o != k && (offStreet(v.streets[o], st.ax, st.az) <= 3 || offStreet(v.streets[o], st.bx, st.bz) <= 3)) net.join(k, o);
+                    // How often a lane runs on without a bend of five degrees.
+                    if (k + 1 < v.streets.size() && v.streets[k + 1].ax == st.bx && v.streets[k + 1].az == st.bz) {
+                        const Street& n = v.streets[k + 1];
+                        const double turn = std::atan2(double(st.bx - st.ax) * double(n.bz - n.az) - double(st.bz - st.az) * double(n.bx - n.ax),
+                                                       double(st.bx - st.ax) * double(n.bx - n.ax) + double(st.bz - st.az) * double(n.bz - n.az));
+                        ++turned, straight += std::abs(turn) < 0.08;
+                    }
+                }
+                check(centre <= 5, "The main street misses the village centre");
+                for (const auto& end : {core.street.front(), core.street.back()})
+                    check(std::max(std::abs(end[0] - s.gx), std::abs(end[1] - s.gz)) <= s.radius + 280, "The main street runs out of its village");
+                for (size_t k = 1; k < v.streets.size(); ++k) loose += net.find(k) != net.find(0);
+                // Country roads end at an end of the street.
+                for (int64_t dz = -5; dz <= 5; ++dz)
+                    for (int64_t dx = -5; dx <= 5; ++dx)
+                        for (const Link* l : g.links(s.cellX + dx, s.cellZ + dz)) {
+                            if (l->from != s.key() && l->to != s.key()) continue;
+                            const LinkPoint& end = l->from == s.key() ? l->points.front() : l->points.back();
+                            const auto off = [&](const std::array<int64_t, 2>& a) { return std::max(std::abs(end.gx - a[0]), std::abs(end.gz - a[1])); };
+                            ++roadEnds, misses += std::min(off(core.street.front()), off(core.street.back())) > 5;
+                        }
+                std::array<int64_t, 18> directions{};
                 for (size_t a = 0; a < v.plots.size(); ++a) {
                     const Plot& p = v.plots[a];
                     ++plots;
-                    halls += p.building == BuildingType::Temple;
-                    const int64_t fx = p.gx + int64_t(p.dirZ) * (p.depth / 2 + 15) / Unit, fz = p.gz - int64_t(p.dirX) * (p.depth / 2 + 15) / Unit;
-                    bool reached = false;
-                    for (const Street& st : v.streets) reached = reached || offStreet(st, fx, fz) <= st.width / 2 + 40;
-                    check(reached, "A village house does not face a lane");
+                    const bool hall = p.building == BuildingType::Temple;
+                    halls += hall;
+                    // The wall in front stands at the edge of the lane, or of
+                    // the open ground before the hall.
+                    const auto [fx, fz] = front(p, hall ? 15 : 0);
+                    int64_t gap = INT64_MAX;
+                    for (const Street& st : v.streets) gap = std::min(gap, offStreet(st, fx, fz) - st.width / 2);
+                    if (hall) {
+                        Plot door;
+                        door.gx = fx, door.gz = fz, door.width = door.depth = 6;
+                        check(std::ranges::any_of(v.courts, [&](const Court& c) { return overlap(door, box(c)); }), "The hall does not face its yard");
+                    } else gapped += gap > 12;
                     int64_t cx[4], cz[4];
                     corners(p, cx, cz);
                     for (int c = 0; c < 4; ++c) check(!g.sample(cx[c], cz[c]).water, "A village house stands in water");
                     for (size_t b = a + 1; b < v.plots.size(); ++b) overlaps += overlap(p, v.plots[b]);
+                    for (const Court& c : v.courts) overlaps += overlap(p, box(c));
+                    for (const Pond& c : v.ponds) overlaps += overlap(p, box(c));
+                    // Which way it faces, up to a quarter turn, in steps of five degrees.
+                    if (!hall) ++directions[size_t(int(std::floor((std::atan2(double(p.dirZ), double(p.dirX)) * 57.29578 + 360) / 5)) % 18)];
+                    // The next house in a row: does its back stand in the same line?
+                    if (a + 1 < v.plots.size() && !hall) {
+                        const Plot& n = v.plots[a + 1];
+                        const int64_t dx = n.gx - p.gx, dz = n.gz - p.gz;
+                        if (dx * dx + dz * dz > 250 * 250) continue;
+                        const auto pb = front(p, -p.depth), nb = front(n, -n.depth);
+                        ++rows, even += std::abs((int64_t(nb[0]) - pb[0]) * -p.dirZ + (int64_t(nb[1]) - pb[1]) * p.dirX) / Unit < 10;
+                    }
                 }
+                // The most houses that face within the same ten degrees.
+                int64_t most = 0;
+                for (size_t k = 0; k < 18; ++k) most = std::max(most, directions[k] + directions[(k + 1) % 18]);
+                if (v.plots.size() > 1) spread.push_back(most * 100 / int64_t(v.plots.size()));
             }
     std::ranges::sort(sizes);
-    std::printf("Villages: %lld with %lld houses (median %lld, most %lld), %lld lanes, %lld halls, %lld without houses, %lld overlapping pairs\n",
-                (long long)count, (long long)plots, (long long)(sizes.empty() ? 0 : sizes[sizes.size() / 2]), (long long)(sizes.empty() ? 0 : sizes.back()),
-                (long long)lanes, (long long)halls, (long long)empty, (long long)overlaps);
+    std::ranges::sort(spread);
+    std::printf("Villages: %lld with %lld houses (median %lld, most %lld), %lld with less than a dozen, %lld overlapping pairs\n", (long long)count, (long long)plots,
+                (long long)sizes[sizes.size() / 2], (long long)sizes.back(), (long long)few, (long long)overlaps);
+    std::printf("Village grounds: %lld halls, %lld yards, %lld ponds (%lld across from the hall), %lld threshing grounds\n", (long long)halls, (long long)yards, (long long)pools,
+                (long long)facing, (long long)floors);
+    std::printf("Village streets: main %lld m, lanes %lld m, field paths %lld m on average; %lld%% of the bends under 5 degrees, %lld stretches cut off\n",
+                (long long)(main / count / 10), (long long)(lanes / count / 10), (long long)(paths / count / 10), (long long)(straight * 100 / std::max<int64_t>(turned, 1)), (long long)loose);
+    std::printf("Village rows: in the median village %lld%% of the houses face within the same ten degrees; %lld%% of neighbours end in one line at the back; %lld fronts away from the lane\n",
+                (long long)spread[spread.size() / 2], (long long)(even * 100 / std::max<int64_t>(rows, 1)), (long long)gapped);
+    std::printf("Country roads: %lld of %lld miss the ends of the main street\n", (long long)misses, (long long)roadEnds);
+    check(misses * 20 < roadEnds, "Country roads do not join the main street");
     check(overlaps == 0, "Village houses overlap");
-    check(count > 0 && plots > count * 10, "Villages have too few houses");
+    check(loose == 0, "A village lane leads nowhere");
+    // On the inside of a bend a few stand back, clear of the road.
+    check(gapped * 100 < plots, "The walls of village houses do not reach the lane");
+    check(count > 0 && plots > count * 20, "Villages have too few houses");
+    // No chessboard: rows bend with their lanes, and plots differ in depth.
+    check(spread[spread.size() / 2] < 50 && even * 3 < rows, "Villages are laid out on a grid");
+    check(yards * 10 > count * 8 && floors * 10 > count * 8 && pools * 10 > count * 6, "Villages lack their open ground");
     // A chunk at a village gives the same plots alone.
     const ChunkPos c{int32_t(be::world::floorDiv(sampleVillage->gx, ChunkSize)), int32_t(be::world::floorDiv(sampleVillage->gz, ChunkSize))};
     Generator fresh(Seed);
@@ -834,8 +920,13 @@ void determinism() {
     for (int64_t z = -2; z <= 2; ++z)
         for (int64_t x = -2; x <= 2; ++x)
             for (const Settlement& s : g.settlements(x, z))
-                if (s.kind == SettlementKind::Village)
-                    for (const Plot& p : g.village(s).plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50);
+                if (s.kind == SettlementKind::Village) {
+                    const Superblock& v = g.village(s);
+                    for (const Plot& p : v.plots) d.add(uint64_t(p.gx) ^ uint64_t(p.gz) << 24 ^ uint64_t(p.width) << 50 ^ uint64_t(p.depth) << 57);
+                    for (const Street& t : v.streets) d.add(uint64_t(t.bx) ^ uint64_t(t.bz) << 24 ^ uint64_t(t.width) << 50);
+                    for (const Court& c : v.courts) d.add(uint64_t(c.x[2]) ^ uint64_t(c.z[2]) << 24 ^ uint64_t(c.kind) << 50);
+                    for (const Pond& c : v.ponds) d.add(uint64_t(c.x[2]) ^ uint64_t(c.z[2]) << 24 ^ uint64_t(uint32_t(c.level)) << 40);
+                }
     // Fields, the banks between them and fish ponds.
     for (int64_t z = -60; z < 60; ++z)
         for (int64_t x = -60; x < 60; ++x) {
@@ -848,7 +939,7 @@ void determinism() {
     check(cityPlots.value != 0 && suburbPlots.value != 0, "The plots of cities and suburbs were not looked at");
     d.add(cityPlots.value), d.add(suburbPlots.value);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0x4cef0fbeee37f19eull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0xdbf17a2efa8e1ca4ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {

@@ -170,6 +170,8 @@ USES = [("住宅", (245, 222, 160)), ("商业", (240, 140, 110)), ("商住混合
         ("工业", (175, 160, 200)), ("公共设施", (120, 175, 225)), ("绿地广场", (150, 205, 130))]
 BUILDINGS = ["无", "老式居民楼", "骑楼", "自建房", "小区高层", "办公楼", "商场", "厂房", "仓库", "学校", "医院", "派出所", "加油站", "庙或祠堂"]
 STREETS = [("主干道", (70, 70, 70)), ("支路", (120, 120, 120)), ("小巷", (175, 175, 175))]
+PATH, PATH_WIDTH = ("田间小路", (150, 115, 70)), 20
+COURTS = [("祠堂前的空地", (225, 215, 195)), ("晒谷场", (240, 225, 160))]
 LANDMARKS = ["广场", "电视塔", "医院", "学校", "庙", "烟囱", "水塔", "市场"]
 
 
@@ -184,6 +186,10 @@ def draw_urban(image, layer, features, plots):
 
     for use, *corners in features.get("block", []):
         draw.polygon([at(corners[2 * k], corners[2 * k + 1]) for k in range(4)], fill=USES[use][1] + (150,))
+    for kind, *corners in features.get("court", []):
+        draw.polygon([at(corners[2 * k], corners[2 * k + 1]) for k in range(4)], fill=COURTS[kind][1] + (255,), outline=(140, 130, 110, 255))
+    for corners in features.get("pond", []):
+        draw.polygon([at(corners[2 * k], corners[2 * k + 1]) for k in range(4)], fill=WATER + (255,))
     if plots:
         for use, building, frontage, x, z, dx, dz, width, depth in features.get("plot", []):
             ux, uz = dx / 16384, dz / 16384
@@ -199,7 +205,11 @@ def draw_urban(image, layer, features, plots):
         w = max(1, round(width / pixel))
         if bridge:
             draw.line([at(ax, az), at(bx, bz)], fill=BRIDGE + (255,), width=w + 4)
-        draw.line([at(ax, az), at(bx, bz)], fill=STREETS[kind][1] + (255,), width=w)
+        color = PATH[1] if kind == 2 and width <= PATH_WIDTH else STREETS[kind][1]
+        draw.line([at(ax, az), at(bx, bz)], fill=color + (255,), width=w)
+        if w > 3:  # Round where stretches meet.
+            for x, y in (at(ax, az), at(bx, bz)):
+                draw.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=color + (255,))
     label = font(15)
     for kind, x, z in features.get("landmark", []):
         cx, cy = at(x, z)
@@ -229,11 +239,20 @@ def compose_urban(layer, features, title, path, plots):
         draw.text((x + 30, yy - 2), name, fill=(20, 20, 20), font=small)
     y += 28 + (len(USES) + len(CROPS) - 1) * 26 + 16
     draw.text((x, y), "道路", fill=(20, 20, 20), font=small)
-    for k, (name, color) in enumerate(STREETS + [("城市道路过水处（桥）", BRIDGE), ("公路干线", LINKS[0][1]), ("乡村公路", (150, 150, 150)), ("河流", RIVER)]):
+    roads = STREETS + [("城市道路过水处（桥）", BRIDGE), ("公路干线", LINKS[0][1]), ("乡村公路", (150, 150, 150)), ("河流", RIVER)]
+    if "court" in features:
+        roads.insert(len(STREETS), PATH)
+    for k, (name, color) in enumerate(roads):
         yy = y + 28 + k * 26
         draw.line([(x, yy + 9), (x + 30, yy + 9)], fill=color, width=6 - min(k, 3))
         draw.text((x + 38, yy - 2), name, fill=(20, 20, 20), font=small)
-    y += 28 + 7 * 26 + 16
+    y += 28 + len(roads) * 26 + 16
+    if "court" in features:
+        for name, color in COURTS:
+            draw.rectangle([x, y, x + 22, y + 18], fill=color, outline=(140, 130, 110))
+            draw.text((x + 30, y - 2), name, fill=(20, 20, 20), font=small)
+            y += 26
+        y += 8
     draw.rectangle([x, y, x + 14, y + 14], fill=(200, 30, 30), outline=(255, 255, 255))
     draw.text((x + 22, y - 3), "地标", fill=(20, 20, 20), font=small)
     if plots:

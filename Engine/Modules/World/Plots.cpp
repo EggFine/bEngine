@@ -7,27 +7,6 @@ namespace be::world {
 namespace urban {
 namespace {
 
-// Plot sizes per building type, decimetres. `least` is the shallowest plot
-// that still takes the building; `whole` takes the whole block.
-struct Size { int32_t minWidth, maxWidth, minDepth, maxDepth, least, gap; bool whole; };
-Size sizeOf(BuildingType b) {
-    switch (b) {
-    // A stair with a flat on either side needs about 16 m of front.
-    case BuildingType::WalkUp: return {180, 300, 140, 200, 100, 60, false};
-    // Depth includes the arcade over the pavement; under 10 m there is no
-    // room for the arcade, the shop and a stair.
-    case BuildingType::Shophouse: return {45, 80, 160, 240, 100, 0, false};
-    case BuildingType::SelfBuilt: return {80, 140, 100, 160, 90, 20, false};
-    case BuildingType::Tower: return {260, 340, 220, 280, 200, 220, false};
-    case BuildingType::Office: return {300, 500, 250, 400, 180, 120, false};
-    case BuildingType::Warehouse: return {400, 800, 300, 500, 200, 80, false};
-    case BuildingType::Factory: return {600, 1100, 500, 900, 300, 120, false}; // One works with its yard.
-    case BuildingType::Mall: return {700, 1100, 500, 800, 400, 200, false};
-    case BuildingType::GasStation: return {360, 460, 400, 500, 360, 100, false};
-    default: return {0, 0, 0, 0, 0, 0, true}; // Schools, hospitals, temples, parks: the whole block.
-    }
-}
-
 // What a row of this length and depth can hold: the building asked for, a
 // self-built house where that has no room, or nothing.
 BuildingType fitting(BuildingType wanted, int64_t span, int64_t depth) {
@@ -61,7 +40,9 @@ Plot rectangle(const Side& s, int64_t from, int64_t width, int64_t depth, uint8_
     return p;
 }
 
-// Whether two plots come closer than `gap`: no axis of either parts them.
+} // namespace
+
+// They do when no axis of either parts them.
 bool touches(const Plot& a, const Plot& b, int64_t gap) {
     for (const auto& [ux, uz] : {std::pair<int64_t, int64_t>{a.dirX, a.dirZ}, {-a.dirZ, a.dirX}, {b.dirX, b.dirZ}, {-b.dirZ, b.dirX}}) {
         const auto reach = [&](const Plot& p) {
@@ -71,8 +52,6 @@ bool touches(const Plot& a, const Plot& b, int64_t gap) {
     }
     return true;
 }
-
-} // namespace
 
 void placePlots(const Quad& q, LandUse use, BuildingType building, BuildingType anchor, int corner, uint64_t seed, std::vector<Plot>& out) {
     det::Rng rng(seed);

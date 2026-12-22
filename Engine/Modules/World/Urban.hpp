@@ -110,6 +110,28 @@ struct Landmark {
     friend bool operator==(const Landmark&, const Landmark&) = default;
 };
 
+// A fish pond, dug into flat farmland: a quadrilateral, counter-clockwise,
+// with its water at one level.
+struct Pond {
+    std::array<int64_t, 4> x{}, z{};
+    int32_t level = 0; // Centimetres.
+    friend bool operator==(const Pond&, const Pond&) = default;
+};
+
+// Open ground of a village, paved with concrete: a quadrilateral,
+// counter-clockwise, that reaches to the middle of the lane beside it. The
+// yard lies in front of the hall; on the threshing ground the harvest dried.
+enum class CourtKind : uint8_t { Yard, Threshing };
+struct Court {
+    CourtKind kind = CourtKind::Yard;
+    std::array<int64_t, 4> x{}, z{};
+    friend bool operator==(const Court&, const Court&) = default;
+};
+
+// Paths between the fields, streets of kind Alley no wider than this, are
+// bare earth. Decimetres.
+inline constexpr int32_t PathWidth = 20;
+
 struct Superblock {
     bool built = false;
     int64_t i = 0, j = 0;        // Lattice cell.
@@ -121,6 +143,18 @@ struct Superblock {
     std::vector<Block> blocks;
     std::vector<Plot> plots;
     std::vector<Landmark> landmarks;
+    std::vector<Pond> ponds;   // Of a village: the one across from its hall.
+    std::vector<Court> courts; // Of a village.
+};
+
+// What a village is laid out around, and what the country roads need to know
+// of it: they join the main street at its ends.
+struct VillageCore {
+    std::vector<std::array<int64_t, 2>> street; // Centre line.
+    std::vector<Plot> hall;                     // One, or none where the ground leaves no room.
+    std::vector<Court> courts;                  // The yard before it.
+    std::vector<Pond> ponds;
+    std::vector<Plot> taken;                    // All of these, as rectangles.
 };
 
 } // namespace be::world

@@ -59,13 +59,13 @@ std::vector<Generator::Node> Generator::nodes(LinkKind k, int64_t cx, int64_t cz
         for (int64_t x = cx - r; x <= cx + r; ++x) {
             if (!mayHold(k, site(x, z).region)) continue;
             for (const Settlement& s : settlements(x, z))
-                if (member(k, s.kind)) out.push_back({s.gx, s.gz, s.key(), s.kind});
+                if (member(k, s.kind)) out.push_back({s.gx, s.gz, s.key(), s.kind, s.cellX, s.cellZ, s.id});
         }
     return out;
 }
 
 std::vector<Generator::Node> Generator::partners(const Settlement& s) {
-    const Node a{s.gx, s.gz, s.key(), s.kind};
+    const Node a{s.gx, s.gz, s.key(), s.kind, s.cellX, s.cellZ, s.id};
     const std::vector<Node> around = nodes(LinkKind::Rural, s.cellX, s.cellZ, reach(LinkKind::Rural));
     std::vector<Node> towns, out;
     std::ranges::copy_if(around, std::back_inserter(towns), [](const Node& n) { return member(LinkKind::Highway, n.kind); });
@@ -91,7 +91,7 @@ const std::vector<Generator::Pair>& Generator::pairs(int64_t cx, int64_t cz) {
             highways = nodes(LinkKind::Highway, cx, cz, reach(LinkKind::Highway));
         for (const Settlement& s : own) {
             if (!member(kind, s.kind)) continue;
-            const Node a{s.gx, s.gz, s.key(), s.kind};
+            const Node a{s.gx, s.gz, s.key(), s.kind, s.cellX, s.cellZ, s.id};
             for (const Node& b : around) {
                 if (b.key <= a.key || !neighbours(kind, a, b, around)) continue;
                 // Two towns joined by a highway need no country road as well.
@@ -159,7 +159,20 @@ const Link& Generator::routed(const Pair& p) {
     l.kind = p.kind;
     l.from = p.a.key;
     l.to = p.b.key;
-    l.points = route(*this, p.kind, p.a.gx, p.a.gz, p.b.gx, p.b.gz, p.a.key, p.b.key);
+    // In a village a road joins the main street at the end that faces where
+    // it comes from, instead of cutting across to the middle.
+    const auto gate = [&](const Node& at, const Node& from) {
+        std::array<int64_t, 2> end = {at.gx, at.gz};
+        if (at.kind != SettlementKind::Village) return end;
+        for (const Settlement& v : settlements(at.cellX, at.cellZ)) {
+            if (v.key() != at.key) continue;
+            const auto &a = villageCore(v).street.front(), &b = villageCore(v).street.back();
+            end = distance2(a[0], a[1], from.gx, from.gz) <= distance2(b[0], b[1], from.gx, from.gz) ? a : b;
+        }
+        return end;
+    };
+    const auto start = gate(p.a, p.b), goal = gate(p.b, p.a);
+    l.points = route(*this, p.kind, start[0], start[1], goal[0], goal[1], p.a.key, p.b.key);
     l.points = throughTowns(l.points, p.a.key, p.b.key);
     l.points = profile(*this, p.kind, std::move(l.points));
     l.minX = l.maxX = l.points.front().gx;

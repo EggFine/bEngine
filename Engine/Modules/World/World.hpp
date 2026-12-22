@@ -20,7 +20,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 23;
+inline constexpr uint32_t GeneratorVersion = 24;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -144,14 +144,6 @@ inline constexpr int32_t LinkWidth[LinkKindCount] = {120, 60, 60};
 // Steepest grade each kind of link may have, in parts per thousand.
 inline constexpr int32_t MaxGrade[LinkKindCount] = {60, 90, 25};
 
-// A fish pond, dug into flat farmland: a quadrilateral, counter-clockwise,
-// with its water at one level.
-struct Pond {
-    std::array<int64_t, 4> x{}, z{};
-    int32_t level = 0; // Centimetres.
-    friend bool operator==(const Pond&, const Pond&) = default;
-};
-
 // Generates the world of one seed. Caches what it has computed, so asking for
 // a place twice is cheap, but the result never depends on what was asked
 // before. Not thread safe: give each thread its own generator.
@@ -206,6 +198,7 @@ public:
     // Moves a point to the nearest street of a town, alleys left out. False
     // when none is near.
     bool nearestStreet(int64_t& gx, int64_t& gz, uint64_t settlement);
+    const VillageCore& villageCore(const Settlement&);
     // The lanes and houses of a village, in the same form as a superblock.
     const Superblock& village(const Settlement&);
     // Villages whose lanes and houses may reach into a rectangle of decimetres.
@@ -216,6 +209,7 @@ public:
     std::vector<const Street*> streets(ChunkPos);
 
 private:
+    friend struct VillageBuilder;
     // The ground before rivers carve it.
     Sample relief(int64_t gx, int64_t gz);
     Region countryside(int64_t gx, int64_t gz);
@@ -223,6 +217,7 @@ private:
     // `here` is then the height of its relief.
     bool farmed(const Sample&, int64_t gx, int64_t gz, int32_t& here);
     int32_t slope(int64_t gx, int64_t gz, int32_t here, int64_t over);
+    const Pond* pondAt(int64_t gx, int64_t gz);
     struct CityCentre { int64_t cellX, cellZ; int32_t radius; };
     CityCentre cityCentre(int64_t cellX, int64_t cellZ);
     // down: direction, -1 a hollow with no way out, -2 sea, -3 a hollow
@@ -343,7 +338,7 @@ private:
     // Grade, bridge, culvert and stairs of a street from the ground under it.
     void measure(Street&);
 
-    struct Node { int64_t gx, gz; uint64_t key; SettlementKind kind; };
+    struct Node { int64_t gx, gz; uint64_t key; SettlementKind kind; int64_t cellX, cellZ; uint32_t id; };
     struct Pair { LinkKind kind; Node a, b; };
     // Settlements of one link network within `reach` region cells.
     std::vector<Node> nodes(LinkKind, int64_t cellX, int64_t cellZ, int reach);
@@ -397,6 +392,7 @@ private:
     std::unordered_map<uint64_t, District> districts_;
     std::unordered_map<uint64_t, Superblock> superblocks_;
     std::unordered_map<uint64_t, Superblock> villages_;
+    std::unordered_map<uint64_t, VillageCore> villageCores_;
 };
 
 } // namespace be::world

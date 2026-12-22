@@ -54,20 +54,13 @@ std::array<int64_t, 4> cutAcross(const Quad& q, StreetKind cut, int32_t ta, int3
     return {ax, az, bx, bz};
 }
 
-namespace {
-
-// Clear of the streets on either side, each piece keeps room for a row of houses.
-constexpr int64_t ClearWidth = 150;
-
-} // namespace
-
 // Alleys divide a quad until it is short enough. Every cut ends on a side, so
 // each block touches streets all round and its streets are connected.
 void subdivide(const Quad& q, const Style& look, det::Rng& rng, std::vector<Quad>& leaves, std::vector<std::array<int64_t, 4>>& cuts, int depth) {
     const int64_t across = (q.length(0) + q.length(2)) / 2, along = (q.length(1) + q.length(3)) / 2;
     const bool wide = across >= along; // As `cutAcross` decides.
     const int64_t shorter = wide ? std::min(q.length(0), q.length(2)) : std::min(q.length(1), q.length(3));
-    const auto needs = [&](StreetKind beside) { return ClearWidth + 20 + (look.width[int(beside)] + look.width[int(StreetKind::Alley)]) / 2; };
+    const auto needs = [&](StreetKind beside) { return look.row + 20 + (look.width[int(beside)] + look.width[int(StreetKind::Alley)]) / 2; };
     const int64_t first = needs(q.edge[wide ? 3 : 0]), second = needs(q.edge[wide ? 1 : 2]);
     if (std::max(across, along) <= look.alley || shorter < first + second || depth > 10) {
         leaves.push_back(q);

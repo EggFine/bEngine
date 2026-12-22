@@ -13,10 +13,36 @@ struct Style {
     int64_t jitter;       // How far lattice corners stray, decimetres.
     int64_t block;        // Local streets divide until blocks are at most this long.
     int64_t alley;        // Alleys divide blocks that have them down to this.
+    int64_t row;          // Clear of the streets, a cut leaves this much on either side: a row of houses.
     int32_t width[StreetKindCount];
     int32_t skew;         // Split points wander this far from the middle, fixed point.
 };
 const Style& style(Region);
+
+// What a building asks of its plot, decimetres. `least` is the shallowest plot
+// that still takes it, `gap` what lies between two; `whole` takes the whole
+// block.
+struct Size { int32_t minWidth, maxWidth, minDepth, maxDepth, least, gap; bool whole; };
+Size sizeOf(BuildingType);
+
+// A village grows along its lanes; there are no blocks to fill. Decimetres.
+struct Range {
+    int32_t least, most;
+    int32_t pick(det::Rng& rng) const { return rng.range(least, most); }
+};
+struct VillageStyle {
+    int32_t mainWidth, laneWidth;
+    Range houseWidth, houseDepth, shallowDepth; // One plot in four is a shallow one.
+    int32_t leastWidth, leastDepth;             // At the end of a lane, or where something stands behind.
+    int32_t passage;                            // Between two houses: wide enough to walk through.
+    int32_t giveUp;                             // Depth a plot loses to fit in after all.
+    Range hallWidth, hallDepth, yardWidth, yardDepth;
+    Range floorWidth, floorDepth;               // The threshing ground.
+    Range pondLength, pondDepth;
+    // Between two lanes: room for the houses of one.
+    int64_t apart() const { return houseDepth.most + 10; }
+};
+const VillageStyle& villageStyle();
 
 struct Quad {
     int64_t x[4], z[4];
@@ -40,6 +66,8 @@ void subdivide(const Quad&, const Style&, det::Rng&, std::vector<Quad>& leaves, 
 void gridCut(uint64_t seed, const Quad& whole, int64_t ox, int64_t oz, int64_t spacing, int64_t wobble, std::vector<Quad>& leaves,
              std::vector<std::array<int64_t, 4>>& cuts);
 int64_t area(const Quad&);
+// Whether two plots come closer than `gap` decimetres.
+bool touches(const Plot& a, const Plot& b, int64_t gap);
 bool inside(const Quad&, int64_t x, int64_t z);
 
 // Shrinks a convex quadrilateral by a distance per side. False when it vanishes.
