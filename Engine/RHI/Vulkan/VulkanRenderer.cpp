@@ -525,14 +525,18 @@ struct Renderer::Impl {
         if (wantRays && !rayCapable) throw std::runtime_error("Ray queries unavailable");
         const bool needRays=raysFor(mesh,wantRays);
         vulkan::check(ctx.presentation.wsi.idle(*ctx.device),"Wait for graphics settings");
-        ctx.presentation.release();
-        pipeline.reset();
+        // What takes memory is made first. If that fails, the renderer goes on as it was.
+        std::unique_ptr<vulkan::RayScene> next;
+        std::unique_ptr<vulkan::Materials> replacement;
         if (ctx.rayQueries != needRays) {
-            std::unique_ptr<vulkan::RayScene> next;
             if (needRays) next = std::make_unique<vulkan::RayScene>(ctx,mesh,store->vertices->handle(),store->indices->handle());
             // Draw records live in the part store, so streamed parts carry over.
-            auto replacement = std::make_unique<vulkan::Materials>(
+            replacement = std::make_unique<vulkan::Materials>(
                 ctx,mesh,next?next->handle():vk::AccelerationStructureKHR{});
+        }
+        ctx.presentation.release();
+        pipeline.reset();
+        if (replacement) {
             replacement->adopt(*materials);
             occlusion.reset();
             materials = std::move(replacement);
