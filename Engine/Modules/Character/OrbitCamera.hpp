@@ -2,6 +2,11 @@
 #include "Modules/Character/Motor.hpp"
 namespace be::character {
 struct OrbitCamera {
+    // Where the view is held, in metres behind and beside an adult.
+    struct Framing {
+        float distance=3.04f,shoulder=.54f,height=1.52f; // The height above the feet, standing.
+        float crouched=.75f; // Nearer by this much when crouched.
+    } framing;
     glm::vec3 eye{};
     float yaw{}, pitch=-.10f, shoulder=1, boom=2.5f;
     float stature=1.f; // Shoulder aim and camera distance relative to the adult rig.
