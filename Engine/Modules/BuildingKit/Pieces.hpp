@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Modules/Building/Exterior.hpp"
 #include "Modules/BuildingKit/Builder.hpp"
 
 // The kit's pieces by specification, in millimetres. Each call returns the
@@ -57,17 +58,36 @@ uint32_t doorway(Library&, int32_t width, int32_t height, int32_t wall, Surface)
 // on the side of +Z, or of -Z for the other `hand`.
 uint32_t leaf(Library&, int32_t width, int32_t height, Leaf, bool hand);
 inline constexpr int32_t Lining = 15; // Of the opening's width, each side.
-// A window for a hole in a wall of that thickness: X along the wall, +Z outwards.
-uint32_t window(Library&, int32_t width, int32_t height, int32_t wall);
 // A railing along X. Its bars are drawn; a sheet stands in for them when solid.
 uint32_t railing(Library&, int32_t length, int32_t height);
-// The outside of a window, a railing and a door for buildings nobody can enter:
-// opaque, and flat where nothing shows from the street.
-uint32_t pane(Library&, int32_t width, int32_t height);
+// The outside of a railing and a door for buildings nobody can enter: flat
+// where nothing shows from the street.
 uint32_t rails(Library&, int32_t length, int32_t height);
 uint32_t panel(Library&, int32_t width, int32_t height, Surface);
-// A roller shutter wound up in its housing at the head of a shop front.
-uint32_t shutter(Library&, int32_t width, int32_t height, int32_t wall);
+// A roller shutter in a shop front, +Z towards the street: for a building people
+// can enter wound up in its housing, otherwise as its `style` says.
+uint32_t shutter(Library&, uint8_t style, int32_t width, int32_t height, int32_t wall, bool opaque);
+
+// What exterior() lists, one function a kind, with its `style`. Each stands on
+// the bottom of its box: X along the wall, +Z away from it, the origin in the
+// middle of the edge at the wall; roof pieces have it in the middle of the box
+// and look towards +Z. `opaque` panes hide a building nobody can enter.
+// A sash fills a hole in a wall of that thickness, about the wall's middle.
+uint32_t sash(Library&, uint8_t style, int32_t width, int32_t height, int32_t wall, bool opaque);
+uint32_t grille(Library&, uint8_t style, int32_t width, int32_t height, int32_t depth);
+uint32_t enclosure(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height, bool opaque);
+uint32_t apron(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height, bool opaque);
+uint32_t awning(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height);
+uint32_t canopy(Library&, int32_t width, int32_t depth);
+uint32_t unit(Library&, uint8_t style, int32_t width, int32_t height, int32_t depth);
+uint32_t rack(Library&, int32_t width, int32_t depth, int32_t height);
+inline constexpr int32_t PipeGap = 20; // Between a pipe and its wall.
+uint32_t pipe(Library&, int32_t width, int32_t height);
+uint32_t sign(Library&, int32_t width, int32_t height, int32_t depth);
+uint32_t head(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height);
+uint32_t tank(Library&, uint8_t style, int32_t width, int32_t depth, int32_t height);
+uint32_t crest(Library&, uint8_t style, int32_t width, int32_t height, int32_t depth);
+uint32_t solar(Library&, int32_t width, int32_t depth, int32_t height);
 
 // A flight with its railings, and the floor of the well: the landing of the
 // storey the flight starts from, or of the one above the last flight. In the

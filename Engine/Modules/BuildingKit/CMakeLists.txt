@@ -5,6 +5,8 @@ add_library(bEngineBuildingKit STATIC EXCLUDE_FROM_ALL
     Builder.cpp
     Shell.cpp
     Fittings.cpp
+    Openings.cpp
+    Equipment.cpp
     Stairs.cpp
     Assemble.cpp)
 add_library(bEngine::BuildingKit ALIAS bEngineBuildingKit)

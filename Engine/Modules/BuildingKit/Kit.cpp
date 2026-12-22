@@ -5,7 +5,8 @@ namespace be::building::kit {
 const char* name(Surface s) {
     static constexpr const char* names[Surfaces] = {
         "facade",       "plinth", "concrete",  "plaster",    "tile",    "stair_wall", "ceiling", "roof",    "floor_main",
-        "floor_wet",    "floor_stair", "window_frame", "glass", "door_wood", "door_steel", "shutter", "railing", "handrail", "pane"};
+        "floor_wet",    "floor_stair", "window_frame", "glass", "door_wood", "door_steel", "shutter", "railing", "handrail", "pane",
+        "grille",       "appliance", "awning", "pipe", "signboard", "steel", "collector"};
     return int(s) < Surfaces ? names[int(s)] : "?";
 }
 
@@ -27,6 +28,8 @@ Batch batch(const Library& library, size_t first) {
         out.firstIndex.push_back(uint32_t(out.indices.size()));
         out.vertices.insert(out.vertices.end(), shapes[k].vertices.begin(), shapes[k].vertices.end());
         for (const uint32_t i : shapes[k].indices) out.indices.push_back(base + i);
+        out.firstLodIndex.push_back(uint32_t(out.lodIndices.size()));
+        for (const uint32_t i : shapes[k].lodIndices) out.lodIndices.push_back(base + i);
     }
     return out;
 }
@@ -47,6 +50,13 @@ DrawRange draw(const Frame& frame, const Instance& i, const Range& r, uint32_t f
     d.placement = at.turn;
     d.drawDistance = i.reach;
     d.skipShadow = r.surface == Surface::Glass;
+    return d;
+}
+
+DrawRange draw(const Frame& frame, const Instance& i, const Range& r, uint32_t firstIndex, uint32_t firstLodIndex, uint32_t material) {
+    DrawRange d = draw(frame, i, r, firstIndex, material);
+    for (size_t k = 0; k < r.lods.size(); ++k)
+        if (r.lods[k].indexCount) d.lods[k] = {firstLodIndex + r.lods[k].firstIndex, r.lods[k].indexCount, r.lods[k].error};
     return d;
 }
 

@@ -31,6 +31,8 @@ enum class Surface : uint8_t {
     FloorMain, FloorWet, FloorStair,
     WindowFrame, Glass, DoorWood, DoorSteel, Shutter, Railing, Handrail,
     Pane, // An opaque window, for buildings seen from outside only.
+    // What hangs outside and stands on roofs.
+    Grille, Appliance, Awning, Pipe, Signboard, Steel, Collector,
     Count
 };
 inline constexpr int Surfaces = int(Surface::Count);
@@ -42,6 +44,10 @@ struct Range {
     uint32_t firstIndex = 0, indexCount = 0; // Into the shape's own indices.
     glm::vec3 centre{};
     float radius = 0, height = 0;
+    // Plainer triangles for further away, coarsest last: into lodIndices of
+    // the shape. They cover as much of the view as the full ones, so a change
+    // of level moves neither the outline nor the average colour.
+    std::array<LodRange, 2> lods{};
 };
 
 // Texture coordinates are metres along the surface, to the right and down,
@@ -50,7 +56,7 @@ struct Range {
 // them by world position and hide the joints.
 struct Shape {
     std::vector<Vertex> vertices;
-    std::vector<uint32_t> indices;
+    std::vector<uint32_t> indices, lodIndices;
     std::vector<Range> ranges;
     // What people bump into: the drawn triangles, except where a plain sheet
     // stands in for thin bars.
@@ -80,6 +86,7 @@ struct Instance {
     glm::vec3 position{};   // Of the shape's origin, in the building frame.
     glm::vec2 turn{1, 0};   // Cosine and sine of the turn about +Y.
     float reach = 0;        // Metres it is worth drawing from.
+    int32_t fitting = -1;   // Index into exterior(building), for what hangs outside.
 };
 
 // Which part of a building to assemble. Storeys can be assembled apart, so a
@@ -141,6 +148,7 @@ std::vector<StairPlan> stairs(const Building&); // Every flight but the lifts.
 struct Batch {
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices, firstIndex;
+    std::vector<uint32_t> lodIndices, firstLodIndex; // The same for the plainer levels.
 };
 Batch batch(const Library&, size_t first = 0);
 
@@ -155,5 +163,8 @@ glm::vec3 place(const Frame&, glm::vec3 local);
 // The part that draws one range of an instance, `firstIndex` being where the
 // range begins in the index buffer it was uploaded to.
 DrawRange draw(const Frame&, const Instance&, const Range&, uint32_t firstIndex, uint32_t material);
+// The same with its plainer levels, which begin at `firstLodIndex` in the LOD
+// indices they were uploaded with.
+DrawRange draw(const Frame&, const Instance&, const Range&, uint32_t firstIndex, uint32_t firstLodIndex, uint32_t material);
 
 } // namespace be::building::kit

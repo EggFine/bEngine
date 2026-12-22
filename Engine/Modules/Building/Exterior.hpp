@@ -1,0 +1,69 @@
+#pragma once
+
+#include "Modules/Building/Building.hpp"
+
+#include <span>
+
+// What hangs on a building's outside and stands on its roof: window frames,
+// burglar bars, air conditioners, awnings, enclosed balconies, pipes, water
+// tanks. An estate shares its design; every household changes its own part of
+// it. Houses and shophouses each go their own way.
+namespace be::building {
+
+enum class Fixture : uint8_t {
+    Sash,           // The frame and lights of a window. Every window has one.
+    Grille,         // Burglar bars over a window.
+    Enclosure,      // What closes a balcony between its rail and the ceiling.
+    Apron,          // A solid front in place of a balcony's bars.
+    Canopy,         // A concrete slab over a door or over the top balcony.
+    Awning,         // A light sheet over a window or a door.
+    AirConditioner, // The outdoor unit.
+    DryingRack,     // Poles held out from a window or a balcony.
+    Downpipe,       // One length of it for every storey it passes.
+    Signboard,      // Blank so far.
+    StairHead,      // The little house a stair or a lift ends in on the roof.
+    WaterTank,
+    SolarHeater,
+    Shutter,        // The roller shutter of a shop. Every shop front has one.
+    Band,           // A ledge across the front at the level of a floor.
+    Crest,          // The raised middle of a front's parapet.
+    Count
+};
+inline constexpr int Fixtures = int(Fixture::Count);
+const char* name(Fixture);
+
+// Variants, held in Fitting::style.
+namespace style {
+enum Sash : uint8_t { Casement, Sliding, Replaced }; // Old steel casements under small lights, sliding panes, and a household's new ones.
+enum Grille : uint8_t { Flat, Cage };                // Against the wall, or standing out with room for flower pots.
+enum Enclosure : uint8_t { Glazed, Barred };
+enum Apron : uint8_t { Masonry, Panel, Glass };
+enum Awning : uint8_t { Pitched, Arched };
+enum AirConditioner : uint8_t { Bracket, Louvre };   // On angle irons, or on a ledge behind a screen.
+enum WaterTank : uint8_t { Concrete, Upright, Lying }; // A box, or a steel drum on a frame.
+enum Shutter : uint8_t { Down, Stuck, Up };          // Stuck halfway: people can duck under it.
+enum Crest : uint8_t { Gable, Round, Stepped };
+enum StairHead : uint8_t { Stair, Plant };           // Plant: over a lift, taller and without a door on the roof's side.
+} // namespace style
+
+inline constexpr int32_t ParapetHeight = 900; // Round every flat roof.
+
+// What carries a fitting, and takes it along when it falls.
+enum class Host : uint8_t { Window, Door, Balcony, Wall, Roof };
+
+struct Fitting {
+    Fixture type = Fixture::Sash;
+    uint8_t style = 0;
+    Host host = Host::Wall;
+    int32_t floor = 0;      // The storey it belongs to. Roof pieces: the storey under them.
+    int32_t source = -1;    // Index of the host on that storey: a window, door, balcony or wall; on a roof, the room under it.
+    int32_t household = -1; // Whose it is; -1 for the building's own.
+    Rect box;               // Plan extent in millimetres.
+    int32_t bottom = 0, top = 0; // Elevations in millimetres.
+    Side facing = Side::Front;   // Away from the wall; on a roof, where its door or its collector looks.
+};
+
+// Derived from the model and its seeds on demand, like components().
+std::vector<Fitting> exterior(const Building&);
+
+} // namespace be::building

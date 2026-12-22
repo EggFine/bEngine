@@ -1,5 +1,6 @@
 #include "Core/Deterministic.hpp"
 #include "Modules/Building/Building.hpp"
+#include "Modules/Building/Exterior.hpp"
 #include "Modules/Building/Text.hpp"
 #include "Modules/Building/Validate.hpp"
 
@@ -212,7 +213,7 @@ void determinism() {
         check(once == twice, std::format("Seed {} builds two different buildings", seed));
         all = be::det::hash(all ^ once);
     }
-    constexpr uint64_t expected = 0x35721610dcd2c734;
+    constexpr uint64_t expected = 0x92a933370346dbf2;
     std::printf("Digest of 16 walk-ups, 8 self-built houses, 4 shophouses and 4 towers: %016llx\n", static_cast<unsigned long long>(all));
     check(all == expected, std::format("Generated buildings changed: digest {:016x}, raise GeneratorVersion and the "
                                        "expected value",
@@ -244,6 +245,8 @@ void timing() {
     };
     const auto [fast, median] = time([&] { return generate(req).floors.size(); });
     const auto [partFast, partMedian] = time([&] { return components(sample).size(); });
+    const auto [outFast, outMedian] = time([&] { return exterior(sample).size(); });
+    std::printf("Its exterior: %.3f ms for %zu fittings (median %.3f)\n", outFast, exterior(sample).size(), outMedian);
     std::printf("Six-storey walk-up with %zu households: %.2f ms to generate (median %.2f), %.3f ms for its %zu parts "
                 "(median %.3f) (%llu)\n",
                 sample.households.size(), fast, median, partFast, components(sample).size(), partMedian,
@@ -410,6 +413,86 @@ void breakages() {
     fallen(Rule::Storey, [](Building& b) { std::erase_if(b.flights, [](const Flight& s) { return !s.lift; }); });
 }
 
+// The validator must catch fittings out of place too.
+void misfits() {
+    const Building b = generate({{420 * Grid, 160 * Grid, 0}, Kind::WalkUp, 5, 6});
+    const std::vector<Fitting> good = exterior(b);
+    const auto find = [&](Fixture type) {
+        for (size_t i = 0; i < good.size(); ++i)
+            if (good[i].type == type) return i;
+        throw std::runtime_error(std::string("The sample has no ") + name(type));
+    };
+    const auto broken = [&](Rule rule, const char* what, auto&& edit) {
+        std::vector<Fitting> list = good;
+        edit(list);
+        Report rep;
+        checkExterior(b, list, rep);
+        check(rep.violations[size_t(rule)] > 0, std::string("Validator misses ") + what);
+    };
+    Report rep;
+    checkExterior(b, good, rep);
+    check(rep.total() == 0, "Sample exterior is valid, " + rep.first);
+    const size_t unit = find(Fixture::AirConditioner), pipe = find(Fixture::Downpipe), sash = find(Fixture::Sash);
+    broken(Rule::Bounds, "a unit out of the plot", [&](auto& l) { l[unit].box.y0 = -300; });
+    broken(Rule::Clear, "a pipe across a window", [&](auto& l) {
+        l[pipe].box = l[sash].box, l[pipe].floor = l[sash].floor, l[pipe].bottom = l[sash].bottom, l[pipe].top = l[sash].top;
+    });
+    broken(Rule::Clear, "two units in one place", [&](auto& l) { l.push_back(l[unit]); });
+    broken(Rule::Held, "a unit in the air", [&](auto& l) { l[unit].box.x0 += 100000, l[unit].box.x1 += 100000; });
+    broken(Rule::Held, "a window without a sash", [&](auto& l) { l.erase(l.begin() + std::ptrdiff_t(sash)); });
+}
+
+// An estate shares its design, its households differ, and houses go their own way.
+void exteriors() {
+    const auto count = [](const Building& b) {
+        std::array<int32_t, Fixtures> n{};
+        for (const Fitting& x : exterior(b)) ++n[size_t(x.type)];
+        return n;
+    };
+    // Style of the shared parts: the stair windows, the balcony fronts and the roof.
+    const auto design = [](const Building& b) {
+        std::set<std::pair<int, int>> out;
+        for (const Fitting& x : exterior(b))
+            if ((x.type == Fixture::Sash && x.household < 0) || x.type == Fixture::WaterTank || (x.type == Fixture::Apron && x.style != style::Panel))
+                out.insert({int(x.type), int(x.style)});
+        return out;
+    };
+    for (const Kind kind : {Kind::WalkUp, Kind::Tower}) {
+        const Plot plot = kind == Kind::Tower ? Plot{300 * Grid, 250 * Grid, bit(Side::Front)} : Plot{420 * Grid, 160 * Grid, 0};
+        for (uint64_t estate = 1; estate <= 12; ++estate) {
+            const Building a = generate({plot, kind, estate, 1}), c = generate({plot, kind, estate, 2});
+            check(design(a) == design(c), std::format("Estate {} shares its design", estate));
+            std::set<std::vector<int32_t>> ways; // How many of what each household has put up.
+            std::vector<std::vector<int32_t>> homes(a.households.size(), std::vector<int32_t>(size_t(Fixtures)));
+            for (const Fitting& x : exterior(a))
+                if (x.household >= 0) ++homes[size_t(x.household)][size_t(x.type)];
+            ways.insert(homes.begin(), homes.end());
+            check(ways.size() * 5 >= std::min<size_t>(a.households.size(), 40), std::format("Homes of estate {} differ: {} ways", estate, ways.size()));
+        }
+    }
+    for (const Kind kind : {Kind::WalkUp, Kind::SelfBuilt, Kind::Shophouse, Kind::Tower}) {
+        const Plot plot = kind == Kind::Tower       ? Plot{300 * Grid, 250 * Grid, bit(Side::Front)}
+                          : kind == Kind::WalkUp    ? Plot{420 * Grid, 160 * Grid, 0}
+                          : kind == Kind::SelfBuilt ? Plot{90 * Grid, 140 * Grid, bit(Side::Front)}
+                                                    : Plot{60 * Grid, 200 * Grid, bit(Side::Front)};
+        std::array<int32_t, Fixtures> total{};
+        constexpr int32_t Samples = 40;
+        for (uint64_t seed = 1; seed <= Samples; ++seed) {
+            const Building b = generate({plot, kind, seed, seed * 3});
+            const auto n = count(b);
+            check(n[size_t(Fixture::Shutter)] == int32_t(std::ranges::count(components(b), Part::Shutter, &Component::part)), "A shutter for every shop front");
+            check(n[size_t(Fixture::Crest)] <= 1, "One crest at most, over the street");
+            for (size_t i = 0; i < n.size(); ++i) total[i] += n[i];
+        }
+        std::string line = std::format("Fittings on a {}, mean of {}:", name(kind), Samples);
+        for (int i = 0; i < Fixtures; ++i)
+            if (total[size_t(i)]) line += std::format(" {} {:.1f}", name(Fixture(i)), double(total[size_t(i)]) / Samples);
+        std::puts(line.c_str());
+        for (const Fixture x : {Fixture::Sash, Fixture::Grille, Fixture::AirConditioner, Fixture::Downpipe, Fixture::StairHead, Fixture::WaterTank})
+            check(total[size_t(x)] > 0, std::format("No {} has a {}", name(kind), name(x)));
+    }
+}
+
 int32_t flatsPerLanding(const Building& b) {
     int32_t stairs = 0, flats = 0;
     for (const Room& r : b.floors[0].rooms) stairs += r.type == RoomType::Stair;
@@ -495,6 +578,8 @@ int main(int argc, char** argv) {
         if (const Report rep = anywhere(Kind::Tower, 1500); rep.total()) broken = rep.first;
         check(broken.empty(), "Hard rule broken on an arbitrary plot, " + broken);
         breakages();
+        misfits();
+        exteriors();
         determinism();
         orientation();
         parts();

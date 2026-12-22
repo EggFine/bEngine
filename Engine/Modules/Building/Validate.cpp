@@ -9,7 +9,7 @@
 namespace be::building {
 
 const char* name(Rule r) {
-    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size", "furniture", "passage", "fitted", "removal", "egress", "balcony"};
+    static constexpr const char* names[Rules] = {"reach", "window", "overlap", "tiling", "door", "storey", "bearing", "wet", "size", "furniture", "passage", "fitted", "removal", "egress", "balcony", "bounds", "clear", "held"};
     return int(r) < Rules ? names[int(r)] : "?";
 }
 
@@ -269,6 +269,8 @@ Report validate(const Building& b) {
     checkStoreys(b, rep);
     checkEgress(b, rep);
     checkStructure(b, rep);
+    // Fittings are laid out over the plan, so a broken one has none worth checking.
+    if (!rep.total()) checkExterior(b, exterior(b), rep);
     return rep;
 }
 

@@ -11,7 +11,7 @@ namespace be::building {
 
 // Raised whenever the same seed would generate a different building. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 27;
+inline constexpr uint32_t GeneratorVersion = 28;
 uint32_t generatorVersion();
 
 // Lengths are integer millimetres in plot coordinates: x along the plot's
@@ -181,6 +181,7 @@ const char* name(Refusal);
 
 struct Building {
     Kind kind = Kind::WalkUp;
+    Request request; // What it was generated from.
     Refusal refusal = Refusal::None; // Set when the building is empty.
     Side front = Side::Front;        // The plot edge its main facade faces: living rooms, or the street door of a house.
     Rect plot;      // The plot itself, in its own coordinates.

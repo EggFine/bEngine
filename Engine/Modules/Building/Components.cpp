@@ -1,4 +1,7 @@
+#include "Modules/Building/Facade.hpp"
 #include "Modules/Building/Space.hpp"
+
+#include <algorithm>
 
 namespace be::building {
 
@@ -13,8 +16,8 @@ const char* name(Part p) {
 namespace {
 
 inline constexpr int32_t BeamDepth = 500, ColumnSize = 400;
-inline constexpr int32_t BrickWallHalf = 120, SlabThickness = 120, DoorHeight = 2100, OpeningHeight = 2400, ParapetHeight = 900,
-                         RailingHeight = 1100, RailingThickness = 60, FenceHeight = 2200, PavingThickness = 60;
+inline constexpr int32_t BrickWallHalf = 120, OpeningHeight = 2400, RailingThickness = 60, FenceHeight = 2200,
+                         PavingThickness = 60;
 
 // A piece of wall as a box: thickness across the centre line, and half a
 // thickness past each end of horizontal pieces so corners close.
@@ -40,26 +43,6 @@ Side towards(const Wall& w, int32_t room) {
 Side outwards(const Floor& f, const Wall& w) {
     const bool low = w.low == Outside || (w.high != Outside && f.outdoors(w.low));
     return low ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
-}
-
-// What is left of `r` once every rectangle of `cover` is taken out of it.
-std::vector<Rect> minus(Rect r, const std::vector<Rect>& cover) {
-    std::vector<Rect> left{r};
-    for (const Rect& c : cover) {
-        std::vector<Rect> next;
-        for (const Rect& a : left) {
-            const Rect in = intersect(a, c);
-            if (in.empty()) {
-                next.push_back(a);
-                continue;
-            }
-            for (const Rect& part : {Rect{a.x0, a.y0, a.x1, in.y0}, Rect{a.x0, in.y1, a.x1, a.y1}, Rect{a.x0, in.y0, in.x0, in.y1},
-                                     Rect{in.x1, in.y0, a.x1, in.y1}})
-                if (!part.empty()) next.push_back(part);
-        }
-        left = std::move(next);
-    }
-    return left;
 }
 
 struct Sill {
@@ -115,11 +98,13 @@ std::vector<Component> components(const Building& b) {
             if (w.removed) continue;
             if (w.open) continue; // The arcade's open front is no part of its own.
             const bool arcade = f.rooms[size_t(d.to >= 0 ? d.to : d.from)].type == RoomType::Arcade;
+            const bool shopfront = d.from >= 0 && f.rooms[size_t(d.from)].type == RoomType::Arcade;
             const bool lift = d.to >= 0 && f.rooms[size_t(d.to)].type == RoomType::Lift;
             const Part part = lift      ? Part::LiftDoor
                               : w.fence ? Part::Gate
                               : d.leaf ? Part::Door
-                                       : (f.facade(w) && !arcade ? Part::Shutter : Part::Opening);
+                                       : (f.facade(w) ? !arcade : shopfront) ? Part::Shutter
+                                                                             : Part::Opening;
             const int32_t top = floor + (d.leaf || lift ? DoorHeight : part == Part::Shutter ? ceiling - floor - 300 : OpeningHeight);
             out.push_back({part, fi, i, span(w, d.offset, d.width), floor, top, d.to >= 0 ? towards(w, d.to) : Side::Front});
         }
@@ -128,7 +113,8 @@ std::vector<Component> components(const Building& b) {
             const Wall& w = f.walls[size_t(win.wall)];
             const int32_t room = f.outdoors(w.low) ? w.high : w.low;
             const Sill s = sill(f.rooms[size_t(room)].type);
-            out.push_back({Part::Window, fi, i, span(w, win.offset, win.width), floor + s.sill, floor + s.sill + s.height,
+            // Some wall stays over the window even where it sits high, as beside a half landing.
+            out.push_back({Part::Window, fi, i, span(w, win.offset, win.width), floor + s.sill, std::min(floor + s.sill + s.height, ceiling - 100),
                            outwards(f, w)});
         }
         for (int32_t i = 0; i < int32_t(f.balconies.size()); ++i) {

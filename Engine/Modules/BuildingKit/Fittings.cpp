@@ -5,7 +5,7 @@
 
 namespace be::building::kit {
 namespace {
-enum Kind : int32_t { DoorwayPiece = 20, LeafPiece, WindowPiece, RailingPiece, ShutterPiece, PanePiece, RailsPiece, PanelPiece };
+enum Kind : int32_t { DoorwayPiece = 20, LeafPiece, RailingPiece, ShutterPiece, RailsPiece, PanelPiece };
 } // namespace
 
 uint32_t doorway(Library& library, int32_t width, int32_t height, int32_t wall, Surface surface) {
@@ -68,35 +68,6 @@ uint32_t leaf(Library& library, int32_t width, int32_t height, Leaf kind, bool h
     });
 }
 
-uint32_t window(Library& library, int32_t width, int32_t height, int32_t wall) {
-    return library.shape({WindowPiece, width, height, wall}, [&](Builder& b) {
-        const float w = metres(width) * .5f, h = metres(height), t = metres(wall) * .5f;
-        const float frame = .045f, d = .03f;
-        b.solid = false;
-        const uint32_t sides = Builder::Left | Builder::Right | Builder::Front | Builder::Back;
-        const uint32_t rails = Builder::Top | Builder::Bottom | Builder::Front | Builder::Back;
-        b.box(Surface::WindowFrame, {-w, 0, -d}, {-w + frame, h, d}, sides & ~uint32_t(Builder::Left));
-        b.box(Surface::WindowFrame, {w - frame, 0, -d}, {w, h, d}, sides & ~uint32_t(Builder::Right));
-        b.box(Surface::WindowFrame, {-w + frame, 0, -d}, {w - frame, frame, d}, rails);
-        b.box(Surface::WindowFrame, {-w + frame, h - frame, -d}, {w - frame, h, d}, rails);
-        // Casements about 600 mm wide, under a row of small lights where the window is tall.
-        const int panes = std::max(1, int(std::lround(float(width) / 600.f)));
-        const float transom = height >= 1200 ? h - .4f : h - frame, bar = .035f;
-        if (height >= 1200) b.box(Surface::WindowFrame, {-w + frame, transom, -d}, {w - frame, transom + bar, d}, rails);
-        for (int k = 1; k < panes; ++k) {
-            const float x = -w + float(k) * 2 * w / float(panes);
-            b.box(Surface::WindowFrame, {x - bar * .5f, frame, -d}, {x + bar * .5f, h - frame, d}, sides);
-        }
-        b.quad(Surface::Glass, {-w + frame, frame, 0}, {1, 0, 0}, {0, 1, 0}, 2 * (w - frame), h - 2 * frame);
-        // A sill that throws the rain clear of the wall.
-        b.box(Surface::Concrete, {-w - .06f, -.07f, t}, {w + .06f, 0, t + .06f}, Builder::All & ~uint32_t(Builder::Back));
-        b.solid = true;
-        b.drawn = false;
-        b.box(Surface::Glass, {-w, 0, -d}, {w, h, d}, Builder::Front | Builder::Back);
-        b.drawn = true;
-    });
-}
-
 uint32_t railing(Library& library, int32_t length, int32_t height) {
     return library.shape({RailingPiece, length, height}, [&](Builder& b) {
         const float l = metres(length) * .5f, h = metres(height), d = .022f;
@@ -118,19 +89,6 @@ uint32_t railing(Library& library, int32_t length, int32_t height) {
     });
 }
 
-uint32_t pane(Library& library, int32_t width, int32_t height) {
-    return library.shape({PanePiece, width, height}, [&](Builder& b) {
-        const float w = metres(width) * .5f, h = metres(height), frame = .05f;
-        const glm::vec3 x{1, 0, 0}, y{0, 1, 0};
-        b.quad(Surface::WindowFrame, {-w, 0, 0}, x, y, w * 2, h);
-        b.solid = false;
-        const int panes = std::max(1, int(std::lround(float(width) / 600.f)));
-        const float pitch = (2 * w - frame) / float(panes);
-        for (int k = 0; k < panes; ++k)
-            b.quad(Surface::Pane, {-w + frame + float(k) * pitch, frame, .012f}, x, y, pitch - frame, h - 2 * frame);
-    });
-}
-
 uint32_t rails(Library& library, int32_t length, int32_t height) {
     return library.shape({RailsPiece, length, height}, [&](Builder& b) {
         const float l = metres(length) * .5f, h = metres(height), d = .02f;
@@ -146,14 +104,38 @@ uint32_t panel(Library& library, int32_t width, int32_t height, Surface surface)
     });
 }
 
-uint32_t shutter(Library& library, int32_t width, int32_t height, int32_t wall) {
-    return library.shape({ShutterPiece, width, height, wall}, [&](Builder& b) {
+uint32_t shutter(Library& library, uint8_t kind, int32_t width, int32_t height, int32_t wall, bool opaque) {
+    return library.shape({ShutterPiece, kind, width, height, wall, opaque}, [&](Builder& b) {
+        const glm::vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
         const float w = metres(width) * .5f, h = metres(height), t = metres(wall) * .5f;
-        b.box(Surface::Shutter, {-w, h - .3f, -t - .22f}, {w, h + .08f, -t});
-        for (const float s : {-1.f, 1.f}) b.box(Surface::Shutter, {s * w - .03f, 0, -t - .05f}, {s * w + .03f, h - .3f, -t});
-        // The last slat hangs below its housing.
-        b.solid = false;
-        b.box(Surface::Shutter, {-w + .03f, h - .42f, -t - .035f}, {w - .03f, h - .3f, -t - .015f});
+        if (!opaque) {
+            // Rolled up into its housing inside, so people can walk in.
+            b.box(Surface::Shutter, {-w, h - .3f, -t - .22f}, {w, h + .08f, -t});
+            for (const float s : {-1.f, 1.f}) b.box(Surface::Shutter, {s * w - .03f, 0, -t - .05f}, {s * w + .03f, h - .3f, -t});
+            // The last slat hangs below its housing.
+            b.solid = false;
+            b.box(Surface::Shutter, {-w + .03f, h - .42f, -t - .035f}, {w - .03f, h - .3f, -t - .015f});
+            return;
+        }
+        // Within the wall, so nothing shows past its edges. `open` is where its
+        // lower edge hangs; past the gap the shop is dark.
+        const float open = kind == style::Down ? 0 : kind == style::Stuck ? std::min(1.25f, h * .45f) : h - .35f, back = -t + .03f, bulge = .025f;
+        for (int level = 0; level < 2; ++level) {
+            if (level) b.plainer(.045f);
+            const int slats = level ? 1 : std::max(1, int((h - open) / .1f));
+            const float pitch = (h - open) / float(slats), out = level ? 0 : bulge;
+            // Each slat bulges out over the one below.
+            for (int k = 0; k < slats; ++k) {
+                const float y = open + float(k) * pitch;
+                b.quad(Surface::Shutter, {-w, y, back + out}, X, glm::normalize(glm::vec3(0, pitch, -out)), 2 * w, glm::length(glm::vec2(pitch, out)));
+                if (!level) b.quad(Surface::Shutter, {-w, y, back}, X, Z, 2 * w, out);
+            }
+            if (open > 0) b.quad(Surface::Pane, {-w, 0, -t}, X, Y, 2 * w, open + .02f);
+            b.quad(Surface::Concrete, {-w, .003f, t}, X, -Z, 2 * w, 2 * t);
+            if (level) continue;
+            b.box(Surface::Shutter, {-w, open, back - .02f}, {w, open + .08f, back + bulge + .015f});
+            for (const float s : {-1.f, 1.f}) b.box(Surface::Shutter, {s * w - .04f, 0, back - .02f}, {s * w + .04f, h, back + bulge + .03f}, Builder::Left | Builder::Right | Builder::Front);
+        }
     });
 }
 

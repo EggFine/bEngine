@@ -8,7 +8,7 @@ namespace be::building::kit {
 namespace {
 
 // How far away each kind of piece is worth drawing, in metres.
-inline constexpr float ShellReach = 600, FacadeReach = 260, InsideReach = 110, SmallReach = 60;
+inline constexpr float ShellReach = 600, FacadeReach = 260, PipeReach = 160, InsideReach = 110, SmallReach = 60;
 
 glm::vec3 local(int32_t x, int32_t y, int32_t height) { return {metres(x), metres(height), -metres(y)}; }
 
@@ -72,14 +72,22 @@ struct Assembler {
     Library& library;
     const Building& building;
     const std::vector<Component> table;
+    const std::vector<Fitting> fittings;
     const std::vector<StairPlan> flights;
     const int32_t raised;
     const Options options;
     std::vector<Instance> out;
-    int32_t floor = 0, component = -1; // Of the piece being made.
+    int32_t floor = 0, component = -1, fitting = -1; // Of the piece being made.
 
     void put(uint32_t shape, glm::vec3 position, glm::vec2 turn, float reach) {
-        out.push_back({shape, floor, component, position, turn, reach});
+        out.push_back({shape, floor, component, position, turn, reach, fitting});
+    }
+
+    // The building's fitting of a type on a window or balcony, or null.
+    const Fitting* on(Fixture type, int32_t storey, int32_t source) const {
+        for (const Fitting& x : fittings)
+            if (x.type == type && x.floor == storey && x.source == source) return &x;
+        return nullptr;
     }
 
     // The flight that leaves a stairwell, or reaches it.
@@ -264,9 +272,11 @@ struct Assembler {
         const float reach = outside || f.facade(w) ? FacadeReach : SmallReach;
         if (options.shell) {
             // Shut, and only where it leads outside. Garden gates stand open.
-            if (!f.facade(w) || w.fence) return;
-            const Side outer = f.outdoors(w.low) ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
-            put(panel(library, d.width, height, balcony ? Surface::Pane : surface), local(x, y, bottom), quarter(facingZ(outer)), reach);
+            const auto open = [&](int32_t room) { return f.outdoors(room) || f.rooms[size_t(room)].type == RoomType::Arcade; };
+            if (open(w.low) == open(w.high) || w.fence) return;
+            const Side outer = open(w.low) ? (w.vertical() ? Side::Left : Side::Front) : (w.vertical() ? Side::Right : Side::Back);
+            put(balcony ? sash(library, style::Sliding, d.width, height, w.thickness, true) : panel(library, d.width, height, surface),
+                local(x, y, bottom), quarter(facingZ(outer)), ShellReach);
             return;
         }
         put(doorway(library, d.width, height, w.thickness, surface), local(x, y, bottom), quarter(w.vertical() ? 1 : 0), reach);
@@ -296,11 +306,57 @@ struct Assembler {
         }
     }
 
-    void windowPiece(const Floor& f, const Component& c, int32_t top) {
+    void windowPiece(const Floor& f, const Component& c) {
         const Window& v = f.windows[size_t(c.source)];
-        const Wall& w = f.walls[size_t(v.wall)];
-        put(options.shell ? pane(library, v.width, top - c.bottom) : window(library, v.width, top - c.bottom, w.thickness),
-            local((c.box.x0 + c.box.x1) / 2, (c.box.y0 + c.box.y1) / 2, c.bottom), quarter(facingZ(c.facing)), FacadeReach);
+        const Fitting* x = on(Fixture::Sash, c.floor, c.source);
+        fitting = x ? int32_t(x - fittings.data()) : -1;
+        put(sash(library, x ? x->style : uint8_t(style::Sliding), v.width, c.top - c.bottom, f.walls[size_t(v.wall)].thickness, options.shell),
+            local((c.box.x0 + c.box.x1) / 2, (c.box.y0 + c.box.y1) / 2, c.bottom), quarter(facingZ(c.facing)), ShellReach);
+        fitting = -1;
+    }
+
+    // What hangs outside and stands on the roof, but for the sashes.
+    void hang(const Fitting& x) {
+        const bool along = x.facing == Side::Front || x.facing == Side::Back;
+        const int32_t width = along ? x.box.width() : x.box.depth(), depth = along ? x.box.depth() : x.box.width(), height = x.top - x.bottom;
+        // The middle of the box, or of its edge at the wall.
+        glm::ivec2 at{(x.box.x0 + x.box.x1) / 2, (x.box.y0 + x.box.y1) / 2};
+        if (x.host != Host::Roof) {
+            if (x.facing == Side::Front) at.y = x.box.y1;
+            if (x.facing == Side::Back) at.y = x.box.y0;
+            if (x.facing == Side::Left) at.x = x.box.x1;
+            if (x.facing == Side::Right) at.x = x.box.x0;
+        }
+        const auto stand = [&](uint32_t shape, float reach, int32_t lower = 0) {
+            put(shape, local(at.x, at.y, x.bottom - lower), quarter(facingZ(x.facing)), reach);
+        };
+        switch (x.type) {
+        case Fixture::Grille: stand(grille(library, x.style, width, height, depth), ShellReach); break;
+        case Fixture::Enclosure: stand(enclosure(library, x.style, width, depth, height, options.shell), ShellReach); break;
+        case Fixture::Apron: stand(apron(library, x.style, width, depth, height, options.shell), ShellReach); break;
+        case Fixture::Canopy: stand(canopy(library, width, depth), ShellReach); break;
+        case Fixture::Band: stand(canopy(library, width, depth), ShellReach); break;
+        case Fixture::Crest: stand(crest(library, x.style, width, height, depth), ShellReach); break;
+        case Fixture::Awning: stand(awning(library, x.style, width, depth, height), ShellReach); break;
+        case Fixture::AirConditioner: stand(unit(library, x.style, width, height, depth), FacadeReach); break;
+        case Fixture::DryingRack: stand(rack(library, width, depth, height), InsideReach); break;
+        case Fixture::Downpipe: {
+            // The lowest length runs on down to the street. The box begins where the pipe does.
+            const int32_t lower = x.floor == building.ground ? raised : 0;
+            const glm::ivec2 wall = at;
+            if (x.facing == Side::Front) at.y = wall.y + PipeGap;
+            if (x.facing == Side::Back) at.y = wall.y - PipeGap;
+            if (x.facing == Side::Left) at.x = wall.x + PipeGap;
+            if (x.facing == Side::Right) at.x = wall.x - PipeGap;
+            stand(pipe(library, width, height + lower), PipeReach, lower);
+            break;
+        }
+        case Fixture::Signboard: stand(sign(library, width, height, depth), ShellReach); break;
+        case Fixture::StairHead: stand(head(library, x.style, width, depth, height), ShellReach); break;
+        case Fixture::WaterTank: stand(tank(library, x.style, width, depth, height), ShellReach); break;
+        case Fixture::SolarHeater: stand(solar(library, width, depth, height), ShellReach); break;
+        default: break;
+        }
     }
 
     void balconySlab(const Component& c) {
@@ -331,14 +387,12 @@ struct Assembler {
     void run() {
         // The openings of every wall, from the table's own doors and windows.
         std::map<std::pair<int32_t, int32_t>, std::vector<Hole>> holes;
-        std::vector<int32_t> tops(table.size(), 0); // Of windows, once they fit under the ceiling.
         for (size_t i = 0; i < table.size(); ++i) {
             const Component& c = table[i];
             const Floor& f = building.floors[size_t(c.floor)];
             if (c.part == Part::Window) {
                 const Window& v = f.windows[size_t(c.source)];
-                tops[i] = std::min(c.top, f.elevation + f.height - SlabThickness - 100);
-                holes[{c.floor, v.wall}].push_back({v.offset, v.width, c.bottom - f.elevation, tops[i] - f.elevation});
+                holes[{c.floor, v.wall}].push_back({v.offset, v.width, c.bottom - f.elevation, c.top - f.elevation});
             } else if (c.part == Part::Door || c.part == Part::Gate || c.part == Part::LiftDoor || c.part == Part::Opening || c.part == Part::Shutter) {
                 const Door& d = f.doors[size_t(c.source)];
                 const int32_t drop = d.from == Outside || d.to == Outside ? sunken(c.floor, d.to >= 0 ? d.to : d.from) : 0;
@@ -384,17 +438,15 @@ struct Assembler {
                         quarter((f.walls[size_t(d.wall)].vertical() ? 1 : 0) + turned), SmallReach);
                 break;
             }
-            case Part::Shutter:
-                // Past an open shop front the shop is dark.
-                if (options.shell) {
-                    put(panel(library, std::max(c.box.width(), c.box.depth()), c.top - c.bottom, Surface::Pane), local(x, y, c.bottom),
-                        quarter(facingZ(c.facing) + 2), FacadeReach);
-                    break;
-                }
-                put(shutter(library, std::max(c.box.width(), c.box.depth()), c.top - c.bottom, std::min(c.box.width(), c.box.depth())),
-                    local(x, y, c.bottom), quarter(facingZ(c.facing) + 2), FacadeReach);
+            case Part::Shutter: {
+                // A building people can enter keeps its shops open.
+                const Fitting* s = on(Fixture::Shutter, c.floor, c.source);
+                put(shutter(library, options.shell && s ? s->style : uint8_t(style::Up), std::max(c.box.width(), c.box.depth()), c.top - c.bottom,
+                            std::min(c.box.width(), c.box.depth()), options.shell),
+                    local(x, y, c.bottom), quarter(facingZ(c.facing) + 2), ShellReach);
                 break;
-            case Part::Window: windowPiece(f, c, tops[i]); break;
+            }
+            case Part::Window: windowPiece(f, c); break;
             case Part::Stair: {
                 if (options.shell) break;
                 const StairPlan& p = *std::ranges::find(flights, c.source, &StairPlan::flight);
@@ -403,7 +455,7 @@ struct Assembler {
             }
             case Part::Railing:
                 // A flight's railing is part of its shape.
-                if (c.source < int32_t(f.balconies.size()) && c.top - c.bottom < f.height) balconyRail(c);
+                if (c.source < int32_t(f.balconies.size()) && c.top - c.bottom < f.height && !on(Fixture::Apron, c.floor, c.source)) balconyRail(c);
                 break;
             case Part::BalconySlab: balconySlab(c); break;
             case Part::Column:
@@ -413,8 +465,16 @@ struct Assembler {
             default: break;
             }
         }
-        // Pipe shafts run through every storey. The table does not list them.
         component = -1;
+        for (size_t i = 0; i < fittings.size(); ++i) {
+            const Fitting& x = fittings[i];
+            if (x.type == Fixture::Sash || x.type == Fixture::Shutter || x.floor < options.firstFloor || x.floor > options.lastFloor) continue;
+            floor = x.floor;
+            fitting = int32_t(i);
+            hang(x);
+        }
+        fitting = -1;
+        // Pipe shafts run through every storey. The table does not list them.
         if (options.shell) return;
         for (floor = std::max(0, options.firstFloor); floor < int32_t(building.floors.size()) && floor <= options.lastFloor; ++floor) {
             const Floor& f = building.floors[size_t(floor)];
@@ -429,7 +489,7 @@ struct Assembler {
 
 std::vector<Instance> assemble(Library& library, const Building& building, const Options& options) {
     if (building.empty()) return {};
-    Assembler a{library, building, components(building), stairs(building), plinth(building), options, {}};
+    Assembler a{library, building, components(building), exterior(building), stairs(building), plinth(building), options, {}};
     a.run();
     return std::move(a.out);
 }

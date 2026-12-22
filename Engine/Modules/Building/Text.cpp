@@ -1,6 +1,7 @@
 #include "Modules/Building/Text.hpp"
 
 #include "Core/Deterministic.hpp"
+#include "Modules/Building/Exterior.hpp"
 
 #include <ostream>
 
@@ -37,6 +38,9 @@ void write(std::ostream& out, const Building& b) {
             out << "item " << name(i.type) << ' ' << i.room << ' ' << i.box.x0 << ' ' << i.box.y0 << ' ' << i.box.x1
                 << ' ' << i.box.y1 << ' ' << int(i.facing) << '\n';
     }
+    for (const Fitting& x : exterior(b))
+        out << "fitting " << name(x.type) << ' ' << int(x.style) << ' ' << int(x.host) << ' ' << x.floor << ' ' << x.source << ' ' << x.household << ' '
+            << x.box.x0 << ' ' << x.box.y0 << ' ' << x.box.x1 << ' ' << x.box.y1 << ' ' << x.bottom << ' ' << x.top << ' ' << int(x.facing) << '\n';
 }
 
 uint64_t digest(const Building& b) {
@@ -67,6 +71,10 @@ uint64_t digest(const Building& b) {
         for (const Window& w : f.windows) add(w.wall), add(w.offset), add(w.width);
         for (const Furniture& i : f.furniture) add(int64_t(i.type)), add(i.room), rect(i.box), add(int64_t(i.facing));
         for (const Balcony& c : f.balconies) add(c.room), add(c.door), rect(c.box);
+    }
+    for (const Fitting& x : exterior(b)) {
+        for (int64_t v : {int64_t(x.type), int64_t(x.style), int64_t(x.host), int64_t(x.floor), int64_t(x.source), int64_t(x.household)}) add(v);
+        rect(x.box), add(x.bottom), add(x.top), add(int64_t(x.facing));
     }
     return h;
 }

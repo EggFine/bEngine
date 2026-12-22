@@ -1,8 +1,9 @@
 #pragma once
 
-#include "Modules/Building/Building.hpp"
+#include "Modules/Building/Exterior.hpp"
 
 #include <array>
+#include <span>
 #include <string>
 
 // Hard rules every generated building must pass. The tests run them over many
@@ -25,6 +26,9 @@ enum class Rule : uint8_t {
     Removal, // Only partitions inside one household are knocked out, and the gap is left open.
     Egress,  // A stair or the street within 15 m of every front door; tall buildings have two stairs and two lifts.
     Balcony, // Balconies stand outside the footprint, inside the plot, against their room's facade and its door.
+    Bounds,  // What hangs outside stays inside the plot, or lies flat on a wall on its edge.
+    Clear,   // It blocks no window, door, balcony or way round the house, and runs into no wall and nothing else that hangs there.
+    Held,    // It touches the wall, window, door, balcony or roof that carries it.
     Count
 };
 inline constexpr int Rules = int(Rule::Count);
@@ -45,6 +49,8 @@ struct Least {
 };
 Least least(RoomType);
 
-Report validate(const Building&);
+Report validate(const Building&); // And of its exterior(), once the plan itself is sound.
+// The rules for the exterior alone.
+void checkExterior(const Building&, std::span<const Fitting>, Report&);
 
 } // namespace be::building

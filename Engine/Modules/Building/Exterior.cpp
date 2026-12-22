@@ -1,0 +1,307 @@
+#include "Modules/Building/Facade.hpp"
+
+#include <algorithm>
+
+// What each household did to its own part of the outside. Everything stays
+// within its storey, so neighbours above and below never get in each other's way.
+namespace be::building {
+
+const char* name(Fixture f) {
+    static constexpr const char* names[Fixtures] = {"sash",        "grille",   "enclosure", "apron",      "canopy",     "awning",      "air_conditioner",
+                                                     "drying_rack", "downpipe", "signboard", "stair_head", "water_tank", "solar_heater",
+                                                     "shutter",     "band",     "crest"};
+    return int(f) < Fixtures ? names[int(f)] : "?";
+}
+
+namespace {
+
+// A window of the household, as it lies on the facade.
+struct Opening {
+    int32_t window = -1;
+    Face face;
+    int32_t from = 0, to = 0, sill = 0, head = 0; // Along the wall, and elevations.
+    int32_t balcony = -1; // It looks out onto that balcony.
+    RoomType room = RoomType::Living;
+};
+
+struct Unit {
+    int32_t width = 0, height = 0, depth = 0;
+};
+inline constexpr Unit Large{900, 700, 340}, Small{800, 560, 300};
+inline constexpr int32_t Bracket = 90; // Between a unit and its wall.
+
+// What the household is like, from its own seed.
+struct Taste {
+    uint8_t sash = 0, awning = 0;
+    bool grilles = false, cages = false, awnings = false, rack = false;
+    bool enclosed = false, barred = false;
+    int32_t units = 0;
+};
+
+Taste taste(const Building& b, const Manner& m, const Household& h, det::Rng& rng) {
+    Taste t;
+    const int32_t storey = h.floor - b.ground, last = int32_t(b.floors.size()) - 1 - h.floor;
+    const bool vacant = h.occupants.archetype == Archetype::Vacant, tower = b.kind == Kind::Tower;
+    const bool old = b.kind == Kind::WalkUp;
+    // Drawn whether they are used or not, so one never shifts the next.
+    const bool replaced = rng.chance(2, 5), fearful = rng.chance(1, 5);
+    const uint32_t bars = rng.below(100), cage = rng.below(100), closed = rng.below(100), shade = rng.below(100);
+    t.sash = !tower && replaced && !vacant ? uint8_t(style::Replaced) : m.sash;
+    // Burglars reach the lowest storeys and, over the roof, the top one.
+    const uint32_t reach = tower ? 8 : storey == 0 ? 92 : storey == 1 ? 72 : last == 0 ? 55 : 38;
+    t.grilles = bars < reach;
+    t.cages = !tower && !vacant && storey > 0 && cage < 55;
+    t.enclosed = closed < (vacant ? 15u : tower ? 28u : old ? 58u : 30u);
+    t.barred = !t.enclosed && !tower && (fearful || (t.grilles && closed < 80));
+    t.awnings = !tower && !vacant && shade < (last == 0 ? 60u : 32u);
+    t.awning = uint8_t(rng.chance(1, 4) ? style::Arched : style::Pitched);
+    t.rack = !tower && !vacant && rng.chance(3, 5);
+    t.units = vacant ? rng.range(0, 1) : rng.range(1, tower ? 3 : 2) + (h.occupants.members >= 4 ? 1 : 0);
+    return t;
+}
+
+struct Dresser {
+    Fitter& fitter;
+    const Manner& manner;
+    const int32_t who;
+    const Building& b = fitter.building;
+    const Household& home = b.households[size_t(who)];
+    det::Rng rng{det::child(home.seed, 0x0e1)};
+    const Taste t = taste(b, manner, home, rng);
+    std::vector<Opening> openings;
+
+    Fitting on(const Face& k, Fixture type, uint8_t style) const {
+        Fitting x;
+        x.type = type, x.style = style, x.host = Host::Wall, x.floor = k.floor, x.source = k.wall, x.household = who, x.facing = k.out;
+        return x;
+    }
+    Fitting over(const Opening& o, Fixture type, uint8_t style) const {
+        Fitting x = on(o.face, type, style);
+        x.host = Host::Window, x.source = o.window;
+        return x;
+    }
+
+    void survey() {
+        for (const RoomRef& r : home.rooms) {
+            const Floor& f = b.floors[size_t(r.floor)];
+            for (const Face& k : fitter.walls(r.floor)) {
+                if (k.room != r.room) continue;
+                for (const Component& c : fitter.windows(r.floor)) {
+                    if (f.windows[size_t(c.source)].wall != k.wall) continue;
+                    const Window& w = f.windows[size_t(c.source)];
+                    Opening o{c.source, k, k.from + w.offset, k.from + w.offset + w.width, c.bottom, c.top, -1, f.rooms[size_t(r.room)].type};
+                    for (int32_t i = 0; i < int32_t(f.balconies.size()); ++i)
+                        if (!intersect(k.box(o.from, o.to, 0, 300), f.balconies[size_t(i)].box).empty()) o.balcony = i;
+                    openings.push_back(o);
+                }
+            }
+        }
+    }
+
+    void windows() {
+        for (const Opening& o : openings) {
+            Fitting x = over(o, Fixture::Sash, t.sash);
+            x.box = o.face.box(o.from, o.to, -b.floors[size_t(o.face.floor)].walls[size_t(o.face.wall)].thickness, 0);
+            x.bottom = o.sill, x.top = o.head;
+            fitter.put(x);
+            // Behind a closed balcony a window needs no bars of its own.
+            if (!t.grilles || o.balcony >= 0) continue;
+            const auto bars = [&](uint8_t style, int32_t beside, int32_t near, int32_t far) {
+                Fitting g = over(o, Fixture::Grille, style);
+                g.box = o.face.box(std::max(o.from - beside, o.face.from + 20), std::min(o.to + beside, o.face.to - 20), near, far);
+                g.bottom = o.sill - beside, g.top = o.head + beside;
+                return fitter.put(g);
+            };
+            const bool room = o.room == RoomType::Living || o.room == RoomType::Bedroom || o.room == RoomType::Dining;
+            // Low over a street they go into the opening, not onto the wall.
+            if (t.cages && room && bars(style::Cage, 100, 0, 450)) continue;
+            if (!bars(style::Flat, 40, 0, 50)) bars(style::Flat, 0, -50, 0);
+        }
+    }
+
+    void balconies() {
+        for (const RoomRef& r : home.rooms) {
+            const Floor& f = b.floors[size_t(r.floor)];
+            for (int32_t i = 0; i < int32_t(f.balconies.size()); ++i) {
+                const Balcony& c = f.balconies[size_t(i)];
+                if (c.room != r.room) continue;
+                Fitting x;
+                x.host = Host::Balcony, x.floor = r.floor, x.source = i, x.household = who;
+                x.facing = facing(b, c);
+                x.box = outside(b, c, f);
+                if (manner.aprons || t.enclosed) {
+                    x.type = Fixture::Apron, x.style = manner.aprons ? manner.apron : uint8_t(style::Panel);
+                    x.bottom = f.elevation - SlabThickness, x.top = f.elevation + RailingHeight;
+                    fitter.put(x);
+                }
+                if (t.enclosed || t.barred) {
+                    x.type = Fixture::Enclosure, x.style = t.enclosed ? style::Glazed : style::Barred;
+                    x.bottom = f.elevation + RailingHeight, x.top = f.elevation + f.height - SlabThickness;
+                    fitter.put(x);
+                } else if (t.rack) {
+                    // Poles held out over the rail, where the plot leaves room.
+                    const bool along = x.facing == Side::Front || x.facing == Side::Back;
+                    const Rect& k = x.box;
+                    Face front{r.floor, -1, c.room, x.facing, 0, along ? k.x0 : k.y0, along ? k.x1 : k.y1};
+                    front.at = x.facing == Side::Front ? k.y0 : x.facing == Side::Back ? k.y1 : x.facing == Side::Left ? k.x0 : k.x1;
+                    x.type = Fixture::DryingRack, x.style = 0;
+                    x.bottom = f.elevation + RailingHeight - 80, x.top = f.elevation + RailingHeight;
+                    for (const int32_t reach : {700, 500, 400}) {
+                        x.box = front.box(front.from + 200, front.to - 200, 0, reach);
+                        if (fitter.put(x)) break;
+                    }
+                }
+            }
+        }
+    }
+
+    // An outdoor unit for the room, near its window: under it, beside it, or
+    // high up on the ground floor, where people walk past.
+    bool unit(int32_t floor, int32_t room, const Unit& u, det::Rng& at) {
+        const Floor& f = b.floors[size_t(floor)];
+        std::vector<Fitting> spots;
+        const uint8_t stand = manner.ledges ? style::Louvre : style::Bracket;
+        const auto spot = [&](const Face& k, int32_t a, int32_t bottom) {
+            if (a < k.from + 60 || a + u.width > k.to - 60) return;
+            Fitting x = on(k, Fixture::AirConditioner, stand);
+            x.box = k.box(a, a + u.width, 0, Bracket + u.depth);
+            x.bottom = bottom, x.top = bottom + u.height;
+            if (x.top < f.elevation + f.height - SlabThickness) spots.push_back(x);
+        };
+        for (const Opening& o : openings) {
+            if (o.face.floor != floor || o.face.room != room || o.balcony >= 0) continue;
+            const int32_t low = o.sill - 200 - u.height, middle = (o.from + o.to - u.width) / 2;
+            for (const int32_t bottom : {low, low - 100})
+                for (const int32_t a : {middle, o.from, o.to - u.width}) spot(o.face, a, bottom);
+            for (const int32_t bottom : {o.sill - 100, o.sill + 300, f.elevation + Headroom})
+                for (const int32_t a : {o.from - u.width - 160, o.to + 160}) spot(o.face, a, bottom);
+        }
+        for (const Face& k : fitter.walls(floor))
+            if (k.room == room)
+                for (const int32_t bottom : {f.elevation + 300, f.elevation + Headroom})
+                    for (const int32_t a : {k.from + 200, k.to - 200 - u.width}) spot(k, a, bottom);
+        // Off the end of the room's own balcony.
+        for (int32_t i = 0; i < int32_t(f.balconies.size()); ++i) {
+            const Balcony& c = f.balconies[size_t(i)];
+            if (c.room != room) continue;
+            const Rect r = outside(b, c, f);
+            const Side out = facing(b, c);
+            const bool along = out == Side::Front || out == Side::Back;
+            for (const bool end : {false, true}) {
+                const Side side = along ? (end ? Side::Right : Side::Left) : (end ? Side::Back : Side::Front);
+                Face k{floor, -1, room, side, end ? (along ? r.x1 : r.y1) : (along ? r.x0 : r.y0), along ? r.y0 : r.x0, along ? r.y1 : r.x1};
+                if (k.to - k.from < u.width + 160) continue;
+                Fitting x = on(k, Fixture::AirConditioner, stand);
+                x.host = Host::Balcony, x.source = i;
+                const int32_t a = (k.from + k.to - u.width) / 2;
+                x.box = k.box(a, a + u.width, 0, Bracket + u.depth);
+                x.bottom = f.elevation + 100, x.top = x.bottom + u.height;
+                spots.push_back(x);
+            }
+        }
+        if (spots.empty()) return false;
+        const size_t first = at.below(uint32_t(std::min<size_t>(spots.size(), 4)));
+        for (size_t i = 0; i < spots.size(); ++i)
+            if (fitter.put(spots[(first + i) % spots.size()])) return true;
+        return false;
+    }
+
+    void coolers() {
+        struct Want {
+            RoomRef at;
+            RoomType type;
+            int64_t area;
+        };
+        std::vector<Want> rooms;
+        for (const RoomRef& r : home.rooms) {
+            const Room& k = b.floors[size_t(r.floor)].rooms[size_t(r.room)];
+            if (k.type == RoomType::Living || k.type == RoomType::Bedroom || k.type == RoomType::Shop) rooms.push_back({r, k.type, k.box.area()});
+        }
+        // The largest bedroom first, then the living room, then the rest.
+        std::ranges::stable_sort(rooms, std::greater{}, [](const Want& w) { return w.area + (w.type == RoomType::Bedroom ? 6'000'000 : 0); });
+        // An architect draws a ledge for every room; what stands on it nobody sees.
+        int32_t left = manner.ledges ? int32_t(rooms.size()) : t.units + (t.units ? int32_t(rooms.size()) / 5 : 0);
+        for (const Want& w : rooms) {
+            if (left <= 0) break;
+            // On ledges every storey's unit stands in the same place.
+            det::Rng at(manner.ledges ? det::child(manner.seed, uint64_t(w.at.room)) : det::child(home.seed, uint64_t(0x0e2 + w.at.floor * 64 + w.at.room)));
+            left -= unit(w.at.floor, w.at.room, w.type == RoomType::Bedroom ? Small : Large, at);
+        }
+    }
+
+    void shades() {
+        bool racked = false;
+        for (const Opening& o : openings) {
+            const bool room = o.room == RoomType::Living || o.room == RoomType::Bedroom;
+            if (o.balcony >= 0) continue;
+            if (t.awnings && o.room != RoomType::Bath) {
+                Fitting x = over(o, Fixture::Awning, t.awning);
+                for (const int32_t reach : {650, 450}) {
+                    x.box = o.face.box(std::max(o.from - 150, o.face.from + 20), std::min(o.to + 150, o.face.to - 20), 0, reach);
+                    x.bottom = o.head + (t.grilles ? 100 : 40), x.top = std::min(x.bottom + 260, b.floors[size_t(o.face.floor)].elevation + b.floors[size_t(o.face.floor)].height + 40);
+                    if (x.top - x.bottom >= 160 && fitter.put(x)) break;
+                }
+            }
+            // One rack under a sunny window.
+            if (t.rack && !racked && room && o.face.out == b.front && home.floor > b.ground) {
+                Fitting x = over(o, Fixture::DryingRack, 0);
+                x.bottom = o.sill - 100, x.top = o.sill - 20;
+                for (const int32_t reach : {700, 450}) {
+                    x.box = o.face.box(o.from + 50, o.to - 50, 0, reach);
+                    if (racked = fitter.put(x); racked) break;
+                }
+            }
+        }
+    }
+};
+
+Manner manner(const Building& b) {
+    Manner m;
+    const bool estate = b.kind == Kind::WalkUp || b.kind == Kind::Tower;
+    m.seed = det::child(estate ? b.request.estate : b.request.building, 0x0e3 + uint64_t(b.kind));
+    det::Rng rng(m.seed);
+    const uint32_t sash = rng.below(100), apron = rng.below(100), heads = rng.below(100), tanks = rng.below(100), solar = rng.below(100), tank = rng.below(100),
+                   bands = rng.below(100), crest = rng.below(100);
+    switch (b.kind) {
+    case Kind::Tower:
+        m.sash = style::Sliding, m.aprons = apron < 70, m.apron = style::Glass, m.ledges = true;
+        m.heads = m.tanks = true, m.tank = style::Concrete, m.solar = b.floors.size() <= 18 && solar < 25;
+        break;
+    case Kind::WalkUp:
+        m.sash = sash < 65 ? style::Casement : style::Sliding;
+        m.aprons = apron < 60, m.apron = style::Masonry;
+        m.heads = heads < 60, m.tanks = tanks < 60, m.tank = style::Concrete, m.solar = solar < 60;
+        break;
+    default:
+        m.sash = sash < 40 ? style::Casement : sash < 80 ? style::Sliding : style::Replaced;
+        m.aprons = apron < 45, m.apron = style::Masonry;
+        m.heads = heads < 75, m.tanks = tanks < 60, m.tank = tank < 60 ? style::Upright : style::Lying, m.solar = solar < 55;
+        // Shophouses put on a show towards the street.
+        m.bands = bands < (b.kind == Kind::Shophouse ? 60u : 35u), m.crest = crest < (b.kind == Kind::Shophouse ? 45u : 12u);
+        break;
+    }
+    return m;
+}
+
+} // namespace
+
+void dress(Fitter& fitter, const Manner& m, int32_t household) {
+    Dresser d{fitter, m, household};
+    d.survey();
+    d.balconies();
+    d.windows();
+    d.coolers();
+    d.shades();
+}
+
+std::vector<Fitting> exterior(const Building& b) {
+    if (b.empty()) return {};
+    Fitter fitter(b);
+    const Manner m = manner(b);
+    hangServices(fitter, m);
+    for (int32_t h = 0; h < int32_t(b.households.size()); ++h) dress(fitter, m, h);
+    topOut(fitter, m);
+    return std::move(fitter.placed);
+}
+
+} // namespace be::building

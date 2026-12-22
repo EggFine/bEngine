@@ -23,8 +23,13 @@ public:
     void box(Surface, glm::vec3 low, glm::vec3 high, uint32_t sides = All);
     // A rectangular bar about the line from a to b, which is not vertical.
     void bar(Surface, glm::vec3 a, glm::vec3 b, float width, float height);
+    // A round bar along the line from a to b, with as many sides; `ends` closes it.
+    void rod(Surface, glm::vec3 a, glm::vec3 b, float radius, int sides, bool ends = false);
     // Whether what follows is drawn, and whether it is solid.
     bool drawn = true, solid = true;
+    // What follows stands in for everything so far from further away, where
+    // `error` metres of difference no longer show. Never solid.
+    void plainer(float error);
 
     [[nodiscard]] Shape finish() const;
 
@@ -33,7 +38,9 @@ private:
         std::vector<Vertex> vertices;
         std::vector<uint32_t> indices;
     };
-    std::array<Group, size_t(Surfaces)> groups_;
+    std::array<std::array<Group, size_t(Surfaces)>, 3> groups_; // By level.
+    std::array<float, 3> errors_{};
+    size_t level_ = 0;
     std::vector<glm::vec3> points_;
     std::vector<uint32_t> solid_;
 };

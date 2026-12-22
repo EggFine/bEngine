@@ -1,6 +1,7 @@
 #include "Modules/BuildingKit/Builder.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace be::building::kit {
@@ -14,7 +15,7 @@ void Builder::face(Surface surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::
     const glm::vec3 normal = glm::normalize(cross), up = glm::cross(normal, right);
     const glm::vec3 corners[] = {a, b, c, d};
     if (drawn) {
-        Group& g = groups_[size_t(surface)];
+        Group& g = groups_[level_][size_t(surface)];
         const auto base = uint32_t(g.vertices.size());
         for (const glm::vec3& p : corners) {
             Vertex v{p, normal, glm::vec4(1)};
@@ -25,7 +26,7 @@ void Builder::face(Surface surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::
         }
         for (const uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) g.indices.push_back(base + k);
     }
-    if (solid) {
+    if (solid && !level_) {
         const auto base = uint32_t(points_.size());
         points_.insert(points_.end(), std::begin(corners), std::end(corners));
         for (const uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) solid_.push_back(base + k);
@@ -83,10 +84,32 @@ void Builder::bar(Surface surface, glm::vec3 a, glm::vec3 b, float width, float 
     quad(surface, b + side * w - up * h, -side, up, width, height);
 }
 
+void Builder::rod(Surface surface, glm::vec3 a, glm::vec3 b, float radius, int sides, bool ends) {
+    const glm::vec3 along = glm::normalize(b - a);
+    const glm::vec3 side = glm::normalize(glm::cross(along, std::abs(along.y) > .9f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0)));
+    const glm::vec3 up = glm::cross(side, along);
+    // Turned by half a side, so a square rod shows flat sides.
+    const auto at = [&](int k) {
+        const float t = (float(k) + .5f) * 6.2831853f / float(sides);
+        return side * (std::cos(t) * radius) + up * (std::sin(t) * radius);
+    };
+    for (int k = 0; k < sides; ++k) face(surface, a + at(k), b + at(k), b + at(k + 1), a + at(k + 1), along);
+    if (!ends) return;
+    for (int k = 1; k + 1 < sides; k += 2) {
+        const int last = std::min(k + 2, sides - 1);
+        face(surface, b + at(0), b + at(last), b + at(k + 1), b + at(k), side);
+        face(surface, a + at(0), a + at(k), a + at(k + 1), a + at(last), side);
+    }
+}
+
+void Builder::plainer(float error) {
+    if (level_ + 1 < groups_.size()) errors_[++level_] = error;
+}
+
 Shape Builder::finish() const {
     Shape out;
     for (int s = 0; s < Surfaces; ++s) {
-        const Group& g = groups_[size_t(s)];
+        const Group& g = groups_[0][size_t(s)];
         if (g.indices.empty()) continue;
         const auto base = uint32_t(out.vertices.size());
         Range r{Surface(s), uint32_t(out.indices.size()), uint32_t(g.indices.size())};
@@ -97,6 +120,17 @@ Shape Builder::finish() const {
         r.height = high.y - low.y;
         out.vertices.insert(out.vertices.end(), g.vertices.begin(), g.vertices.end());
         for (const uint32_t i : g.indices) out.indices.push_back(base + i);
+        for (size_t k = 1; k <= level_; ++k) {
+            const Group& plain = groups_[k][size_t(s)];
+            LodRange& l = r.lods[k - 1];
+            l = {uint32_t(out.lodIndices.size()), uint32_t(plain.indices.size()), errors_[k]};
+            const auto first = uint32_t(out.vertices.size());
+            out.vertices.insert(out.vertices.end(), plain.vertices.begin(), plain.vertices.end());
+            for (const uint32_t i : plain.indices) out.lodIndices.push_back(first + i);
+            // A surface that does not show from there leaves one empty triangle,
+            // since a level without any would mean there is no such level.
+            if (!l.indexCount) l.indexCount = 3, out.lodIndices.insert(out.lodIndices.end(), 3, base);
+        }
         out.ranges.push_back(r);
     }
     out.points = points_;

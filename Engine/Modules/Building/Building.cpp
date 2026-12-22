@@ -89,6 +89,7 @@ Building generate(const Request& req) {
     case Kind::Tower: b = generateTower(turned); break;
     default: return refuse(Refusal::UnknownKind);
     }
+    b.request = req;
     orient(b, front, p);
     return b;
 }
