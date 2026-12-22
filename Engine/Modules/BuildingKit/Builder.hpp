@@ -14,6 +14,8 @@ class Builder {
 public:
     // Four corners in order round the visible side; `right` runs along the texture.
     void face(Surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d, glm::vec3 right);
+    // As `face`, with a normal for every corner. Two equal last corners make a triangle. Never solid.
+    void soft(Surface, const std::array<glm::vec3, 4>& corners, const std::array<glm::vec3, 4>& normals, glm::vec3 right);
     // A rectangle from `corner` along the unit vectors `right` and `up`, seen from right x up.
     void quad(Surface, glm::vec3 corner, glm::vec3 right, glm::vec3 up, float width, float height);
     // The same with holes. Below `band` it is made of `low`.
@@ -38,6 +40,9 @@ public:
     // Whether what follows is drawn, and whether it is solid.
     bool drawn = true, solid = true;
     glm::vec3 tint{1}; // Times the colour of its material.
+    // Everything that follows is turned about the origin and then moved.
+    glm::mat3 turn{1};
+    glm::vec3 at{};
     // What follows stands in for everything so far from further away, where
     // `error` metres of difference no longer show. Never solid.
     void plainer(float error);
@@ -46,8 +51,6 @@ public:
     [[nodiscard]] Shape finish() const;
 
 private:
-    // As `face`, with a normal for every corner. Two equal last corners make a triangle. Never solid.
-    void soft(Surface, const std::array<glm::vec3, 4>& corners, const std::array<glm::vec3, 4>& normals, glm::vec3 right);
     struct Group {
         std::vector<Vertex> vertices;
         std::vector<uint32_t> indices;

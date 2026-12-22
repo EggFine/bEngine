@@ -13,8 +13,9 @@ constexpr float Least = 1e-5f; // Metres. Anything thinner is no surface.
 void Builder::face(Surface surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d, glm::vec3 right) {
     const glm::vec3 cross = glm::cross(c - a, d - b);
     if (glm::length(cross) < Least * Least) return;
-    const glm::vec3 normal = glm::normalize(cross), up = glm::cross(normal, right);
-    const glm::vec3 corners[] = {a, b, c, d};
+    right = turn * right;
+    const glm::vec3 normal = turn * glm::normalize(cross), up = glm::cross(normal, right);
+    const glm::vec3 corners[] = {at + turn * a, at + turn * b, at + turn * c, at + turn * d};
     if (drawn) {
         Group& g = groups_[level_][size_t(surface)];
         const auto base = uint32_t(g.vertices.size());
@@ -132,10 +133,10 @@ void Builder::soft(Surface surface, const std::array<glm::vec3, 4>& p, const std
     const glm::vec3 up = glm::cross(glm::normalize(cross), right);
     const size_t corners = p[2] == p[3] ? 3 : 4;
     for (size_t k = 0; k < corners; ++k) {
-        Vertex v{p[k], n[k], glm::vec4(tint, 1)};
+        Vertex v{at + turn * p[k], turn * n[k], glm::vec4(tint, 1)};
         v.uv = {glm::dot(p[k], right), -glm::dot(p[k], up)};
         const glm::vec3 level = right - n[k] * glm::dot(right, n[k]);
-        v.tangent = glm::vec4(glm::length(level) > .01f ? glm::normalize(level) : up, 1);
+        v.tangent = glm::vec4(turn * (glm::length(level) > .01f ? glm::normalize(level) : up), 1);
         v.uv1 = v.uv;
         g.vertices.push_back(v);
     }
