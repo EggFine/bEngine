@@ -1,6 +1,7 @@
 #include "Modules/World/Streetscape.hpp"
 
 #include "Modules/World/Noise.hpp"
+#include "Modules/World/Spot.hpp"
 #include "Modules/World/UrbanDetail.hpp"
 
 namespace be::world {
@@ -14,10 +15,6 @@ constexpr int64_t WireReach = 600, LinkReach = 450, FeedReach = 600;
 constexpr int64_t FrontClear = 10; // Between a pole and the front of a plot.
 constexpr int32_t BayLength = 55, BayWidth = 25, KerbWidth = 21;
 
-struct Spot { int64_t x = 0, z = 0; };
-
-int64_t apart(Spot a, Spot b) { return int64_t(isqrt(uint64_t((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)))); }
-
 // A point in the frame of a plot: along the front, and inwards.
 Spot within(const Plot& p, Spot s) {
     const int64_t dx = s.x - p.gx, dz = s.z - p.gz;
@@ -25,13 +22,6 @@ Spot within(const Plot& p, Spot s) {
 }
 Spot doorstep(const Plot& p, int64_t before) {
     return {p.gx + p.dirZ * (p.depth / 2 + before) / Unit, p.gz - p.dirX * (p.depth / 2 + before) / Unit};
-}
-
-// Decimetres from a point to the middle of a street.
-int64_t offMiddle(const Street& s, Spot p) {
-    const int64_t dx = s.bx - s.ax, dz = s.bz - s.az;
-    const int64_t t = std::clamp<int64_t>(((p.x - s.ax) * dx + (p.z - s.az) * dz) * One / std::max<int64_t>(1, dx * dx + dz * dz), 0, One);
-    return apart({s.ax + dx * t / One, s.az + dz * t / One}, p);
 }
 
 // A street with a direction, and what lies close to it.

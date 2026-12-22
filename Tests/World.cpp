@@ -1270,7 +1270,110 @@ void names() {
         ++compared;
     }
     std::printf("Digest of the names %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0xf5d03440719301d1ull, "The digest of the names changed: raise StreetscapeVersion and update the expected value");
+    check(d.value == 0xf020f60d1f934236ull, "The digest of the names changed: raise StreetscapeVersion and update the expected value");
+}
+
+// Whoever follows one name on the signs of a town, from sign to sign, comes to
+// the road that leads there, and the way is as long as they say.
+void wayout() {
+    Generator g(Seed);
+    Names words(g);
+    Streetscape scape(g);
+    int64_t signs = 0, lines = 0, followed = 0, arrived = 0, left = 0, lost = 0, off = 0, onStreet = 0, onPlot = 0, crowded = 0;
+    for (const Region region : {Region::NewCity, Region::OldCity, Region::Town}) {
+        const Settlement& town = *placesOf(g, region, region == Region::Town ? SettlementKind::Town : SettlementKind::City, 1).front();
+        // With the roads and the streets about at hand, as when a chunk is drawn.
+        scape.fixtures(WorldPos::at(town.gx, town.gz).chunk);
+        const auto start = std::chrono::steady_clock::now();
+        words.signs(WorldPos::at(town.gx, town.gz).chunk);
+        const double first = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        const ChunkPos c = WorldPos::at(town.gx, town.gz).chunk;
+        constexpr int32_t Around = 22;
+        std::vector<RoadSign> all;
+        std::vector<Street> streets;
+        for (int32_t z = c.z - Around; z <= c.z + Around; ++z)
+            for (int32_t x = c.x - Around; x <= c.x + Around; ++x) {
+                const ChunkPos at{x, z};
+                const std::vector<Fixture> fixtures = scape.fixtures(at);
+                for (RoadSign& s : words.signs(at)) {
+                    if (s.kind != SignKind::Directions || !s.road.empty()) continue;
+                    for (const Street* t : g.streets(at)) onStreet += offStreet(*t, s.gx, s.gz) < t->width / 2 - (t->kind == StreetKind::Arterial ? 40 : t->kind == StreetKind::Local ? 25 : 0);
+                    for (const Plot* p : g.plots(at)) {
+                        const int64_t dx = s.gx - p->gx, dz = s.gz - p->gz;
+                        onPlot += std::abs(dx * p->dirX + dz * p->dirZ) / Unit < p->width / 2 && std::abs(dz * p->dirX - dx * p->dirZ) / Unit < p->depth / 2;
+                    }
+                    for (const Fixture& f : fixtures) crowded += std::hypot(double(f.gx - s.gx), double(f.gz - s.gz)) < (f.kind == FixtureKind::BusStop ? 25 : 8);
+                    all.push_back(std::move(s));
+                }
+            }
+        signs += int64_t(all.size());
+        const std::vector<const Link*> roads = g.roadsOf(town);
+        int shown = 0;
+        for (const RoadSign& s : all) {
+            const int64_t hx = -s.dirZ, hz = s.dirX;
+            if (shown < 2) {
+                ++shown;
+                std::printf("  In %s at %lld %lld, heading %lld %lld:", words.settlement(town).c_str(), (long long)(s.gx / 10), (long long)(s.gz / 10), (long long)(hx * 100 / Unit), (long long)(hz * 100 / Unit));
+                for (const SignLine& n : s.lines) std::printf(" %s%s %.1f km %s;", n.arrow == Arrow::Left ? "<- " : n.arrow == Arrow::Right ? "-> " : "^ ", n.text.c_str(), n.metres / 1000.0, n.road.c_str());
+                std::printf("\n");
+            }
+            for (const SignLine& n : s.lines) {
+                ++lines;
+                const int64_t gx = n.arrow == Arrow::Ahead ? hx : n.arrow == Arrow::Left ? -hz : hz, gz = n.arrow == Arrow::Ahead ? hz : n.arrow == Arrow::Left ? hx : -hx;
+                // The next sign that names the place, straight on that way.
+                const RoadSign* next = nullptr;
+                double least = 1e18;
+                int64_t further = 0;
+                for (const RoadSign& o : all) {
+                    const auto line = std::ranges::find(o.lines, n.settlement, &SignLine::settlement);
+                    if (&o == &s || line == o.lines.end() || line->metres >= n.metres || (-o.dirZ * gx + o.dirX * gz) / Unit < Unit * 7 / 10) continue;
+                    // From the junction ahead, which is some 45 m off. Streets
+                    // bend a little at every junction.
+                    const int64_t ahead = n.arrow == Arrow::Ahead ? 0 : 450, dx = o.gx - s.gx - hx * ahead / Unit, dz = o.gz - s.gz - hz * ahead / Unit;
+                    const int64_t along = (dx * gx + dz * gz) / Unit, across = std::abs(dx * gz - dz * gx) / Unit;
+                    if (along < 100 || along > 16000 || across > 400 + along / 2) continue;
+                    // Of those the one as far off as the signs say.
+                    const double way = double(ahead) + std::hypot(double(dx), double(dz)), wrong = way - double(n.metres - line->metres) * 10;
+                    if (std::abs(wrong) - way / 5 < least) least = std::abs(wrong) - way / 5, next = &o, further = int64_t(wrong);
+                }
+                if (next) {
+                    ++followed;
+                    if (least > 400 && off++ < 8)
+                        std::printf("  Odd at %lld %lld on the way to %s, arrow %d, %d m: the next at %lld %lld is %lld m off\n", (long long)(s.gx / 10), (long long)(s.gz / 10), n.text.c_str(), int(n.arrow),
+                                    n.metres, (long long)(next->gx / 10), (long long)(next->gz / 10), (long long)(further / 10));
+                    continue;
+                }
+                // Or the road itself starts there, or the way leads out of what was looked at.
+                bool road = false;
+                for (const Link* l : roads)
+                    for (const bool end : {false, true})
+                        if ((end ? l->to : l->from) == town.key() && (end ? l->from : l->to) == n.settlement) {
+                            const LinkPoint p = g.laid(*l, end ? l->points.size() - 1 : 0);
+                            road = road || std::hypot(double(p.gx - s.gx), double(p.gz - s.gz)) < 9000;
+                        }
+                const ChunkPos beyond = WorldPos::at(s.gx + gx * 9000 / Unit, s.gz + gz * 9000 / Unit).chunk;
+                if (road) ++arrived;
+                else if (std::max(std::abs(beyond.x - c.x), std::abs(beyond.z - c.z)) > Around) ++left;
+                else if (lost++ < 12) {
+                    std::printf("  Lost at %lld %lld on the way to %s, heading %lld %lld, arrow %d, %d m; about there", (long long)(s.gx / 10), (long long)(s.gz / 10), n.text.c_str(), (long long)(hx * 100 / Unit),
+                                (long long)(hz * 100 / Unit), int(n.arrow), n.metres);
+                    for (const RoadSign& o : all) {
+                        const auto line = std::ranges::find(o.lines, n.settlement, &SignLine::settlement);
+                        const double d = std::hypot(double(o.gx - s.gx), double(o.gz - s.gz));
+                        if (&o != &s && line != o.lines.end() && line->metres < n.metres && d < 8000 && n.metres - line->metres < 900)
+                            std::printf(" [%+lld %+lld heading %lld %lld, %d m]", (long long)(o.gx - s.gx) / 10, (long long)(o.gz - s.gz) / 10, (long long)(-o.dirZ * 100 / Unit), (long long)(o.dirX * 100 / Unit), line->metres);
+                    }
+                    std::printf("\n");
+                }
+            }
+        }
+        std::printf("Ways out of %s: %zu signs so far as looked at; the first chunk took %.0f ms once its streets and roads were there\n", words.settlement(town).c_str(), all.size(), first);
+        check(!all.empty(), "A town without signs that lead out");
+    }
+    std::printf("Signs in towns: %lld with %lld lines; %lld lead on to the next, %lld to the road, %lld out of view, %lld nowhere; %lld with a wrong distance; %lld on a carriageway, %lld on a plot, %lld in a pole or a stop\n",
+                (long long)signs, (long long)lines, (long long)followed, (long long)arrived, (long long)left, (long long)lost, (long long)off, (long long)onStreet, (long long)onPlot, (long long)crowded);
+    check(onStreet == 0 && onPlot == 0, "A sign in a town stands in the way");
+    check(lost * 100 <= lines && off * 100 <= lines, "Signs in a town lead nowhere");
 }
 
 int main(int argc, char** argv) {
@@ -1303,6 +1406,7 @@ int main(int argc, char** argv) {
         timed("villages", villages);
         timed("streetscape", streetscape);
         timed("names", names);
+        timed("wayout", wayout);
         timed("timing", timing);
         timed("determinism", determinism);
         if (failed) return 1;

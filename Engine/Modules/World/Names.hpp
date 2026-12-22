@@ -14,7 +14,9 @@
 namespace be::world {
 
 enum class SignKind : uint8_t {
-    Directions, // Before a junction: where each way leads, and how far.
+    // Before a junction: where each way leads, and how far. In towns they
+    // stand before junctions of arterials and lead to the roads out.
+    Directions,
     Place,      // Where a road comes into a settlement: its name.
     Distance,   // Along a road: the next places and how far they are.
     Street,     // At a corner in town: the name of the street.
@@ -45,7 +47,7 @@ struct RoadSign {
     int32_t height = 0;         // Centimetres: the ground there, or the road beside it on a bank.
     int32_t dirX = Unit, dirZ = 0;
     std::vector<SignLine> lines; // From the top.
-    std::string road;           // Number of the road it stands by.
+    std::string road;           // Number of the road it stands by; empty in a town.
     uint64_t key = 0;           // Unique in the world, the same every time; never zero.
     friend bool operator==(const RoadSign&, const RoadSign&) = default;
 };
@@ -90,6 +92,15 @@ private:
     bool onRoad(Point, const Link& own);
     std::string plain(const Settlement&); // Without the word for its kind.
     const Settlement* find(uint64_t key);
+    // A place for a sign in a town: before a junction, on the way in from
+    // (ux, uz). Its lines tell the way from the junction itself.
+    // The street runs `length` to the next corner that way and `line` in all.
+    struct Approach { int64_t gx, gz, ux, uz, length, line; std::vector<SignLine> lines; };
+    using Guide = std::unordered_map<uint64_t, std::vector<Approach>>;
+    static constexpr int64_t Before = 1600; // How far before its junction such a sign stands at most.
+    static Arrow turn(int64_t hx, int64_t hz, int64_t gx, int64_t gz); // For who heads one way and is to go the other.
+    const Guide& guide(const Settlement&);
+    const std::vector<RoadSign>& outward(const Settlement&, int64_t i, int64_t j);
     const Superblock* owner(int64_t gx, int64_t gz, const std::function<bool(const Superblock&)>& holds);
     std::string through(const Superblock&, const Street&);
     const Town& town(const Superblock&);
@@ -103,7 +114,8 @@ private:
     std::unordered_map<uint64_t, Town> towns_;
     std::unordered_map<const Link*, Road> roads_;
     std::unordered_map<const Link*, std::vector<RoadSign>> posted_;
-    std::unordered_map<uint64_t, std::vector<RoadSign>> plates_;
+    std::unordered_map<uint64_t, std::vector<RoadSign>> plates_, outward_;
+    std::unordered_map<uint64_t, Guide> guides_;
 };
 
 } // namespace be::world

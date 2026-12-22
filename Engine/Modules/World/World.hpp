@@ -25,7 +25,7 @@ uint32_t generatorVersion();
 // Raised whenever other things would stand along the streets, or places would
 // be called otherwise: Streetscape.hpp and Names.hpp. Saves do not depend on it
 // and must not refer to anything it covers.
-inline constexpr uint32_t StreetscapeVersion = 2;
+inline constexpr uint32_t StreetscapeVersion = 3;
 uint32_t streetscapeVersion();
 
 // Values are only ever added at the end: saves and maps store them.

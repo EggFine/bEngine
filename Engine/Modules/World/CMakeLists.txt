@@ -1,6 +1,6 @@
 # World layout is pure generation logic: no renderer, physics or third-party
 # dependency, so every configuration can build it.
-add_library(bEngineWorld STATIC EXCLUDE_FROM_ALL World.cpp Macro.cpp Settlement.cpp Links.cpp Route.cpp Junctions.cpp Rivers.cpp Basins.cpp Farmland.cpp Quads.cpp Districts.cpp Shores.cpp Urban.cpp Sizes.cpp Plots.cpp Village.cpp Streetscape.cpp Names.cpp NameLists.cpp)
+add_library(bEngineWorld STATIC EXCLUDE_FROM_ALL World.cpp Macro.cpp Settlement.cpp Links.cpp Route.cpp Junctions.cpp Rivers.cpp Basins.cpp Farmland.cpp Quads.cpp Districts.cpp Shores.cpp Urban.cpp Sizes.cpp Plots.cpp Village.cpp Streetscape.cpp Names.cpp Guide.cpp NameLists.cpp)
 add_library(bEngine::World ALIAS bEngineWorld)
 # Roads are searched for on a few threads.
 find_package(Threads REQUIRED)

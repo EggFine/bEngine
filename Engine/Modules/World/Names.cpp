@@ -2,6 +2,7 @@
 
 #include "Modules/World/NameLists.hpp"
 #include "Modules/World/Noise.hpp"
+#include "Modules/World/Spot.hpp"
 #include "Modules/World/UrbanDetail.hpp"
 
 #include <map>
@@ -10,20 +11,6 @@ namespace be::world {
 namespace {
 
 enum Tag : uint64_t { Cities = 0x4a3e01, Towns, Villages, Highways, Rurals, Avenues, Streets_, Marks, Boards, Posts };
-
-struct Spot { int64_t x = 0, z = 0; };
-int64_t apart(Spot a, Spot b) { return int64_t(isqrt(uint64_t((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)))); }
-
-// How far along a stretch, fixed point, a point is, and how far off it.
-int64_t share(Spot a, Spot b, Spot p) {
-    const int64_t dx = b.x - a.x, dz = b.z - a.z;
-    return std::clamp<int64_t>(((p.x - a.x) * dx + (p.z - a.z) * dz) * One / std::max<int64_t>(1, dx * dx + dz * dz), 0, One);
-}
-Spot between(Spot a, Spot b, int64_t t) { return {a.x + (b.x - a.x) * t / One, a.z + (b.z - a.z) * t / One}; }
-int64_t offMiddle(const Street& s, Spot p) {
-    const Spot a{s.ax, s.az}, b{s.bx, s.bz};
-    return apart(between(a, b, share(a, b, p)), p);
-}
 
 // The region cell a settlement's key was made from, see Settlement::key.
 void cellOf(uint64_t key, int64_t& cx, int64_t& cz) {
@@ -378,9 +365,7 @@ const std::vector<RoadSign>& Names::along(const Link& l) {
                 for (const Way& o : ways) {
                     if (&o == &w) continue;
                     const Stand go = at(*o.road, o.t + o.way * 150);
-                    const int64_t gx = o.way * go.ux, gz = o.way * go.uz;
-                    const int64_t ahead = (hx * gx + hz * gz) / Unit, left = (hx * gz - hz * gx) / Unit;
-                    const Arrow arrow = ahead > std::abs(left) ? Arrow::Ahead : left > 0 ? Arrow::Left : Arrow::Right;
+                    const Arrow arrow = turn(hx, hz, o.way * go.ux, o.way * go.uz);
                     // Where two ways lead to one place, the shorter.
                     for (const auto& [key, dm] : o.to) {
                         const auto same = std::ranges::find(lines, key, &SignLine::settlement);
@@ -455,6 +440,7 @@ std::vector<RoadSign> Names::signs(ChunkPos c) {
     constexpr int64_t Reach = 2200;
     for (const Link* l : world_->linksNear(x0 - Reach, z0 - Reach, x1 + Reach, z1 + Reach))
         if (l->kind != LinkKind::Rail) take(along(*l));
+    std::vector<uint64_t> towns;
     for (int64_t j = floorDiv(z0, SuperblockSize) - 1; j <= floorDiv(z1, SuperblockSize) + 1; ++j)
         for (int64_t i = floorDiv(x0, SuperblockSize) - 1; i <= floorDiv(x1, SuperblockSize) + 1; ++i) {
             const Superblock& s = world_->superblock(i, j);
@@ -462,7 +448,12 @@ std::vector<RoadSign> Names::signs(ChunkPos c) {
                 return std::min(t.ax, t.bx) - 200 <= x1 && std::max(t.ax, t.bx) + 200 >= x0 && std::min(t.az, t.bz) - 200 <= z1 && std::max(t.az, t.bz) + 200 >= z0;
             });
             if (reaches) take(plates(s));
+            if (s.built && std::ranges::find(towns, s.settlement) == towns.end()) towns.push_back(s.settlement);
         }
+    for (const uint64_t key : towns)
+        if (const Settlement* s = find(key))
+            for (int64_t j = floorDiv(z0 - Before, SuperblockSize); j <= floorDiv(z1 + Before, SuperblockSize); ++j)
+                for (int64_t i = floorDiv(x0 - Before, SuperblockSize); i <= floorDiv(x1 + Before, SuperblockSize); ++i) take(outward(*s, i, j));
     return all;
 }
 
