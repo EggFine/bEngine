@@ -202,7 +202,7 @@ struct Weather {
             if (h.past.burnt && fire < 85) x.wear = wear::Burnt, x.make = uint8_t((way & 1) | (balcony ? wear::InTheWay : 0));
             else if (pane == Pane::Barred && luck < h.broken / 2) // Bars keep most hands off the glass.
                  x.wear = wear::Smashed, x.make = way & 1;
-            else if (pane == Pane::Open || pane == Pane::Broken || style::fixed(x.style)) continue;
+            else if (h.past.burnt || pane == Pane::Open || pane == Pane::Broken || style::fixed(x.style)) continue; // Cloth is the first to go.
             else if (h.sheet && pane == Pane::Shut && !balcony && x.floor > b.ground && x.top - x.bottom >= 900 &&
                      std::max(x.box.width(), x.box.depth()) >= 900 && !below())
                 x.wear = wear::Sheeted, x.make = h.cloth, habits[size_t(x.household)].sheet = false;
