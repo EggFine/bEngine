@@ -299,9 +299,10 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::VisualNovel` | 按链接需求构建 | 无窗口的剧本、播放时钟、已读快进、历史回退、存读档和迁移。仅依赖 C++23 与 Files。 |
 | `bEngine::VisualNovel2D` | `BENGINE_2D` | [可直接接入的阅读器](Docs/VisualNovel.md#接入通用阅读器)，含舞台、对话框、快捷栏、分支、回看和存档界面。 |
 | `bEngine::Inventory` | 按链接需求构建 | 物品目录、带尺寸限制的格子、口袋和背包这类可嵌套的容器、拖拽移动、世界中的物品堆，以及文本存读档。放下的容器保留里面的东西。单件物品可带一个计数，比如枪里装了几发子弹。不依赖渲染，仅依赖 C++23。 |
-| `bEngine::Character` | `BENGINE_CHARACTER` | Jolt 角色运动、跟随相机和 [XPBD 布料求解器](Engine/Modules/Character/Cloth.hpp)，可在关闭两种渲染器时使用。`Drive::jump` 兼作攀爬，每次按下只判断一次：面前有可达的顶面时攀上（包括车顶这类圆角边缘），否则起跳。空中再按一次可攀上面前的平顶，可达高度与站立时相同。`Drive::face` 让身体转向指定方向（比如瞄准时），`OrbitCamera::aim` 让镜头平滑拉近到肩后。`Motor::loadModels` 直接用渲染模型生成静态碰撞：每个模型只焊接、简化一次，误差不超过设定值（默认 1.5 厘米）。这个误差是简化后双向实测的，不采用简化器自己的估算，达不到的模型会少简化一些或保留原样。各模型并行处理，所有摆放共用所属模型的形状，相邻的摆放按格子合成一个物体，不需要另做碰撞模型，也不用挑选 LOD。`Motor::loadMesh` 接收世界坐标下的三角面，按格子拆分。`Motor::addAgent` 在同一场景里加入更多角色，比如人群或由游戏操控的生物，它们会和场景、玩家以及彼此发生碰撞。 |
+| `bEngine::Physics` | `BENGINE_PHYSICS` 或 `BENGINE_CHARACTER` | [刚体物理](Docs/Physics.md)。角色、场景碰撞和能动的东西在同一个世界里：盒、球、胶囊、圆柱、凸包和它们的组合，质量由材质得出；铰链带限位、摩擦和锁；接触事件可用于声音和受击；能搬、能扔，也能把整块区域取出再放回。固定步长，线程数可设，结果与线程数无关。休眠的物体几乎不花时间。接口里没有 Jolt 类型。 |
+| `bEngine::Character` | `BENGINE_CHARACTER` | Jolt 角色运动、跟随相机和 [XPBD 布料求解器](Engine/Modules/Character/Cloth.hpp)，可在关闭两种渲染器时使用。`Drive::jump` 兼作攀爬，每次按下只判断一次：面前有可达的顶面时攀上（包括车顶这类圆角边缘），否则起跳。空中再按一次可攀上面前的平顶，可达高度与站立时相同。`Drive::face` 让身体转向指定方向（比如瞄准时），`OrbitCamera::aim` 让镜头平滑拉近到肩后。`Motor::loadModels` 直接用渲染模型生成静态碰撞：每个模型只焊接、简化一次，误差不超过设定值（默认 1.5 厘米）。这个误差是简化后双向实测的，不采用简化器自己的估算，达不到的模型会少简化一些或保留原样。各模型并行处理，所有摆放共用所属模型的形状，相邻的摆放按格子合成一个物体，不需要另做碰撞模型，也不用挑选 LOD。`Motor::loadMesh` 接收世界坐标下的三角面，按格子拆分。`Motor::addAgent` 在同一场景里加入更多角色，比如人群或由游戏操控的生物，它们会和场景、玩家以及彼此发生碰撞。用 `Motor(world)` 可让他们都进入共用的 `bEngine::Physics` 世界，能推箱子、踢罐子，也会被门挡住。 |
 
-`BENGINE_2D`、`BENGINE_AUDIO`、`BENGINE_CHARACTER` 默认关闭。默认 3D 项目沿用 `bEngine::Engine`。若只需 2D，请显式关闭 `BENGINE_3D`。启用角色模块会引入 GLM 和 Jolt。仅靠手柄输入与菜单导航无需启用它。
+`BENGINE_2D`、`BENGINE_AUDIO`、`BENGINE_PHYSICS`、`BENGINE_CHARACTER` 默认关闭。默认 3D 项目沿用 `bEngine::Engine`。若只需 2D，请显式关闭 `BENGINE_3D`。启用物理或角色模块会引入 GLM 和 Jolt。仅靠手柄输入与菜单导航无需启用它。
 
 <details>
 <summary><b>代码结构</b></summary>

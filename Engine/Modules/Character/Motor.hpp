@@ -6,6 +6,7 @@
 #include <memory>
 #include <span>
 
+namespace be::physics {class World;}
 namespace be::character {
 struct Box {
     glm::vec3 center, half;
@@ -109,6 +110,11 @@ class Motor final {
     std::unique_ptr<Impl> impl;
 public:
     Motor();
+    // In a world shared with everything else that moves, see Modules/Physics.
+    // The game updates that world itself, once a frame after its characters.
+    // They are stopped by solid bodies and doors, push them with their own
+    // strength, and kick loose ones aside.
+    explicit Motor(std::shared_ptr<physics::World>);
     ~Motor();
     void load(uint32_t region,std::span<const Box>);
     // Static triangle geometry, such as a level's render mesh, in world space.
@@ -127,8 +133,11 @@ public:
     bool setStature(float scale);
     void setMovement(const Movement&); // May change at any time. Agents are not affected.
     const Movement& movement() const;
+    void setStrength(float newtons); // With which the character pushes what moves in a shared world. 250 at first.
     void update(double dt,const Drive&);
     const Motion& state() const;
+    // Moves the origin along with that of a shared world, after World::shift.
+    void shift(glm::vec3 by);
     // Other characters in the same scene, such as people or creatures the game
     // drives. They walk, turn, step up curbs and fall, and push against the
     // player and each other, but neither jump nor climb. Returns an id.
@@ -137,6 +146,7 @@ public:
     // `velocity` is the wanted ground speed along world X and Z, in m/s.
     void moveAgent(int id,double dt,glm::vec2 velocity,float facing);
     const Motion& agent(int id) const;
+    void setAgentStrength(int id,float newtons);
     Sweep sweep(glm::vec3 from,glm::vec3 to,float radius) const;
     // Damage falls off with the distance from the impact to each oriented piece.
     unsigned impact(uint32_t region,glm::vec3 point,glm::vec3 direction,float reach,float energy);

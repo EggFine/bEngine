@@ -1,5 +1,7 @@
 #include "Modules/Character/OrbitCamera.hpp"
 #include "Modules/Character/Cloth.hpp"
+#include "Modules/Physics/World.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -195,8 +197,86 @@ void testMovement(){
     try{Movement bad;bad.run.forward=0;m.setMovement(bad);}catch(const std::invalid_argument&){refused=true;}
     check(refused&&m.movement().run.forward==2.8f,"refuses a gait that goes nowhere");
 }
+// Characters in a world shared with things that move.
+void testShared(){
+    namespace ph=be::physics;
+    using ph::Shape;
+    const auto world=std::make_shared<ph::World>(ph::Options{.threads=0});
+    Motor m(world);
+    const Box yard[]{{{0,-.5f,0},{30,.5f,30}},{{4.45f,1.5f,-2},{1.95f,1.5f,.1f}},{{7.95f,1.5f,-2},{.55f,1.5f,.1f}}};
+    m.load(1,yard);
+    std::vector<ph::Contact> heard;
+    const auto go=[&](Drive d,float seconds){
+        heard.clear();
+        for(int i=0;i<int(seconds*60);++i){
+            m.update(1./60,d);world->update(1./60);
+            for(const auto& c:world->contacts())heard.push_back(c);
+        }
+    };
+    // A crate gives way to somebody strong, a heavy one does not.
+    const auto crate=world->add({.shape=Shape::box({.3f,.3f,.3f}),.mass=20,.position={0,.3f,-1.5f},.asleep=true});
+    m.setStrength(350);
+    m.reset({0,0,0},0);
+    go({{0,1}},2.5f);
+    const float pushed=world->pose(crate).position.z;
+    check(pushed<-2.5f&&m.state().feet.z>pushed+.5f,"pushes a crate along",pushed);
+    const auto block=world->add({.shape=Shape::box({.3f,.3f,.3f}),.material=ph::materials::stone,.mass=400,.position={-3,.3f,-1.5f},.asleep=true});
+    m.reset({-3,0,0},0);
+    go({{0,1}},1.5f);
+    check(world->pose(block).position.z>-1.52f&&m.state().feet.z>-1.f,"a block of stone stays and is in the way",m.state().feet.z);
+    m.setStrength(60);
+    const float rests=world->pose(crate).position.z; // It slid on a little.
+    m.reset({0,0,rests+1.5f},0);
+    go({{0,1}},1.5f);
+    check(world->pose(crate).position.z>rests-.05f,"too weak to push the crate",world->pose(crate).position.z-rests);
+    // A can is kicked aside and slows nobody.
+    const auto can=world->add({.shape=Shape::cylinder(.04f,.06f),.material=ph::materials::metal,.mass=.2f,.role=ph::Role::Loose,.tag=5,.position={-6,.06f,-1.5f},.asleep=true});
+    m.reset({-6,0,0},0);
+    go({{0,1}},1.5f);
+    const float went=m.state().feet.z;
+    const bool kicked=std::ranges::any_of(heard,[](const auto& c){return (c.tagA==ph::Walker&&c.tagB==5)||(c.tagB==ph::Walker&&c.tagA==5);});
+    check(went<-2.5f&&world->pose(can).position.z<-2.2f&&kicked,"kicks a can ahead",world->pose(can).position.z);
+    go({},4);
+    check(!world->awake(can),"which comes to rest",world->pose(can).position.z);
+    // A door in the wall: from x 6.4 to 7.4.
+    const auto leaf=world->add({.shape=Shape::box({.49f,1,.02f}).at({.49f,1.02f,0}),.mass=22,.role=ph::Role::Leaf,.position={6.41f,0,-2},.asleep=true});
+    const auto door=world->join({.body=leaf,.at={6.41f,0,-2},.low=-1.7f,.high=1.7f,.friction=2,.locked=true});
+    m.setStrength(350);
+    m.reset({6.9f,0,0},0);
+    go({{0,1}},1.5f);
+    check(m.state().feet.z>-1.75f&&std::abs(world->hinge(door).angle)<.02f,"a locked door stops the character",m.state().feet.z);
+    const int other=m.addAgent({6.9f,0,-3.5f},0);
+    for(int i=0;i<90;++i){m.moveAgent(other,1./60,{0,1.4f},3.14159f);m.update(1./60,{});world->update(1./60);}
+    check(m.agent(other).feet.z<-2.25f,"and an agent on the other side",m.agent(other).feet.z);
+    m.removeAgent(other);
+    world->unlock(door);
+    go({{0,1}},2);
+    check(m.state().feet.z<-2.6f&&std::abs(world->hinge(door).angle)>.6f,"unlocked, it is pushed open",world->hinge(door).angle);
+    // Kicked from where an agent stands.
+    const auto second=world->add({.shape=Shape::cylinder(.04f,.06f),.material=ph::materials::metal,.mass=.2f,.role=ph::Role::Loose,.position={-9,.06f,-1},.asleep=true});
+    const int foot=m.addAgent({-9,0,0},0);
+    bool told=false;
+    for(int i=0;i<90;++i){
+        m.moveAgent(foot,1./60,{0,-1.4f},0);world->update(1./60);
+        for(const auto& c:world->contacts())told|=c.tagA==ph::Walker+1+uint64_t(foot)||c.tagB==ph::Walker+1+uint64_t(foot);
+    }
+    check(told&&world->pose(second).position.z<-1.5f,"an agent kicks too, by its own number",world->pose(second).position.z);
+    // Moving the origin changes nothing else.
+    const auto before=m.state().feet;
+    const glm::vec3 by{-1024,0,512};
+    world->shift(by);m.shift(by);
+    check(glm::distance(m.state().feet,before+by)<.002f&&m.sweep(by+glm::vec3(0,1,5),by+glm::vec3(0,-1,5),.05f).fraction<1,"the origin moves along",glm::distance(m.state().feet,before+by));
+    go({{0,1}},1);
+    check(m.state().grounded&&m.state().feet.z<before.z+by.z-1.5f,"and the walk goes on",m.state().feet.z-by.z);
+    // What a query for the way ahead must not see: the carried crate and cans.
+    world->hold(crate,{m.state().feet+glm::vec3(0,1.1f,-.8f)},300);
+    go({{0,1}},.5f);
+    const auto eye=m.state().feet+glm::vec3(0,1.1f,0);
+    check(m.sweep(eye,eye+glm::vec3(0,0,-1.5f),.1f).fraction==1,"a carried crate is no obstacle",0);
+}
 int main(){
     testCloth();
+    testShared();
     testMovement();
     Motor m;
     const Drive forward{{0,1}};

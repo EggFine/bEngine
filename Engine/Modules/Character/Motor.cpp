@@ -1,10 +1,5 @@
 #include "Modules/Character/Motor.hpp"
-#include <Jolt/Jolt.h>
-#include <Jolt/RegisterTypes.h>
-#include <Jolt/Core/Factory.h>
-#include <Jolt/Core/TempAllocator.h>
-#include <Jolt/Core/JobSystemSingleThreaded.h>
-#include <Jolt/Physics/PhysicsSystem.h>
+#include "Modules/Physics/Scene.hpp"
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -20,6 +15,7 @@
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <meshoptimizer.h>
 #include <algorithm>
+#include <array>
 #include <thread>
 #include <exception>
 #include <atomic>
@@ -33,29 +29,9 @@
 namespace be::character {
 namespace {
 using namespace JPH;
-Vec3 j(glm::vec3 v){return {v.x,v.y,v.z};}
-Quat j(glm::quat q){return {q.x,q.y,q.z,q.w};}
-glm::vec3 g(Vec3Arg v){return {v.GetX(),v.GetY(),v.GetZ()};}
-glm::quat g(QuatArg q){return {q.GetW(),q.GetX(),q.GetY(),q.GetZ()};}
-struct Runtime {
-    Runtime(){
-        RegisterDefaultAllocator();
-        Factory::sInstance=new Factory;
-        RegisterTypes();
-    }
-    ~Runtime(){UnregisterTypes();delete Factory::sInstance;Factory::sInstance=nullptr;}
-    static void start(){static Runtime runtime;} // Before anything else, from any thread.
-};
-constexpr ObjectLayer structure=0,movable=1;
-struct Layers final : BroadPhaseLayerInterface,ObjectVsBroadPhaseLayerFilter,ObjectLayerPairFilter {
-    uint GetNumBroadPhaseLayers() const override{return 2;}
-    BroadPhaseLayer GetBroadPhaseLayer(ObjectLayer l) const override{return BroadPhaseLayer(uint8(l));}
-    bool ShouldCollide(ObjectLayer a,BroadPhaseLayer b) const override{return a==movable||b==BroadPhaseLayer(1);}
-    bool ShouldCollide(ObjectLayer a,ObjectLayer b) const override{return a==movable||b==movable;}
-#if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
-    const char* GetBroadPhaseLayerName(BroadPhaseLayer l) const override{return l==BroadPhaseLayer(0)?"Structure":"Moving";}
-#endif
-};
+using physics::j;using physics::g;
+constexpr ObjectLayer structure=physics::layer::level,obstacles=physics::layer::wade; // What stops a character.
+constexpr float slack=.03f; // How far a taller shape may reach into something and still fit.
 constexpr float radius=.285f;
 RefConst<Shape> capsule(float height){
     return new RotatedTranslatedShape(Vec3(0,height*.5f,0),Quat::sIdentity(),
@@ -70,16 +46,63 @@ struct Piece {
     bool loose{};
 };
 }
+namespace {
+// In a shared world. Jolt pushes with the whole strength at every contact and
+// every pass of its solver, so that a child could shift a wardrobe. Here one
+// step is one push, shared by all that is in the way.
+struct HandsOff final : CharacterContactListener {
+    void OnContactAdded(const CharacterVirtual*,const CharacterContact&,CharacterContactSettings& s) override{s.mCanReceiveImpulses=false;}
+    void OnContactPersisted(const CharacterVirtual*,const CharacterContact&,CharacterContactSettings& s) override{s.mCanReceiveImpulses=false;}
+};
+void lean(PhysicsSystem& scene,const CharacterVirtual& pawn,float strength,float stature,float dt){
+    struct Load {BodyID body;Vec3 into,at;float impulse;};
+    std::array<Load,8> loads;
+    size_t count=0;
+    const Vec3 wanted=pawn.GetLinearVelocity();
+    const float feet=pawn.GetPosition().GetY();
+    for(const auto& c:pawn.GetActiveContacts()){
+        if(!c.mHadCollision||c.mWasDiscarded||c.mIsSensorB||c.mMotionTypeB!=EMotionType::Dynamic)continue;
+        Vec3 into(-c.mContactNormal.GetX(),0,-c.mContactNormal.GetZ());
+        const float level=into.Length();
+        if(level<.5f)continue; // Underfoot.
+        into/=level;
+        BodyLockRead lock(scene.GetBodyLockInterface(),c.mBodyB);
+        if(!lock.Succeeded())continue;
+        const Body& body=lock.GetBody();
+        // Hands reach for the height of its middle, or it would be toppled.
+        const Vec3 middle=body.GetCenterOfMassPosition();
+        const Vec3 at(c.mPosition.GetX(),std::clamp(middle.GetY(),feet+.25f*stature,feet+1.3f*stature),c.mPosition.GetZ());
+        const float lag=(wanted-body.GetPointVelocity(at)).Dot(into);
+        if(lag<=0)continue;
+        const Vec3 arm=(at-middle).Cross(into);
+        const float ease=body.GetMotionProperties()->GetInverseMass()+body.GetInverseInertia().Multiply3x3(arm).Dot(arm);
+        const Load load{c.mBodyB,into,at,lag/ease};
+        const auto known=std::find_if(loads.begin(),loads.begin()+count,[&](const Load& l){return l.body==load.body;});
+        if(known!=loads.begin()+count){if(load.impulse>known->impulse)*known=load;}
+        else if(count<loads.size())loads[count++]=load;
+    }
+    float sum=0;
+    for(size_t k=0;k<count;++k)sum+=loads[k].impulse;
+    const float share=std::min(1.f,strength*dt/std::max(sum,1e-9f));
+    for(size_t k=0;k<count;++k)scene.GetBodyInterface().AddImpulse(loads[k].body,loads[k].into*loads[k].impulse*share,loads[k].at);
+}
+constexpr float Adult=250; // Newtons.
+}
 struct Motor::Impl {
-    Layers layers;
-    TempAllocatorImpl temp{12<<20};
-    JobSystemSingleThreaded jobs{1024};
-    PhysicsSystem scene;
+    // Without a world to share, the motor has one of its own and steps it itself.
+    const bool own;
+    std::shared_ptr<physics::World> world;
+    physics::Scene& stage;
+    PhysicsSystem& scene;
+    TempAllocator& temp;
+    int outline=-1;     // By which loose things feel the character, in a shared world.
+    float strength=Adult;
+    HandsOff handsOff;
     RefConst<Shape> high=capsule(1.78f),low=capsule(1.13f);
     float stature=1.f;
     Ref<CharacterVirtual> pawn;
     CharacterVsCharacterCollisionSimple crowd;
-    struct Agent {Ref<CharacterVirtual> pawn;Motion state;glm::vec2 horizontal{};float stature=1;double accumulator{};};
+    struct Agent {Ref<CharacterVirtual> pawn;Motion state;glm::vec2 horizontal{};float stature=1;double accumulator{};int outline=-1;float strength=Adult;};
     std::vector<std::unique_ptr<Agent>> agents;
     std::unordered_map<uint32_t,std::vector<Piece>> regions;
     Motion state;
@@ -98,7 +121,8 @@ struct Motor::Impl {
         RShapeCast cast(&shape,Vec3::sReplicate(1.f),
             RMat44::sTranslation(j(from)+Vec3(0,half+.017f,0)),j(to-from));
         ClosestHitCollisionCollector<CastShapeCollector> hit;
-        scene.GetNarrowPhaseQuery().CastShape(cast,castSettings(),RVec3::sZero(),hit);
+        scene.GetNarrowPhaseQuery().CastShape(cast,castSettings(),RVec3::sZero(),hit,
+            scene.GetDefaultBroadPhaseLayerFilter(obstacles),scene.GetDefaultLayerFilter(obstacles));
         return !hit.HadHit();
     }
     Sweep sweep(glm::vec3 from,glm::vec3 to,float r) const {
@@ -109,7 +133,8 @@ struct Motor::Impl {
         sphere.SetEmbedded();
         RShapeCast cast(&sphere,Vec3::sReplicate(1.f),RMat44::sTranslation(j(from)),j(delta));
         ClosestHitCollisionCollector<CastShapeCollector> hit;
-        scene.GetNarrowPhaseQuery().CastShape(cast,castSettings(),RVec3::sZero(),hit);
+        scene.GetNarrowPhaseQuery().CastShape(cast,castSettings(),RVec3::sZero(),hit,
+            scene.GetDefaultBroadPhaseLayerFilter(obstacles),scene.GetDefaultLayerFilter(obstacles));
         if(!hit.HadHit())return {1,to};
         const auto n=-hit.mHit.mPenetrationAxis.NormalizedOr(Vec3(0,-1,0));
         return {std::max(0.f,hit.mHit.mFraction-.025f/length),g(hit.mHit.mContactPointOn2),g(n)};
@@ -166,8 +191,23 @@ struct Motor::Impl {
         pawn->SetLinearVelocity(Vec3::sZero());
         return true;
     }
-    Impl(){scene.Init(16384,0,32768,16384,layers,layers,layers);}
+    static std::shared_ptr<physics::World> alone(){
+        physics::Options o;
+        o.threads=0;o.step=tick;o.faint=1e9f;
+        return std::make_shared<physics::World>(o);
+    }
+    explicit Impl(std::shared_ptr<physics::World> shared):own(!shared),world(own?alone():std::move(shared)),
+        stage(physics::Access::scene(*world)),scene(stage.system),temp(stage.temp){}
+    // Tells the shared world where a character went.
+    void show(int& walker,glm::vec3 feet,float height,uint64_t tag){
+        if(own)return;
+        if(walker<0)walker=stage.addWalker(height,feet,tag);
+        else stage.moveWalker(walker,feet,height);
+    }
+    void show(){show(outline,state.feet,(state.crouched?1.1f:1.7f)*stature,physics::Walker);}
     ~Impl(){
+        if(outline>=0)stage.removeWalker(outline);
+        for(auto& a:agents)if(a&&a->outline>=0)stage.removeWalker(a->outline);
         pawn=nullptr;
         for(auto& a:agents)if(a)crowd.Remove(a->pawn);
         if(pawn)crowd.Remove(pawn);
@@ -229,18 +269,18 @@ struct Motor::Impl {
                 p.climbProgress=f;
                 if(f>=1){
                     p.climbing=false;p.velocity={};p.landing=.55f;
-                    pawn->RefreshContacts(scene.GetDefaultBroadPhaseLayerFilter(movable),scene.GetDefaultLayerFilter(movable),{},{},temp);
+                    pawn->RefreshContacts(scene.GetDefaultBroadPhaseLayerFilter(obstacles),scene.GetDefaultLayerFilter(obstacles),{},{},temp);
                     p.grounded=pawn->GetGroundState()==CharacterBase::EGroundState::OnGround;
                     footing=p.feet.y;
                 }
             }
-            if(scene.GetNumActiveBodies(EBodyType::RigidBody))scene.Update(dt,1,&temp,&jobs);
+            if(own)world->update(tick);
             return;
         }
-        const auto broad=scene.GetDefaultBroadPhaseLayerFilter(movable);
-        const auto filter=scene.GetDefaultLayerFilter(movable);
+        const auto broad=scene.GetDefaultBroadPhaseLayerFilter(obstacles);
+        const auto filter=scene.GetDefaultLayerFilter(obstacles);
         if(p.crouched!=drive.crouch && pawn->SetShape(drive.crouch?low:high,
-           1.5f*scene.GetPhysicsSettings().mPenetrationSlop,broad,filter,{},{},temp))p.crouched=drive.crouch;
+           slack,broad,filter,{},{},temp))p.crouched=drive.crouch;
         p.blocked=p.crouched&&!drive.crouch;
         p.stance+=glm::clamp(float(p.crouched)-p.stance,-dt*4.8f,dt*6.2f);
         const float c=std::cos(drive.heading),s=std::sin(drive.heading);
@@ -309,6 +349,7 @@ struct Motor::Impl {
         stairs.mWalkStairsStepUp=Vec3(0,vy>0?0.f:.325f,0);
         stairs.mStickToFloorStepDown=Vec3(0,vy>0?0.f:-.345f,0);
         pawn->ExtendedUpdate(dt,scene.GetGravity(),stairs,broad,filter,{},{},temp);
+        if(!own)lean(scene,*pawn,strength,stature,dt);
         const auto next=g(pawn->GetPosition());
         p.velocity=(next-p.feet)/dt;
         p.feet=next;
@@ -320,13 +361,13 @@ struct Motor::Impl {
         p.distance+=p.speed*dt;
         // Keep desired speed separate from displacement projected onto a slope.
         if(p.grounded && glm::length(input)<.01f && p.speed<.01f)horizontal=surge={};
-        if(scene.GetNumActiveBodies(EBodyType::RigidBody)>0)
-            scene.Update(dt,1,&temp,&jobs);
+        if(own)world->update(tick);
     }
 };
-Motor::Motor(){
-    Runtime::start();
-    impl=std::make_unique<Impl>();
+Motor::Motor():Motor(nullptr){}
+Motor::Motor(std::shared_ptr<physics::World> world){
+    physics::startJolt();
+    impl=std::make_unique<Impl>(std::move(world));
     reset({});
 }
 Motor::~Motor()=default;
@@ -503,7 +544,7 @@ struct Collision::Impl {
 };
 const CookReport& Collision::report() const{return impl->report;}
 Collision Collision::cook(std::span<const CollisionModel> models,std::span<const Placement> placements,float tolerance,float cell){
-    Runtime::start();
+    physics::startJolt();
     if(!(tolerance>=0))throw std::invalid_argument("Invalid collision tolerance");
     if(!(cell>0))throw std::invalid_argument("Invalid collision cell size");
     std::vector<float> largest(models.size(),0.f);
@@ -606,8 +647,10 @@ void Motor::reset(glm::vec3 feet,float facing){
     if(x.pawn)x.crowd.Remove(x.pawn);
     x.pawn=new CharacterVirtual(&settings,j(feet),Quat::sIdentity(),&x.scene);
     x.pawn->SetCharacterVsCharacterCollision(&x.crowd);
+    if(!x.own)x.pawn->SetListener(&x.handsOff);
     x.crowd.Add(x.pawn);
-    x.pawn->RefreshContacts(x.scene.GetDefaultBroadPhaseLayerFilter(movable),x.scene.GetDefaultLayerFilter(movable),{},{},x.temp);
+    x.show();
+    x.pawn->RefreshContacts(x.scene.GetDefaultBroadPhaseLayerFilter(obstacles),x.scene.GetDefaultLayerFilter(obstacles),{},{},x.temp);
     x.state.grounded=x.pawn->GetGroundState()==CharacterBase::EGroundState::OnGround;
 }
 bool Motor::setStature(float scale){
@@ -616,8 +659,8 @@ bool Motor::setStature(float scale){
     if(x.stature==scale)return true;
     auto high=capsule(1.78f*scale),low=capsule(1.13f*scale);
     const auto fit=[&](const Shape* shape){
-        return x.pawn->SetShape(shape,1.5f*x.scene.GetPhysicsSettings().mPenetrationSlop,
-            x.scene.GetDefaultBroadPhaseLayerFilter(movable),x.scene.GetDefaultLayerFilter(movable),{},{},x.temp);
+        return x.pawn->SetShape(shape,slack,
+            x.scene.GetDefaultBroadPhaseLayerFilter(obstacles),x.scene.GetDefaultLayerFilter(obstacles),{},{},x.temp);
     };
     if(!x.state.crouched&&fit(high)){
         x.state.blocked=false;
@@ -686,6 +729,29 @@ void Motor::update(double dt,const Drive& drive){
         if(x.requestClimb){x.requestClimb=false;beginClimb(drive.heading);}
         x.step(drive);x.accumulator-=tick;
     }
+    x.show();
+}
+void Motor::setStrength(float newtons){
+    if(!(newtons>=0))throw std::invalid_argument("Invalid strength");
+    impl->strength=newtons;
+}
+void Motor::setAgentStrength(int id,float newtons){
+    if(!(newtons>=0))throw std::invalid_argument("Invalid strength");
+    impl->agents.at(size_t(id))->strength=newtons;
+}
+void Motor::shift(glm::vec3 by){
+    auto& x=*impl;
+    if(x.own)x.world->shift(by);
+    const auto move=[&](CharacterVirtual& pawn,Motion& p){
+        for(auto* at:{&p.feet,&p.ledge,&p.climbGoal,&p.climbStart,&p.climbBase})*at+=by;
+        pawn.SetPosition(j(p.feet));
+        pawn.RefreshContacts(x.scene.GetDefaultBroadPhaseLayerFilter(obstacles),x.scene.GetDefaultLayerFilter(obstacles),{},{},x.temp);
+    };
+    move(*x.pawn,x.state);
+    x.footing+=by.y;
+    x.show();
+    for(auto& a:x.agents)if(a){move(*a->pawn,a->state);x.show(a->outline,a->state.feet,1.7f*a->stature,0);}
+    for(auto& [key,parts]:x.regions)for(auto& part:parts)part.box.center+=by;
 }
 const Motion& Motor::state() const{return impl->state;}
 int Motor::addAgent(glm::vec3 feet,float facing,float stature){
@@ -699,26 +765,31 @@ int Motor::addAgent(glm::vec3 feet,float facing,float stature){
     settings.mEnhancedInternalEdgeRemoval=true;
     a->pawn=new CharacterVirtual(&settings,j(feet),Quat::sIdentity(),&x.scene);
     a->pawn->SetCharacterVsCharacterCollision(&x.crowd);
+    if(!x.own)a->pawn->SetListener(&x.handsOff);
     a->stature=stature;a->state.feet=feet;a->state.facing=facing;
-    a->pawn->RefreshContacts(x.scene.GetDefaultBroadPhaseLayerFilter(movable),x.scene.GetDefaultLayerFilter(movable),{},{},x.temp);
+    a->pawn->RefreshContacts(x.scene.GetDefaultBroadPhaseLayerFilter(obstacles),x.scene.GetDefaultLayerFilter(obstacles),{},{},x.temp);
     a->state.grounded=a->pawn->GetGroundState()==CharacterBase::EGroundState::OnGround;
     x.crowd.Add(a->pawn);
-    for(size_t i=0;i<x.agents.size();++i)if(!x.agents[i]){x.agents[i]=std::move(a);return int(i);}
-    x.agents.push_back(std::move(a));
-    return int(x.agents.size()-1);
+    size_t id=0;
+    while(id<x.agents.size()&&x.agents[id])++id;
+    x.show(a->outline,feet,1.7f*stature,physics::Walker+1+id);
+    if(id==x.agents.size())x.agents.push_back(std::move(a));
+    else x.agents[id]=std::move(a);
+    return int(id);
 }
 void Motor::removeAgent(int id){
     auto& x=*impl;
     if(id<0||size_t(id)>=x.agents.size()||!x.agents[size_t(id)])return;
     x.crowd.Remove(x.agents[size_t(id)]->pawn);
+    if(const int outline=x.agents[size_t(id)]->outline;outline>=0)x.stage.removeWalker(outline);
     x.agents[size_t(id)].reset();
 }
 void Motor::moveAgent(int id,double dt,glm::vec2 wanted,float facing){
     auto& x=*impl;
     auto& a=*x.agents.at(size_t(id));
     auto& p=a.state;
-    const auto broad=x.scene.GetDefaultBroadPhaseLayerFilter(movable);
-    const auto filter=x.scene.GetDefaultLayerFilter(movable);
+    const auto broad=x.scene.GetDefaultBroadPhaseLayerFilter(obstacles);
+    const auto filter=x.scene.GetDefaultLayerFilter(obstacles);
     a.accumulator+=std::clamp(dt,0.,.1);
     while(a.accumulator+1e-10>=tick){
         a.accumulator-=tick;
@@ -733,6 +804,7 @@ void Motor::moveAgent(int id,double dt,glm::vec2 wanted,float facing){
         stairs.mWalkStairsStepUp=Vec3(0,.325f,0);
         stairs.mStickToFloorStepDown=Vec3(0,-.345f,0);
         a.pawn->ExtendedUpdate(step,x.scene.GetGravity(),stairs,broad,filter,{},{},x.temp);
+        if(!x.own)lean(x.scene,*a.pawn,a.strength,a.stature,step);
         const auto next=g(a.pawn->GetPosition());
         p.velocity=(next-p.feet)/step;
         p.feet=next;
@@ -740,6 +812,7 @@ void Motor::moveAgent(int id,double dt,glm::vec2 wanted,float facing){
         p.speed=glm::length(glm::vec2(p.velocity.x,p.velocity.z));
         p.distance+=p.speed*step;
     }
+    x.show(a.outline,p.feet,1.7f*a.stature,0);
 }
 const Motion& Motor::agent(int id) const {return impl->agents.at(size_t(id))->state;}
 Sweep Motor::sweep(glm::vec3 from,glm::vec3 to,float r) const {return impl->sweep(from,to,r);}
@@ -757,7 +830,7 @@ unsigned Motor::impact(uint32_t key,glm::vec3 point,glm::vec3 direction,float re
         part.damage=std::min(1.f,part.damage+energy*weight*weight/b.toughness);
         if(part.damage<1)continue;
         part.loose=true;++count;
-        api.SetObjectLayer(part.id,movable);
+        api.SetObjectLayer(part.id,physics::layer::solid);
         api.SetMotionType(part.id,EMotionType::Dynamic,EActivation::Activate);
         // Off-centre impulses drive both translation and spin through the solver.
         api.AddImpulse(part.id,j(glm::normalize(direction)*std::min(26.f,energy*weight*.22f)),j(b.center+b.rotation*nearest));
