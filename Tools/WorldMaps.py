@@ -281,18 +281,23 @@ def compose(layer, features, title, path):
     pixel_metres = layer["pixel"] / 10.0
     y = 70 + h + 40
     for k, (name, color) in enumerate(REGIONS + [("水面", WATER)]):
-        x = margin + (k % 4) * 210
-        yy = y + (k // 4) * 30
+        x = margin + (k % 5) * 165
+        yy = y + (k // 5) * 30
         draw.rectangle([x, yy, x + 22, yy + 18], fill=color, outline=(40, 40, 40))
         draw.text((x + 30, yy - 2), name, fill=(20, 20, 20), font=small)
     x = margin + w + margin
     for k, (stop, color) in enumerate(ELEVATION[1:]):
         draw.rectangle([x + k * 70, y, x + k * 70 + 70, y + 18], fill=color)
         draw.text((x + k * 70, y + 22), f"{stop} 米", fill=(20, 20, 20), font=small)
-    for k, (name, mark, color) in enumerate(SETTLEMENTS):
-        xx, yy = x + k * 120, y + 56
+    xx, yy = x, y + 56
+    for name, mark, color in SETTLEMENTS + [("圈为范围", 0, None)]:
+        if color is None:
+            draw.ellipse([xx + 2, yy, xx + 20, yy + 18], outline=(30, 30, 30))
+            draw.text((xx + 26, yy - 2), name, fill=(20, 20, 20), font=small)
+            break
         draw.ellipse([xx + 11 - mark, yy + 9 - mark, xx + 11 + mark, yy + 9 + mark], fill=color, outline=(255, 255, 255))
-        draw.text((xx + 26, yy - 2), name + "（圈为范围）" * (k == 0), fill=(20, 20, 20), font=small)
+        draw.text((xx + 26, yy - 2), name, fill=(20, 20, 20), font=small)
+        xx += 26 + draw.textlength(name, font=small) + 24
     for k, (name, color, width) in enumerate(LINKS + [("桥", BRIDGE, 4), ("隧道", TUNNEL, 3), ("河流", RIVER, 2), ("涵洞（点）", CULVERT, 3)]):
         xx, yy = margin + 860 + (k % 3) * 120, y + (k // 3) * 30
         draw.line([(xx, yy + 9), (xx + 30, yy + 9)], fill=(90, 90, 90), width=width + 2)
