@@ -22,10 +22,6 @@ constexpr Rule rules[LinkKindCount] = {
 // water, so lines go round towns they do not serve.
 constexpr int64_t BypassCost = 40;
 
-// How deep below the ground the line may run before it is a tunnel, and how
-// high a bridge deck stands over the water.
-constexpr int32_t TunnelDepth = 1500, BridgeClearance = 300;
-
 } // namespace
 
 std::vector<LinkPoint> route(Generator& g, LinkKind kind, int64_t ax, int64_t az, int64_t bx, int64_t bz, uint64_t keyA, uint64_t keyB) {
@@ -188,9 +184,20 @@ std::vector<LinkPoint> smooth(Generator& g, LinkKind kind, std::vector<LinkPoint
     return dense;
 }
 
+uint8_t overWater(Generator& g, const LinkPoint& a, const LinkPoint& b) {
+    const int64_t dx = b.gx - a.gx, dz = b.gz - a.gz;
+    const int64_t span = int64_t(isqrt(uint64_t(dx * dx + dz * dz)));
+    bool wet = false, small = true;
+    for (int64_t t = 0; t <= span; t += 10 * Metre) {
+        const Sample s = g.sample(a.gx + dx * t / std::max<int64_t>(span, 1), a.gz + dz * t / std::max<int64_t>(span, 1));
+        wet = wet || s.water;
+        small = small && (!s.water || s.culvertable());
+    }
+    return !wet ? 0 : small ? Culvert : Bridge;
+}
+
 std::vector<LinkPoint> profile(Generator& g, LinkKind kind, std::vector<LinkPoint> points) {
     const int32_t grade = MaxGrade[int(kind)];
-    // Every 10 m along each stretch: water there makes it a bridge.
     std::vector<int32_t> ground(points.size()), level(points.size(), INT32_MIN);
     for (size_t i = 0; i < points.size(); ++i) {
         const Sample at = g.sample(points[i].gx, points[i].gz);
@@ -198,17 +205,7 @@ std::vector<LinkPoint> profile(Generator& g, LinkKind kind, std::vector<LinkPoin
         if (at.water) level[i] = at.level;
         points[i].flags &= Streets;
         if (i + 1 == points.size()) break;
-        if (points[i].flags) continue;
-        const int64_t dx = points[i + 1].gx - points[i].gx, dz = points[i + 1].gz - points[i].gz;
-        const int64_t span = int64_t(isqrt(uint64_t(dx * dx + dz * dz)));
-        // A stretch over a small stream only is a culvert; any bigger water makes it a bridge.
-        bool wet = false, small = true;
-        for (int64_t t = 0; t <= span; t += 10 * Metre) {
-            const Sample s = g.sample(points[i].gx + dx * t / std::max<int64_t>(span, 1), points[i].gz + dz * t / std::max<int64_t>(span, 1));
-            wet = wet || s.water;
-            small = small && (!s.water || s.culvertable());
-        }
-        if (wet) points[i].flags |= small ? Culvert : Bridge;
+        if (!points[i].flags) points[i].flags = overWater(g, points[i], points[i + 1]);
     }
     // The surface follows the ground as closely as the grade allows: a pass
     // each way clamps every point to its neighbour, which cuts hills and fills

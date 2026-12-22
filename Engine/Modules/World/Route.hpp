@@ -21,4 +21,12 @@ std::vector<LinkPoint> smooth(Generator&, LinkKind, std::vector<LinkPoint> path,
 // under high ground for a line of points. Stretches flagged Streets stay so.
 std::vector<LinkPoint> profile(Generator&, LinkKind, std::vector<LinkPoint> points);
 
+// How deep below the ground a line may run before it is a tunnel, and how
+// high a bridge deck stands over the water. Centimetres.
+inline constexpr int32_t TunnelDepth = 1500, BridgeClearance = 300;
+
+// Whether a straight stretch meets water: Culvert for a small stream only,
+// Bridge for any bigger water, 0 for none.
+uint8_t overWater(Generator&, const LinkPoint& a, const LinkPoint& b);
+
 } // namespace be::world

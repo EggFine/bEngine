@@ -69,7 +69,12 @@ bool features(Generator& g, const std::filesystem::path& file, int64_t cx, int64
         for (int64_t x = floorDiv(x0, RegionCell) - 1; x <= floorDiv(x1, RegionCell) + 1; ++x)
             for (const Link* l : g.links(x, z)) {
                 f << "link " << int(l->kind) << ' ' << l->points.size();
-                for (const LinkPoint& p : l->points) f << ' ' << p.gx << ' ' << p.gz << ' ' << int(p.flags);
+                for (size_t k = 0; k < l->points.size(); ++k) {
+                    // Close up, as it is laid at the junctions.
+                    LinkPoint p = l->points[k];
+                    if (urban && p.gx > x0 - 1000 && p.gx < x1 + 1000 && p.gz > z0 - 1000 && p.gz < z1 + 1000) p = g.laid(*l, k);
+                    f << ' ' << p.gx << ' ' << p.gz << ' ' << int(p.flags);
+                }
                 f << '\n';
             }
     std::vector<const Superblock*> areas;

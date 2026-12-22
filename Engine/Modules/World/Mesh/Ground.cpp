@@ -11,14 +11,20 @@ int cell(double v, double metres) { return std::clamp(int(std::floor(v / metres)
 
 // Pulls the ground to a road: level with it across its width and a little
 // beyond, then no steeper than two in three up or down from there. The limit
-// grows faster further out, so nothing is left to do at `Shoulder`.
-int32_t shaped(int32_t ground, const std::vector<Corridor>& road, int64_t gx, int64_t gz) {
+// grows faster further out, so nothing is left to do at `Shoulder`. At the
+// mouth of a tunnel the points up to `behind` it still lie at the road, or
+// the slope up to the hill would begin in front of the mouth.
+int32_t shaped(int32_t ground, const std::vector<Corridor>& road, int64_t gx, int64_t gz, int64_t behind) {
     int64_t nearest = INT64_MAX, height = 0;
     const Corridor* by = nullptr;
     for (const Corridor& c : road) {
         const int64_t dx = c.bx - c.ax, dz = c.bz - c.az;
         const int64_t run = ((gx - c.ax) * dx + (gz - c.az) * dz) * One / std::max<int64_t>(1, dx * dx + dz * dz);
-        if ((run < 0 && c.stopA) || (run > One && c.stopB)) continue;
+        if ((run < 0 && c.stopA) || (run > One && c.stopB)) {
+            const int64_t length = std::max<int64_t>(1, int64_t(isqrt(uint64_t(dx * dx + dz * dz))));
+            const int64_t past = (run < 0 ? -run : run - One) * length / One, aside = std::abs((gx - c.ax) * dz - (gz - c.az) * dx) / length;
+            if (past > behind || aside > c.half + behind) continue;
+        }
         const int64_t t = clampFixed(run, 0, One);
         const int64_t ex = c.ax + dx * t / One - gx, ez = c.az + dz * t / One - gz;
         const int64_t d2 = ex * ex + ez * ez;
@@ -84,7 +90,7 @@ Patch patch(Generator& world, Tile tile) {
             const Sample s = world.sample(x, z);
             int32_t h = s.height;
             p.still[Patch::index(i, j)] = s.still ? s.level : INT32_MIN;
-            for (const auto& road : p.features.corridors) h = shaped(h, road, x, z);
+            for (const auto& road : p.features.corridors) h = shaped(h, road, x, z, tile.level == 0 ? 29 : 0); // A grid cell corner to corner.
             p.heights[Patch::index(i, j)] = h;
         }
     sort(p);

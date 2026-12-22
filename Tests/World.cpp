@@ -289,6 +289,85 @@ void links() {
     }
 }
 
+// Roads as they are built. Where two meet or run together they agree on their
+// place and height, and a junction takes little more than a road's own grade.
+void junctions() {
+    Generator g(Seed);
+    // Points every quarter of a stretch, on open ground, against every other
+    // road whose carriageway overlaps there.
+    struct Tally { int64_t points = 0, off = 0; int32_t worst = 0; int64_t gx = 0, gz = 0; };
+    std::array<Tally, 2> tally; // As routed, as laid.
+    int64_t vertices = 0, moved = 0, lifted = 0, shared = 0, steeper = 0, stretches = 0;
+    std::array<int64_t, LinkKindCount> steepest{};
+    const auto point = [&](const Link& l, size_t i, bool laid) { return laid ? g.laid(l, i) : l.points[i]; };
+    for (int64_t z = -5; z <= 5; ++z)
+        for (int64_t x = -5; x <= 5; ++x)
+            for (const Link* l : g.links(x, z))
+                for (size_t i = 0; i + 1 < l->points.size(); ++i) {
+                    const LinkPoint &raw = l->points[i], p = g.laid(*l, i), q = g.laid(*l, i + 1);
+                    ++vertices, moved += p.gx != raw.gx || p.gz != raw.gz, lifted += p.height != raw.height, shared += (p.flags & Shared) != 0;
+                    check(length(raw, p) <= 320, "A road moves far to join another");
+                    if (!(p.flags & (Shared | Streets)) && length(p, q) >= 100) {
+                        const int64_t grade = std::abs(int64_t(q.height) - p.height) * 100 / length(p, q);
+                        ++stretches, steeper += grade > MaxGrade[int(l->kind)] + 5;
+                        steepest[size_t(l->kind)] = std::max(steepest[size_t(l->kind)], grade);
+                    }
+                    const auto others = g.linksNear(raw.gx - 1200, raw.gz - 1200, raw.gx + 1200, raw.gz + 1200);
+                    for (const bool laid : {false, true}) {
+                        const LinkPoint a = point(*l, i, laid), b = point(*l, i + 1, laid);
+                        if (a.flags & (Shared | Streets | Tunnel)) continue;
+                        for (int64_t t = 0; t < 4; ++t) {
+                            const int64_t px = a.gx + (b.gx - a.gx) * t / 4, pz = a.gz + (b.gz - a.gz) * t / 4, h = a.height + int64_t(b.height - a.height) * t / 4;
+                            ++tally[laid].points;
+                            for (const Link* o : others) {
+                                if (o == l) continue;
+                                const int64_t reach = (LinkWidth[int(l->kind)] + LinkWidth[int(o->kind)]) / 2;
+                                for (size_t k = 0; k + 1 < o->points.size(); ++k) {
+                                    if (std::abs(o->points[k].gx - px) > 1000 || std::abs(o->points[k].gz - pz) > 1000) continue;
+                                    const LinkPoint c = point(*o, k, laid), d = point(*o, k + 1, laid);
+                                    if (c.flags & (Shared | Streets | Tunnel)) continue;
+                                    const int64_t dx = d.gx - c.gx, dz = d.gz - c.gz, len2 = std::max<int64_t>(1, dx * dx + dz * dz);
+                                    const int64_t s = std::clamp<int64_t>(((px - c.gx) * dx + (pz - c.gz) * dz) * 65536 / len2, 0, 65536);
+                                    const int64_t ex = c.gx + dx * s / 65536 - px, ez = c.gz + dz * s / 65536 - pz;
+                                    if (ex * ex + ez * ez > reach * reach) continue;
+                                    const int32_t off = int32_t(std::abs(c.height + int64_t(d.height - c.height) * s / 65536 - h));
+                                    Tally& n = tally[laid];
+                                    n.off += off > 150;
+                                    if (off > n.worst) n.worst = off, n.gx = px, n.gz = pz;
+                                }
+                            }
+                        }
+                    }
+                }
+    std::printf("Junctions: of %lld vertices %lld move onto another road and %lld change height; %lld stretches are shared\n", (long long)vertices, (long long)moved,
+                (long long)lifted, (long long)shared);
+    std::printf("Overlapping roads more than 1.5 m apart in height: %lld of %lld points as routed (at most %.2f m), %lld of %lld as laid (at most %.2f m, at %lld %lld)\n",
+                (long long)tally[0].off, (long long)tally[0].points, tally[0].worst / 100.0, (long long)tally[1].off, (long long)tally[1].points, tally[1].worst / 100.0,
+                (long long)tally[1].gx, (long long)tally[1].gz);
+    std::printf("Steepest as laid: highways %lld, rural roads %lld, railways %lld per mille; %lld of %lld stretches over their own limit\n", (long long)steepest[0],
+                (long long)steepest[1], (long long)steepest[2], (long long)steeper, (long long)stretches);
+    // A stretch is laid the same by a generator that knows nothing else.
+    be::det::Rng rng(be::det::child(Seed, 9));
+    int64_t alone = 0;
+    for (int n = 0; n < 40 && alone < 200; ++n) {
+        const ChunkPos c{rng.range(-250, 250), rng.range(-250, 250)};
+        const auto near = g.links(c);
+        if (near.empty()) continue;
+        Generator fresh(Seed);
+        const auto again = fresh.links(c);
+        check(near.size() == again.size(), "A chunk has different links alone");
+        const WorldPos at{c, {}};
+        for (size_t k = 0; k < near.size(); ++k)
+            for (size_t i = near[k]->points.size(); i-- > 0;) {
+                const LinkPoint& p = near[k]->points[i];
+                if (std::abs(p.gx - at.gx()) > 2000 || std::abs(p.gz - at.gz()) > 2000) continue;
+                ++alone;
+                check(g.laid(*near[k], i) == fresh.laid(*again[k], i), "A road is laid differently alone");
+            }
+    }
+    check(alone > 50, "Too few roads to compare");
+}
+
 void rivers() {
     Generator g(Seed);
     // Every segment leaving a node of a 64 km square.
@@ -737,12 +816,16 @@ void determinism() {
             }
     for (int64_t z = -1; z <= 1; ++z)
         for (int64_t x = -1; x <= 1; ++x)
-            for (const Link* l : g.links(x * 311, z * 173))
-                for (const LinkPoint& p : l->points) {
+            for (const Link* l : g.links(x * 311, z * 173)) {
+                const auto add = [&](const LinkPoint& p) {
                     d.add(uint64_t(p.gx) ^ uint64_t(l->kind) << 60);
                     d.add(uint64_t(p.gz) ^ uint64_t(p.flags) << 56);
                     d.add(uint64_t(uint32_t(p.height)));
-                }
+                };
+                for (const LinkPoint& p : l->points) add(p);
+                // As laid near its first end, where roads meet.
+                for (size_t k = 0; k < std::min<size_t>(l->points.size(), 40); ++k) add(g.laid(*l, k));
+            }
     for (const RiverSegment& r : g.rivers(-40, 25, -20, 45)) {
         d.add(uint64_t(r.ax) ^ uint64_t(r.levelA) << 40);
         d.add(uint64_t(r.bz) ^ uint64_t(r.flow) << 40 ^ uint64_t(r.mouth) << 60);
@@ -765,7 +848,7 @@ void determinism() {
     check(cityPlots.value != 0 && suburbPlots.value != 0, "The plots of cities and suburbs were not looked at");
     d.add(cityPlots.value), d.add(suburbPlots.value);
     std::printf("Layout digest %016llx\n", (unsigned long long)d.value);
-    check(d.value == 0xf590e2bafa3ff193ull, "The layout digest changed: raise GeneratorVersion and update the expected value");
+    check(d.value == 0x4cef0fbeee37f19eull, "The layout digest changed: raise GeneratorVersion and update the expected value");
 }
 
 void timing() {
@@ -818,6 +901,7 @@ int main() {
         timed("settlements", settlements);
         timed("rivers", rivers);
         timed("links", links);
+        timed("junctions", junctions);
         timed("urban", urban);
         timed("suburbs", suburbs);
         timed("villages", villages);

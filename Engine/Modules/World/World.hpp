@@ -20,7 +20,7 @@ namespace be::world {
 
 // Raised whenever the same seed would generate a different world. Saved
 // worlds store changes against generated content and depend on it.
-inline constexpr uint32_t GeneratorVersion = 22;
+inline constexpr uint32_t GeneratorVersion = 23;
 uint32_t generatorVersion();
 
 // Values are only ever added at the end: saves and maps store them.
@@ -115,12 +115,13 @@ struct Settlement {
 enum class LinkKind : uint8_t { Highway, Rural, Rail };
 inline constexpr int LinkKindCount = 3;
 
-enum LinkFlag : uint8_t { Bridge = 1, Tunnel = 2, Culvert = 4, Streets = 8 };
+enum LinkFlag : uint8_t { Bridge = 1, Tunnel = 2, Culvert = 4, Streets = 8, Shared = 16 };
 
 // A vertex of a link. The flags describe the stretch from this point to the
 // next: a bridge where it crosses water, a culvert where it crosses only a
 // small stream, a tunnel where the line runs deep under the ground, and
 // streets where it passes through a town, which has no road of its own there.
+// `Shared` is only found on roads as laid: there a bigger road carries it.
 struct LinkPoint {
     int64_t gx = 0, gz = 0;
     int32_t height = 0; // Centimetres: the road or track surface, after cuts and fills.
@@ -135,6 +136,10 @@ struct Link {
     int64_t minX = 0, minZ = 0, maxX = 0, maxZ = 0; // Bounding box of the points.
     friend bool operator==(const Link&, const Link&) = default;
 };
+
+// Road widths by kind of link, decimetres: two lanes with hard shoulders, a
+// concrete country road, a single track.
+inline constexpr int32_t LinkWidth[LinkKindCount] = {120, 60, 60};
 
 // Steepest grade each kind of link may have, in parts per thousand.
 inline constexpr int32_t MaxGrade[LinkKindCount] = {60, 90, 25};
@@ -177,6 +182,14 @@ public:
     std::vector<const Link*> links(ChunkPos);
     // Links whose bounding box touches a rectangle of decimetres.
     std::vector<const Link*> linksNear(int64_t x0, int64_t z0, int64_t x1, int64_t z1);
+    // Vertex i of a link as it is built, and the stretch from there to the
+    // next. The points of a link are its own route and grade; where links run
+    // together or cross, the lesser one joins the bigger one, and those are
+    // the places and heights to build on. The link must be one of this
+    // generator's own. Neighbouring stretches flagged Shared need no road.
+    LinkPoint laid(const Link&, size_t i);
+    // Which of two different links the other one gives way to.
+    static bool leads(const Link& a, const Link& b);
     // River segments leaving lattice nodes in [x0, x1] by [z0, z1], river cell units.
     std::vector<RiverSegment> rivers(int64_t x0, int64_t z0, int64_t x1, int64_t z1);
     // The centre line of a river segment: five points, ends on the nodes.
@@ -338,6 +351,27 @@ private:
     // Settlements within 10 km that a road links to this one.
     std::vector<Node> partners(const Settlement&);
     const Link& routed(const Pair&);
+
+    // Junctions of links, see Junctions.cpp. A leg is the stretch of a link
+    // from vertex i to the next.
+    struct Leg { const Link* link; size_t i; };
+    struct Touch { Leg leg; int64_t t, gx, gz, off; }; // t along the leg, fixed point.
+    struct Join { const Link* by = nullptr; int64_t gx = 0, gz = 0; int32_t height = 0; bool under = false; };
+    struct Laying {
+        std::vector<int64_t> along; // Decimetres from the start to each vertex.
+        std::vector<Join> joins;
+        std::vector<LinkPoint> points;
+        std::vector<uint8_t> known; // 1 the join, 2 the height, 4 the flags.
+    };
+    Laying& laying(const Link&);
+    const std::vector<Leg>& legsNear(int64_t gx, int64_t gz);
+    bool meets(const Link&, size_t k, const Leg&, Touch&);
+    bool meets(const Link&, size_t k, const Link& other, Touch&);
+    bool passes(const Link&, size_t k, const Touch&);
+    int32_t heightAt(const Touch&);
+    const Join& join(const Link&, size_t k);
+    int32_t laidHeight(const Link&, size_t i);
+    uint8_t laidFlags(const Link&, size_t i);
     std::vector<LinkPoint> throughTowns(const std::vector<LinkPoint>&, uint64_t from, uint64_t to);
 
     uint64_t seed_;
@@ -345,6 +379,8 @@ private:
     std::unordered_map<uint64_t, std::vector<Settlement>> settlements_;
     std::unordered_map<uint64_t, std::vector<Pair>> pairs_;
     std::unordered_map<uint64_t, Link> routes_; // Element references stay valid as it grows.
+    std::unordered_map<const Link*, Laying> laid_;
+    std::unordered_map<uint64_t, std::vector<Leg>> legs_;
     std::unordered_map<uint64_t, int32_t> reliefs_;
     std::unordered_map<uint64_t, std::vector<int32_t>> flows_;
     std::unordered_map<uint64_t, RiverInfo> riverInfo_;

@@ -2,15 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
-#include <tuple>
+#include <iterator>
 #include <utility>
 
 namespace be::world::mesh {
 namespace {
 
-// Road widths by kind of link, decimetres: two lanes with hard shoulders, a
-// concrete country road, a single track.
-constexpr int32_t LinkWidth[LinkKindCount] = {120, 60, 60};
 constexpr Surface LinkSurface[LinkKindCount] = {Surface::Asphalt, Surface::Lane, Surface::Ballast};
 constexpr double Kerb = 0.12;
 
@@ -27,25 +24,31 @@ struct Box {
 
 glm::dvec2 left(glm::dvec2 d) { return {-d.y, d.x}; }
 
-void addLink(const Box& box, const Link& l, Features& out, std::vector<Area>& roads) {
+void addLink(Generator& world, const Box& box, const Link& l, Features& out, std::vector<Area>& roads) {
     const size_t n = l.points.size();
+    constexpr int64_t Moved = 400; // More than a vertex moves to join another road.
     const int32_t half = LinkWidth[int(l.kind)] / 2;
     const Surface surface = LinkSurface[int(l.kind)];
     const double wide = double(half) / 10;
     const auto direction = [&](size_t from, size_t to, glm::dvec2 otherwise) {
-        const glm::dvec2 d = box.at(l.points[to].gx, l.points[to].gz) - box.at(l.points[from].gx, l.points[from].gz);
+        const LinkPoint a = world.laid(l, from), b = world.laid(l, to);
+        const glm::dvec2 d = box.at(b.gx, b.gz) - box.at(a.gx, a.gz);
         return glm::length(d) > 0.05 ? glm::normalize(d) : otherwise;
     };
     std::vector<Corridor> stretches;
     double run = 0;
     for (size_t i = 0; i + 1 < n; ++i) {
-        const LinkPoint &a = l.points[i], &b = l.points[i + 1];
+        const LinkPoint &ra = l.points[i], &rb = l.points[i + 1];
+        const double start = run;
+        run += glm::length(box.at(rb.gx, rb.gz) - box.at(ra.gx, ra.gz));
+        if (!box.near(ra.gx, ra.gz, rb.gx, rb.gz, half + Moved)) continue;
+        const LinkPoint a = world.laid(l, i), b = world.laid(l, i + 1);
         const glm::dvec2 pa = box.at(a.gx, a.gz), pb = box.at(b.gx, b.gz);
-        const double length = glm::length(pb - pa), start = run;
-        run += length;
-        if (length < 0.05 || (a.flags & (Tunnel | Streets)) || !box.near(a.gx, a.gz, b.gx, b.gz, half)) continue;
+        const double length = glm::length(pb - pa);
+        if (length < 0.05 || (a.flags & (Tunnel | Streets | Shared)) || !box.near(a.gx, a.gz, b.gx, b.gz, half)) continue;
         const bool bridge = a.flags & Bridge;
-        const bool before = i > 0 && (l.points[i - 1].flags & Tunnel), after = i + 2 < n && (b.flags & Tunnel);
+        const uint8_t last = i > 0 ? world.laid(l, i - 1).flags : 0;
+        const bool before = last & Tunnel, after = i + 2 < n && (b.flags & Tunnel);
         stretches.push_back({a.gx, a.gz, b.gx, b.gz, a.height, b.height, half, !bridge, before, after});
         const double climb = double(b.height - a.height) / 100 / length;
         if (before) out.portals.push_back({pa, (pa - pb) / length, wide, double(a.height) / 100, -climb, surface});
@@ -54,10 +57,11 @@ void addLink(const Box& box, const Link& l, Features& out, std::vector<Area>& ro
             out.decks.push_back({pa, pb, wide + 0.3, double(a.height) / 100, double(b.height) / 100, surface});
             continue;
         }
-        // Mitred at both ends, so stretches share an edge round a bend.
+        // Mitred at both ends, so stretches share an edge round a bend. Where
+        // it leaves another road or meets a tunnel it is cut off square.
         const glm::dvec2 d = (pb - pa) / length;
         const auto corner = [&](size_t k) {
-            const glm::dvec2 m = (k > 0 ? direction(k - 1, k, d) : d) + (k + 1 < n ? direction(k, k + 1, d) : d);
+            const glm::dvec2 m = (k > 0 && !(k == i && (last & (Shared | Tunnel))) ? direction(k - 1, k, d) : d) + (k + 1 < n && !(k > i && (b.flags & (Shared | Tunnel))) ? direction(k, k + 1, d) : d);
             const glm::dvec2 across = glm::length(m) > 0.5 ? left(glm::normalize(m)) : left(d);
             return across * (wide / std::max(0.5, glm::dot(across, left(d))));
         };
@@ -188,12 +192,16 @@ Features gather(Generator& world, int64_t x0, int64_t z0, int64_t x1, int64_t z1
     // Roads between settlements, ordered by what they are and not by where
     // the tile lies: where two shape the same ground the later one wins, and
     // every tile must agree. The biggest roads come last.
-    std::vector<const Link*> links = world.linksNear(x0 - reach - 100, z0 - reach - 100, x1 + reach + 100, z1 + reach + 100);
-    constexpr int Rank[LinkKindCount] = {2, 0, 1};
-    std::ranges::sort(links, {}, [&](const Link* l) { return std::tuple(Rank[int(l->kind)], l->from, l->to); });
+    std::vector<const Link*> links = world.linksNear(x0 - reach - 400, z0 - reach - 400, x1 + reach + 400, z1 + reach + 400);
+    std::ranges::sort(links, [](const Link* a, const Link* b) { return Generator::leads(*b, *a); });
     std::vector<Area> roads, carriageways, lanes, pavements, water;
     addRivers(world, box, level, out, water);
-    for (const Link* l : links) addLink(box, *l, out, roads);
+    std::vector<std::vector<Area>> drawn(links.size());
+    for (size_t k = 0; k < links.size(); ++k) addLink(world, box, *links[k], out, drawn[k]);
+    // The bigger road runs on over the end of the smaller, and both over rails.
+    for (const LinkKind kind : {LinkKind::Highway, LinkKind::Rural, LinkKind::Rail})
+        for (size_t k = links.size(); k-- > 0;)
+            if (links[k]->kind == kind) std::ranges::move(drawn[k], std::back_inserter(roads));
 
     // Streets of towns and villages.
     std::vector<const Superblock*> places;

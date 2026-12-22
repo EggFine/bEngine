@@ -13,15 +13,16 @@ constexpr int64_t RoadClearance = 60;              // From a road's centre line 
 
 struct Frame { int64_t x, z, ux, uz; }; // Origin and unit direction (Unit long).
 
-// Whether a link passes within `clear` of a plot rectangle.
-bool crosses(const Plot& p, const Link& l, int64_t clear) {
-    const int64_t reach = (p.width + p.depth) / 2 + clear;
+// Whether a link as it is laid passes within `clear` of a plot rectangle.
+bool crosses(Generator& g, const Plot& p, const Link& l, int64_t clear) {
+    const int64_t reach = (p.width + p.depth) / 2 + clear + 400; // It may move that far to join another road.
     for (size_t i = 0; i + 1 < l.points.size(); ++i) {
-        const LinkPoint &a = l.points[i], &b = l.points[i + 1];
-        if (a.flags & Streets) continue;
-        if (std::max(a.gx, b.gx) < p.gx - reach || std::min(a.gx, b.gx) > p.gx + reach ||
-            std::max(a.gz, b.gz) < p.gz - reach || std::min(a.gz, b.gz) > p.gz + reach)
+        const LinkPoint &ra = l.points[i], &rb = l.points[i + 1];
+        if (ra.flags & Streets) continue;
+        if (std::max(ra.gx, rb.gx) < p.gx - reach || std::min(ra.gx, rb.gx) > p.gx + reach ||
+            std::max(ra.gz, rb.gz) < p.gz - reach || std::min(ra.gz, rb.gz) > p.gz + reach)
             continue;
+        const LinkPoint a = g.laid(l, i), b = g.laid(l, i + 1);
         const int64_t dx = b.gx - a.gx, dz = b.gz - a.gz;
         const int64_t run = std::max<int64_t>(1, int64_t(isqrt(uint64_t(dx * dx + dz * dz))));
         for (int64_t t = 0; t <= run; t += 20) {
@@ -150,7 +151,7 @@ const Superblock& Generator::village(const Settlement& v) {
     const uint64_t block = det::child(det::child(seed_, Layout + 1), key);
     // Houses stand clear of the country roads and of water and steep ground.
     for (Plot& p : plots) {
-        if (std::ranges::any_of(roads, [&](const Link* l) { return crosses(p, *l, RoadClearance); }) || !plotFits(p) || !terraced(p) || !plotFits(p)) continue;
+        if (std::ranges::any_of(roads, [&](const Link* l) { return crosses(*this, p, *l, RoadClearance); }) || !plotFits(p) || !terraced(p) || !plotFits(p)) continue;
         p.seed = rng.next();
         p.block = block;
         out.plots.push_back(p);

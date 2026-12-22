@@ -66,7 +66,7 @@ std::shared_ptr<const Patch> Mesher::ground(ChunkPos c) {
     // The mouth of a tunnel is roofed over, and the ground kept out of it.
     for (size_t k = 0; k < p->features.portals.size(); ++k) {
         const Portal& t = p->features.portals[k];
-        const glm::dvec2 side = glm::dvec2(-t.in.y, t.in.x) * (t.half + PortalGap), back = t.in * PortalDepth;
+        const glm::dvec2 side = glm::dvec2(-t.in.y, t.in.x) * (t.half + PortalRoof), back = t.in * PortalDepth;
         Area a;
         a.ring = {t.at + side, t.at - side, t.at - side + back, t.at + side + back};
         a.low = a.high = a.ring.front();

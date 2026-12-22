@@ -168,15 +168,16 @@ void shape(Generator& g) {
 void roads(Generator& g) {
     Mesher m(g);
     double worst = 0, tilt = 0, sunk = -100;
-    int64_t besides = 0;
+    double bump = 0;
+    int64_t besides = 0, rough = 0, bumpX = 0, bumpZ = 0;
     int64_t points = 0, decks = 0;
     for (int64_t cell = 0; cell < 25; ++cell)
         for (const Link* l : g.links(cell % 5 - 2, cell / 5 - 2)) {
             // The ends run into towns and villages, where streets decide.
             for (size_t i = 8; i + 9 < l->points.size(); ++i) {
-                const LinkPoint &a = l->points[i], &b = l->points[i + 1];
-                if ((a.flags | l->points[i - 1].flags | b.flags) & (Tunnel | Streets)) continue;
-                if (!(a.flags & Bridge) && i % 5) continue;
+                if (!(l->points[i].flags & Bridge) && i % 5) continue;
+                const LinkPoint a = g.laid(*l, i), b = g.laid(*l, i + 1);
+                if ((a.flags & Shared) || ((a.flags | g.laid(*l, i - 1).flags | b.flags) & (Tunnel | Streets))) continue;
                 const glm::dvec2 d = glm::normalize(glm::dvec2(double(b.gx - a.gx), double(b.gz - a.gz)));
                 const int64_t x = (a.gx + b.gx) / 2, z = (a.gz + b.gz) / 2;
                 const double middle = double(a.height + b.height) / 200;
@@ -193,12 +194,15 @@ void roads(Generator& g) {
                 const double w = l->kind == LinkKind::Highway ? 5.5 : 2.5;
                 const float here = m.height(at), left = m.height(WorldPos::at(x - int64_t(d.y * w * 10), z + int64_t(d.x * w * 10))),
                             right = m.height(WorldPos::at(x + int64_t(d.y * w * 10), z - int64_t(d.x * w * 10)));
-                // Where two roads run side by side the bigger one shapes the ground.
+                // Near a junction the bigger road shapes the ground of both.
                 const bool beside = std::ranges::any_of(g.linksNear(x - 500, z - 500, x + 500, z + 500), [&](const Link* o) {
                     return o != l && std::ranges::any_of(o->points, [&](const LinkPoint& q) { return std::abs(q.gx - x) < 500 && std::abs(q.gz - z) < 500; });
                 });
                 if (beside) {
                     ++besides;
+                    const double off = std::abs(here - middle);
+                    rough += off > 0.6;
+                    if (off > bump) bump = off, bumpX = x, bumpZ = z;
                     continue;
                 }
                 ++points;
@@ -206,8 +210,10 @@ void roads(Generator& g) {
                 tilt = std::max(tilt, double(std::abs(left - right)));
             }
         }
-    std::printf("Roads: %lld points (%lld more beside another road), at most %.2f m off their height and %.2f m between their edges; %lld decks, the lowest %.2f m over the water\n",
-                (long long)points, (long long)besides, worst, tilt, (long long)decks, -sunk);
+    std::printf("Roads: %lld points, at most %.2f m off their height and %.2f m between their edges; %lld decks, the lowest %.2f m over the water\n",
+                (long long)points, worst, tilt, (long long)decks, -sunk);
+    std::printf("Beside another road: %lld points, %lld more than 0.6 m off their height, at most %.2f m at %lld %lld\n", (long long)besides, (long long)rough, bump,
+                (long long)bumpX, (long long)bumpZ);
     check(points > 200 && decks > 3, "Too few roads to tell");
     check(worst < 0.6 && tilt < 0.6, "A road hangs in the air or lies in the ground");
     check(sunk < 0, "A bridge lies under water");
@@ -355,37 +361,33 @@ void walls(Generator& g) {
 // hill stands over it.
 void tunnels(Generator& g) {
     Mesher m(g);
-    int64_t mouths = 0, besides = 0;
-    double gap = 0;
-    for (int64_t cell = 0; cell < 225 && mouths < 12; ++cell)
+    int64_t mouths = 0, besides = 0, blocked = 0;
+    double most = 0, step = 0;
+    for (int64_t cell = 0; cell < 225 && mouths < 40; ++cell)
         for (const Link* l : g.links(cell % 15 - 7, cell / 15 - 7))
             for (size_t i = 1; i + 1 < l->points.size(); ++i) {
-                const bool in = l->points[i].flags & Tunnel, was = l->points[i - 1].flags & Tunnel;
-                if (in == was || ((in ? l->points[i - 1] : l->points[i]).flags & (Bridge | Streets))) continue;
-                const LinkPoint &at = l->points[i], &road = l->points[in ? i - 1 : i + 1];
+                const LinkPoint before = g.laid(*l, i - 1), at = g.laid(*l, i);
+                const bool in = at.flags & Tunnel, was = before.flags & Tunnel;
+                // On a shared stretch the mouth is the other road's.
+                if (in == was || ((in ? before : at).flags & (Bridge | Streets)) || (before.flags & at.flags & Shared)) continue;
+                check(!((in ? before : at).flags & Shared), "A road leaves another by a tunnel in the open");
+                const LinkPoint road = in ? before : g.laid(*l, i + 1);
                 const TileMesh t = m.build(WorldPos::at(at.gx, at.gz).chunk);
-                // Half way back to the last open point the ground is the road.
-                const WorldPos out = WorldPos::at(at.gx + (road.gx - at.gx) / 4, at.gz + (road.gz - at.gz) / 4);
-                // Where a bigger road runs beside it, that one shapes the ground.
-                const bool beside = std::ranges::any_of(g.linksNear(at.gx - 600, at.gz - 600, at.gx + 600, at.gz + 600), [&](const Link* o) {
+                besides += std::ranges::any_of(g.linksNear(at.gx - 600, at.gz - 600, at.gx + 600, at.gz + 600), [&](const Link* o) {
                     return o != l && std::ranges::any_of(o->points, [&](const LinkPoint& q) { return std::abs(q.gx - at.gx) < 600 && std::abs(q.gz - at.gz) < 600; });
                 });
-                if (beside) {
-                    ++besides;
-                    // Metre by metre over the last 20 m to the mouth.
-                    const double dx = double(road.gx - at.gx), dz = double(road.gz - at.gz), span = std::hypot(dx, dz);
-                    double off = 0, rise = 0, front = 0, last = 0;
-                    for (int k = 1; k <= 20 && k * 10 < span; ++k) {
-                        const double u = k * 10 / span, ground = m.height(WorldPos::at(at.gx + std::llround(dx * u), at.gz + std::llround(dz * u)));
-                        const double wanted = (at.height + (road.height - at.height) * u) / 100;
-                        if (k == 1) front = ground - wanted;
-                        else rise = std::max(rise, std::abs(ground - last));
-                        off = std::max(off, std::abs(ground - wanted)), last = ground;
-                    }
-                    std::printf("Mouth beside a road at %lld %lld: 1 m in front the ground is %.2f m off, at most %.2f m within 20 m, at most %.2f m from one metre to the next\n", (long long)at.gx,
-                                (long long)at.gz, front, off, rise);
+                // Metre by metre over the last 20 m to the mouth the ground is
+                // the road, whatever other roads run there.
+                const double dx = double(road.gx - at.gx), dz = double(road.gz - at.gz), span = std::hypot(dx, dz);
+                double off = 0, last = 0;
+                for (int k = 1; k <= 20 && k * 10 < span; ++k) {
+                    const double u = k * 10 / span, ground = m.height(WorldPos::at(at.gx + std::llround(dx * u), at.gz + std::llround(dz * u)));
+                    off = std::max(off, std::abs(ground - (at.height + (road.height - at.height) * u) / 100));
+                    if (k > 1) step = std::max(step, std::abs(ground - last));
+                    last = ground;
                 }
-                else gap = std::max(gap, std::abs(double(m.height(out)) - (at.height * 0.75 + road.height * 0.25) / 100));
+                if (off >= 0.6) ++blocked, std::printf("Blocked mouth at %lld %lld: the ground is %.2f m off the road\n", (long long)at.gx, (long long)at.gz, off);
+                most = std::max(most, off);
                 int64_t walls = 0;
                 const glm::vec3 centre(float(at.gx - int64_t(t.tile.x) * ChunkSize) / 10, float(at.height) / 100 + 3, -float(at.gz - int64_t(t.tile.z) * ChunkSize) / 10);
                 for (const Range& r : t.ranges)
@@ -394,9 +396,10 @@ void tunnels(Generator& g) {
                 check(walls >= 30, "A tunnel has no mouth");
                 ++mouths;
             }
-    std::printf("Tunnels: %lld mouths (%lld beside another road), the road at most %.2f m off in front of them\n", (long long)mouths, (long long)besides, gap);
-    check(mouths - besides > 3, "Too few tunnels to tell");
-    check(gap < 0.6, "The ground blocks the way into a tunnel");
+    std::printf("Tunnels: %lld mouths (%lld beside another road), in the 20 m before them the road at most %.2f m off and %.2f m from one metre to the next; %lld blocked\n",
+                (long long)mouths, (long long)besides, most, step, (long long)blocked);
+    check(mouths > 10 && besides > 0, "Too few tunnels to tell");
+    check(blocked == 0, "The ground blocks the way into a tunnel");
 }
 
 // The water surface over a point of a level 0 tile; the highest if several.
