@@ -19,6 +19,15 @@ glm::vec2 phaseWind(glm::dvec2 p){
     // The shader noise repeats at the same world-space period.
     return {float(wrap(p.x,65536.)),float(wrap(p.y,65536.))};
 }
+// A thin film on glass reaches capacity quickly. Soil and masonry take
+// longer to soak through. Drainage is independent of the colour of the road.
+glm::vec4 response(glm::vec4 dose){
+    constexpr glm::vec4 gain{6.f,3.35f,2.3f,2.05f};
+    return glm::clamp((1.f-glm::exp(-dose*gain))/(1.f-glm::exp(-gain)),0.f,1.f);
+}
+WeatherSample sampled(Weather w,glm::dvec2 position,glm::vec4 water){
+    return {w,phaseWind(position),std::max({water.x,water.y,water.z,water.w}),water};
+}
 }
 WeatherCycle::WeatherCycle(std::vector<WeatherKey> sequence,float dryingSeconds):
     keys(std::move(sequence)),drying(dryingSeconds){
@@ -59,18 +68,27 @@ WeatherSample WeatherCycle::sample(double time) const{
     if(!std::isfinite(time))throw std::invalid_argument("Invalid weather time");
     auto displacement=drift*std::floor(time/period);
     auto state=evaluate(wrap(time,period),&displacement);
-    // Rain fills depressions quickly. Residual water evaporates gradually.
-    float water=state.rain;
-    for(int i=1;i<=16&&drying>0;++i){
-        const float age=i*(1.f/16);
-        auto old=evaluate(wrap(time-age*drying,period),nullptr);
-        water=std::max(water,old.rain*(1.f-age*age));
+    if(drying==0)return sampled(state,displacement,response(glm::vec4(state.rain)));
+    // Integrate a finite rain history at the requested time, including the
+    // preceding cycle. Quadratic spacing resolves the onset of short showers.
+    constexpr glm::vec4 lifetime{.245f,.80f,1.f,.64f};
+    constexpr int samples=48;
+    glm::vec4 dose(0),weight(0);
+    float previous=0;
+    for(int i=1;i<=samples;++i){
+        const float u=float(i)/samples,next=u*u,age=.5f*(previous+next);
+        const auto falloff=glm::max(glm::vec4(0),1.f-age/lifetime);
+        const auto w=falloff*falloff*(next-previous);
+        const auto then=evaluate(wrap(time-double(age)*drying,period),nullptr);
+        dose+=then.rain*w;
+        weight+=w;
+        previous=next;
     }
-    return {state,phaseWind(displacement),std::sqrt(water)};
+    return sampled(state,displacement,response(dose/weight));
 }
 WeatherSample WeatherCycle::fixed(Weather w,double seconds){
     validate(w);
     if(!std::isfinite(seconds))throw std::invalid_argument("Invalid weather time");
-    return {w,phaseWind(glm::dvec2(w.wind)*seconds),std::sqrt(w.rain)};
+    return sampled(w,glm::dvec2(w.wind)*seconds,response(glm::vec4(w.rain)));
 }
 }

@@ -18,6 +18,7 @@ add_library(bEngineBuildingKit STATIC EXCLUDE_FROM_ALL
     Signs.cpp
     WallPosters.cpp
     Ivy.cpp
+    Fronts.cpp
     Cabinets.cpp
     Comforts.cpp
     Workplaces.cpp

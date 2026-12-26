@@ -41,7 +41,11 @@ float3 skyIrradiance(){
     float storm=lighting.climate.z;
     float cloud=smoothstep(.5,1.,lighting.climate.x);
     float3 light=lerp(float3(.344,.482,.668),float3(.494,.56,.612),cloud);
-    light*=1.-.54*storm;
+    // A deep, rain-bearing cloud deck diffuses light even after the
+    // direct beam has gone. Preserve the cooler horizon in wet shadows.
+    float deck=cloud*smoothstep(.73,1.58,lighting.climate.y);
+    light=lerp(light,float3(.418,.491,.571),deck*.77);
+    light*=1.-.42*storm;
     // Even under a golden horizon the zenith still illuminates shadows
     // with cooler light. Irradiance falls before the solar disc sets.
     float altitude=smoothstep(-.025,.45,lighting.sunBody.y);
@@ -152,7 +156,7 @@ float3 diffuseEnvironment(float3 p,float3 n,float3 sunAtReceiver){
     // Use separate upper and lower hemispheres. A wall catches diffuse
     // skylight and some sunlight returned by the street. Ceilings do not
     // face the open sky. Baked areas already include their own bounce.
-    float3 ground=sky*float3(.18,.155,.125);
+    float3 ground=sky*lerp(float3(.18,.155,.125),float3(.119,.117,.115),lighting.surfaceWater.w);
     if(lighting.gridSize.w<.5)
         ground+=sunAtReceiver*max(0.,lighting.sun.y)*float3(.044,.036,.028);
     float3 hemi=lerp(ground,sky,up);

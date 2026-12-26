@@ -7,6 +7,19 @@
 
 namespace be {
 
+// Highest rain blocker per column in the local frame of a building. Keep
+// courtyards open, even when the surrounding rooms share a single draw.
+struct RainRoof {
+    struct Slab { glm::vec2 low,high; float height; };
+    RainRoof() = default;
+    explicit RainRoof(std::span<const Slab>);
+    bool sheltered(glm::vec3 local) const;
+    glm::vec2 low{};
+    glm::uvec2 size{};
+    float step=.25f;
+    std::vector<float> heights;
+};
+
 // How much of the sky's light reaches points inside a building, for
 // Renderer::addRooms. Shaders look it up by position (Rooms.slang), so walls,
 // furniture and people in a room all darken alike, and nothing has to be baked
@@ -47,6 +60,9 @@ struct RoomLight {
     // last the top of the highest. The frame stands at `origin`, turned about +Y
     // by an angle given as its cosine and sine. Any thread may make one.
     RoomLight(glm::vec3 origin, glm::vec2 turn, std::span<const float> floors, std::span<const Room> rooms);
+    void addRoof(const RainRoof&);
+    uint32_t roofOffset{};
+    float roofMargin{};
 
     [[nodiscard]] bool empty() const { return words.empty(); }
     glm::vec3 origin{};

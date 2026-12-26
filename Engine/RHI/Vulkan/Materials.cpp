@@ -38,6 +38,7 @@ struct Lighting {
     std::array<glm::mat4,2> nearMatrix{glm::mat4(1),glm::mat4(1)},middleMatrix{glm::mat4(1),glm::mat4(1)};
     glm::vec4 cascades{};
     glm::mat4 spotMatrix{1};
+    glm::vec4 surfaceWater{};
     std::array<glm::mat4,64> pose{};
     std::array<glm::mat4,64> previousPose{};
     DeformationPalette deformation{},previousDeformation{};
@@ -593,6 +594,7 @@ void Materials::update(uint32_t frame,const SceneView& view,const TemporalFrame&
     data.localCount.z=float(projector);
     data.localCount.w=1.f/float(spotSize);
     data.spotMatrix=spotMatrix;
+    data.surfaceWater=view.environment.weather.surfaceWater();
     if(nearRadius>0){
         data.localCount.y=nearby->fade();
         data.nearMatrix={nearby->earlier().matrix,nearby->later().matrix};

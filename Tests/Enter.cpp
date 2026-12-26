@@ -4,8 +4,10 @@
 #include "Modules/Building/Space.hpp"
 #include "Modules/Building/View.hpp"
 #include "Modules/BuildingKit/Furnishing.hpp"
+#include "Modules/BuildingKit/Fronts.hpp"
 #include "Modules/BuildingKit/Kit.hpp"
 #include "Modules/BuildingKit/Storage.hpp"
+#include "Modules/BuildingKit/Vehicles.hpp"
 
 #include <algorithm>
 #include <array>
@@ -67,7 +69,10 @@ void lines(const Building& b, const std::string& what) {
     const Rect& p = b.plot;
     float past = 0;
     int32_t worst = -1;
-    for (const kit::Instance& i : kit::assemble(library, b)) {
+    const auto fittings=exterior(b);
+    auto pieces=kit::assemble(library,b,{.fittings=&fittings});
+    kit::frontDetails(library,b,fittings,{},pieces);
+    for (const kit::Instance& i : pieces) {
         const kit::Shape& shape = library.shapes()[i.shape];
         for (const be::Vertex& v : shape.vertices) {
             const glm::vec3 at = i.position + kit::rotate(i.turn, v.position);
@@ -79,6 +84,46 @@ void lines(const Building& b, const std::string& what) {
         }
     }
     check(past <= lip, std::format("{}: part {} reaches {:.3f} m past a line shared with a neighbour", what, worst, past));
+}
+
+// The outside stays put when the streaming worker releases a mesh and
+// when the player enters. Nothing decorative may block a doorway or climb.
+void streetDetails(const Building& b,const std::string& what){
+    const auto fittings=exterior(b);
+    kit::Library library;
+    const auto shell=kit::assemble(library,b,{.shell=true,.fittings=&fittings});
+    auto close=kit::assemble(library,b,{.fittings=&fittings});
+    const auto old=close.size();
+    const kit::FrontHistory traces{.battered=bit(b.front),.water=1.14f,.searched=true};
+    const auto sign=kit::frontDetails(library,b,fittings,traces,close);
+    if(sign){
+        const auto& a=sign->faces[0];
+        const auto& c=sign->faces[1];
+        check(a.width>.1f&&a.height>.24f&&a.corner.y>=2.25f&&a.right==-c.right&&a.up==c.up,what+": invalid projecting sign");
+    }
+    for(size_t k=old;k<close.size();++k){
+        const auto& piece=close[k];
+        const auto& form=library.shapes()[piece.shape];
+        check(form.solid.empty()&&piece.component==-1&&piece.role==kit::Role::Both,what+": exterior detail affects collision");
+        for(const auto& v:form.vertices)
+            check(std::isfinite(glm::dot(v.position,v.position))&&std::isfinite(glm::dot(v.normal,v.normal))&&
+                  std::isfinite(glm::dot(v.tangent,v.tangent)),what+": invalid exterior detail");
+    }
+    const auto known=library.shapes().size();
+    library.release();
+    auto replay=shell;
+    const auto again=kit::frontDetails(library,b,fittings,traces,replay);
+    check(known==library.shapes().size()&&close.size()-old==replay.size()-shell.size()&&bool(sign)==bool(again),what+": inconsistent shell detail");
+    for(size_t k=0;k<close.size()-old;++k){
+        const auto& a=close[old+k];
+        const auto& d=replay[shell.size()+k];
+        check(a.shape==d.shape&&a.position==d.position&&a.turn==d.turn,what+": front changed after release");
+    }
+    auto fire=shell;
+    kit::frontDetails(library,b,fittings,{.firstBurnt=0,.lastBurnt=int(b.floors.size())},fire);
+    for(size_t k=shell.size();k<fire.size();++k)
+        for(const auto& r:library.shapes()[fire[k].shape].ranges)
+            check(r.surface!=kit::Surface::Creeper,what+": fresh vine on a burnt elevation");
 }
 
 // A leaf turned by its swing closes its own doorway: it hangs from one jamb
@@ -183,6 +228,92 @@ void furniture(const Building& b, const std::string& what) {
     }
 }
 
+// Moving parts and levels of detail retain their own material coordinates.
+void finishes() {
+    using S = kit::Surface;
+    kit::Library library;
+    const auto has = [](const kit::Shape& shape, S surface) {
+        return std::ranges::any_of(shape.ranges, [&](const auto& r) { return r.surface == surface && r.indexCount > 0; });
+    };
+    for (int i = 0; i < kit::VehicleTypes; ++i) {
+        const auto type = kit::VehicleType(i);
+        for (int j = 0; j < kit::vehicleLooks(type); ++j)
+            for (auto wear : {kit::VehicleWear::Parked, kit::VehicleWear::Fled, kit::VehicleWear::Wrecked, kit::VehicleWear::Burnt}) {
+                const auto id = kit::vehicleShape(library, {type, uint8_t(j), 0, wear});
+                const auto& shape = library.shapes().at(id);
+                check(!shape.solid.empty(), "Vehicle lost collision");
+                for (const auto& v : shape.vertices)
+                    check(std::isfinite(glm::dot(v.position,v.position)) && std::isfinite(glm::dot(v.normal,v.normal)) &&
+                          std::isfinite(glm::dot(v.tangent,v.tangent)), "Invalid vehicle vertex");
+                if (wear == kit::VehicleWear::Parked && type == kit::VehicleType::Sedan)
+                    check(has(shape,S::CarPaint) && has(shape,S::CarGlass) && has(shape,S::Rubber) && has(shape,S::Steel),
+                          "Sedan body, windows, wheels and rims must have distinct surfaces");
+                if (wear == kit::VehicleWear::Burnt) check(!has(shape,S::CarGlass), "Intact glass on a burnt vehicle");
+            }
+    }
+    // Trace across the front side windows. A translucent decal over an
+    // uncut body would hit paint too, and a shared damage bit loses both.
+    const auto through = [](const kit::Shape& shape, float side) {
+        int panes = 0;
+        for (const auto& r : shape.ranges) {
+            for (uint32_t j = r.firstIndex; j < r.firstIndex + r.indexCount; j += 3) {
+                const auto position = [&](uint32_t n) { return shape.vertices[shape.indices[j+n]].position; };
+                const auto a = position(0), u = position(1)-a, v = position(2)-a;
+                const float det = u.y*v.z-u.z*v.y;
+                if (std::abs(det) < 1e-8f) continue;
+                const float dy=1.134f-a.y, dz=.073f-a.z;
+                const float s=(dy*v.z-dz*v.y)/det, t=(dz*u.y-dy*u.z)/det;
+                if (s < 0 || t < 0 || s+t > 1 || side*(a.x+u.x*s+v.x*t)<.65f) continue;
+                check(r.surface==S::CarGlass,"Opaque layer behind the side window");
+                ++panes;
+            }
+        }
+        return panes;
+    };
+    const kit::VehicleMake sedan{};
+    const auto intact=kit::vehicleShape(library,sedan);
+    kit::VehiclePose pose;
+    pose.broken=1;
+    const auto damaged=kit::vehicleShape(library,sedan,pose);
+    check(intact!=damaged && through(library.shapes()[intact],1)==1 && through(library.shapes()[damaged],1)==0 &&
+          through(library.shapes()[damaged],-1)==1,"Window damage changed the wrong pane");
+    for(auto type : {kit::VehicleType::Sedan,kit::VehicleType::Van,kit::VehicleType::Truck,kit::VehicleType::Bus}) {
+        for(int look=0;look<kit::vehicleLooks(type);++look) {
+            const kit::VehicleMake model{type,uint8_t(look)};
+            for (int step : {1,kit::FullSwing}) {
+                kit::VehiclePose ajar;
+                for(int n=0;n<kit::Boot;++n)if(kit::vehicleDoor(model,n).side)ajar.swing[n]=uint8_t(step);
+                if(kit::vehicleBoot(model))ajar.swing[kit::Boot]=uint8_t(step);
+                const auto id=kit::vehicleShape(library,model,ajar);
+                for(const auto& v:library.shapes()[id].vertices)
+                    check(std::isfinite(glm::dot(v.position,v.position))&&std::isfinite(glm::dot(v.normal,v.normal))&&
+                          std::isfinite(glm::dot(v.tangent,v.tangent)), "Invalid open vehicle geometry");
+            }
+        }
+    }
+    bool timber = false, sewn = false;
+    for (auto type : {FurnitureType::Bed, FurnitureType::Sofa, FurnitureType::Desk, FurnitureType::Table}) {
+        const auto size = spec(type);
+        for (uint64_t seed = 1; seed <= 12; ++seed) {
+            const auto model = kit::furniture(library,{type,size.width,size.depth,RoomType::Living,seed,false});
+            for (const auto& part : model.parts) {
+                const auto& shape = library.shapes().at(part.shape);
+                for (const auto& range : shape.ranges) {
+                    if (range.surface != S::Textile && range.surface != S::Timber && range.surface != S::Board) continue;
+                    for (uint32_t i = 0; i < range.indexCount; ++i) {
+                        const auto& v = shape.vertices.at(shape.indices.at(range.firstIndex + i));
+                        if (v.uv1 == glm::vec2(-1)) continue;
+                        check(v.uv1.x >= 0 && v.uv1.x <= 1 && v.uv1.y >= 0 && v.uv1.y <= 1, "Finish outside panel");
+                        timber |= range.surface == S::Timber;
+                        sewn |= range.surface == S::Textile;
+                    }
+                }
+            }
+        }
+    }
+    check(timber && sewn, "Missing panel or seam coordinates");
+}
+
 // Whatever holds things has room for some where they are seen once it stands
 // open, however its boards are laid out.
 void stored() {
@@ -224,6 +355,7 @@ void stored() {
 } // namespace
 
 int main() try {
+    finishes();
     stored();
     for (const Case& c : Cases) {
         Sizes sizes;
@@ -237,6 +369,7 @@ int main() try {
             if (b.empty()) continue;
             const std::string what = std::format("{} seed {} on {} x {}", c.what, seed, r.plot.width, r.plot.depth);
             waysUp(b, what);
+            if(seed<=6||c.kind==Kind::Shophouse)streetDetails(b,what);
             doors(b, what, sizes);
             if (c.kind == Kind::Shophouse || c.kind == Kind::SelfBuilt) lines(b, what); // The others stand free.
             views(b, what);

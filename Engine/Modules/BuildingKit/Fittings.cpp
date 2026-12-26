@@ -127,13 +127,43 @@ uint32_t shutter(Library& library, uint8_t kind, int32_t width, int32_t height, 
             // Each slat bulges out over the one below.
             for (int k = 0; k < slats; ++k) {
                 const float y = open + float(k) * pitch;
-                b.quad(Surface::Shutter, {-w, y, back + out}, X, glm::normalize(glm::vec3(0, pitch, -out)), 2 * w, glm::length(glm::vec2(pitch, out)));
-                if (!level) b.quad(Surface::Shutter, {-w, y, back}, X, Z, 2 * w, out);
+                const bool bent=!level&&kind==style::Stuck&&k<9;
+                // Keep the original collision sheet. The warped slats and
+                // their trim are too thin to become separate obstacles.
+                b.drawn=!bent;
+                {
+                    b.quad(Surface::Shutter, {-w, y, back + out}, X, glm::normalize(glm::vec3(0, pitch, -out)), 2 * w, glm::length(glm::vec2(pitch, out)));
+                    if (!level) b.quad(Surface::Shutter, {-w, y, back}, X, Z, 2 * w, out);
+                }
+                b.drawn=true;
+                if(bent){
+                    b.solid=false;
+                    // A buckled roller still follows its tracks. Never lower
+                    // the bottom rail into the headroom used by traversal.
+                    const auto on=[&](int j,int row,float lip){
+                        const float u=j/9.f;
+                        const float bend=(j==0||j==9)?0.f:std::exp(-12.f*(u-.32f)*(u-.32f)-.30f*row)*std::max(0.f,1.f-row/float(std::min(9,slats)));
+                        return glm::vec3{w*(2*u-1),open+row*pitch+.114f*bend,back+lip+.091f*bend};
+                    };
+                    b.tint=glm::vec3(.79f+.05f*float((k+3)%4));
+                    for(int j=0;j<9;++j){
+                        b.face(Surface::Shutter,on(j,k,out),on(j+1,k,out),on(j+1,k+1,0),on(j,k+1,0),X);
+                        b.face(Surface::Shutter,on(j,k,0),on(j+1,k,0),on(j+1,k,out),on(j,k,out),X);
+                        if(k==0){
+                            const auto p=on(j,k,out)+Y*.028f,q=on(j+1,k,out)+Y*.028f;
+                            b.rod(Surface::Steel,p,q,.027f,5);
+                        }
+                    }
+                    b.tint=glm::vec3(1);
+                    b.solid=true;
+                }
             }
             if (open > 0 && opaque) b.quad(Surface::Pane, {-w, 0, -t}, X, Y, 2 * w, open + .02f);
             b.quad(Surface::Concrete, {-w, .003f, t}, X, -Z, 2 * w, 2 * t);
             if (level) continue;
+            b.drawn=kind!=style::Stuck;
             b.box(Surface::Shutter, {-w, open, back - .02f}, {w, open + .08f, back + bulge + .015f});
+            b.drawn=true;
             for (const float s : {-1.f, 1.f}) b.box(Surface::Shutter, {s * w - .04f, 0, back - .02f}, {s * w + .04f, h, back + bulge + .03f}, Builder::Left | Builder::Right | Builder::Front);
         }
         b.plainer(FarError);

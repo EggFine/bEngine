@@ -56,31 +56,58 @@ const glm::vec3 Rust{.40f, .235f, .145f}, Dark{.55f, .55f, .55f};
 void fan(const Tilted& t, const Unit& u, glm::vec3 c, float r, int level) {
     Builder& b = t.b;
     b.tint = glm::vec3(1);
-    t.disc(Surface::Pane, c, r, level ? 6 : 14);
-    if (u.wear != wear::Hung && u.wear != wear::Sagging) { // Nothing before the blades any more.
-        b.tint = Dark;
-        for (int k = 0; k < 3; ++k) {
-            const float a = .4f + float(k) * 2.0943951f;
-            const glm::vec3 reach = X * std::cos(a) + Y * std::sin(a), side = glm::cross(Z, reach);
-            b.face(Surface::Appliance, t.to(c + Z * .006f + reach * r * .16f - side * r * .12f), t.to(c + Z * .006f + reach * r * .86f - side * r * .34f),
-                   t.to(c + Z * .02f + reach * r * .9f + side * r * .3f), t.to(c + Z * .02f + reach * r * .16f + side * r * .14f), t.turn * reach);
+    const bool grille=u.wear==wear::Hung||u.wear==wear::Sagging;
+    t.disc(Surface::Pane,c,r,level?10:24);
+    if(level&&grille)return;
+    // Swept blades behind the cage. The stripped machine still has its
+    // impeller and hub, now visible through the absent cover.
+    const int blades=u.brand==2?4:3;
+    const auto radial=[](float a){return X*std::cos(a)+Y*std::sin(a);};
+    for(int k=0;k<blades;++k){
+        const float a=.75f*u.brand+.38f*u.age+6.283185f*k/blades;
+        const int steps=level?2:5;
+        const auto corner=[&](float u,float s){
+            const float angle=a+u*u*.72f+s*(.29f+.183f*u);
+            return t.to(c+radial(angle)*(r*(.15f+u*(.78f-.035f*s)))+Z*(.009f+.005f*s));
+        };
+        for(int j=0;j<steps;++j){
+            const float a0=float(j)/steps,a1=float(j+1)/steps;
+            b.tint=(grille?glm::vec3(.21f,.226f,.229f):Dark)*(.62f+.38f*a1);
+            b.face(Surface::Appliance,corner(a0,-1),corner(a1,-1),corner(a1,1),corner(a0,1),t.turn*radial(a));
         }
-        t.disc(Surface::Appliance, c + Z * .024f, r * .2f, 6);
+    }
+    b.tint=u.age>1?Rust:Dark;
+    t.disc(Surface::Appliance,c+Z*.016f,r*.22f,12);
+    if(level)return;
+    const auto hoop=[&](float radius,float thick,float z){
+        const float step=6.2831853f/22;
+        for(int i=0;i<22;++i){
+            const auto a=radial(step*i),p=radial(step*(i+1));
+            const auto centre=c+Z*z;
+            b.face(Surface::Appliance,t.to(centre+a*radius),t.to(centre+p*radius),
+                   t.to(centre+p*(radius-thick)),t.to(centre+a*(radius-thick)),t.turn*glm::normalize(p-a));
+        }
+    };
+    b.tint=grille?u.enamel()*.75f:Rust;
+    hoop(r*1.027f,.009f,.016f);
+    if(!grille){
+        b.tint=glm::vec3(.103f);
+        t.disc(Surface::Appliance,c+Z*.019f,.018f,8);
         return;
     }
-    if (level) return;
     b.tint = u.enamel();
     if (u.brand == 1) { // A square guard of slats.
         for (int k = 0; k < 8; ++k) t.quad(Surface::Appliance, c + glm::vec3(-r, -r + (float(k) + .3f) * r * .25f, .012f), X, Y, r * 2, r * .07f);
         t.quad(Surface::Appliance, c + glm::vec3(-.012f, -r, .013f), X, Y, .024f, r * 2);
     } else {
-        for (int k = 0; k < 7; ++k) {
-            const float a = float(k) * 3.1415927f / 7.f;
-            const glm::vec3 reach = X * (std::cos(a) * r) + Y * (std::sin(a) * r), side = glm::cross(Z, reach) * .02f, m = c + Z * .012f;
+        for(float size:{.34f,.51f,.67f,.81f,.94f})hoop(r*size,.004f,.024f);
+        for (int k = 0; k < 6; ++k) {
+            const float a = float(k) * 3.1415927f / 6.f;
+            const glm::vec3 reach = X * (std::cos(a) * r) + Y * (std::sin(a) * r), side = glm::cross(Z, reach) * .012f, m = c + Z * .025f;
             b.face(Surface::Appliance, t.to(m - reach + side), t.to(m - reach - side), t.to(m + reach - side), t.to(m + reach + side), t.turn * glm::normalize(reach));
         }
     }
-    t.disc(Surface::Appliance, c + Z * .014f, r * .28f, 8);
+    t.disc(Surface::Appliance,c+Z*.028f,r*.22f,12);
 }
 
 // The unit without its brackets. Level 2 is only its outline.
@@ -94,6 +121,14 @@ void body(const Tilted& t, const Unit& u, int level) {
         if (level > 1) return;
         fan(t, u, c, r, level);
         if (level) return;
+        const float decal=-side*u.w*.365f;
+        b.tint=u.brand%2?glm::vec3(.054f,.17f,.252f):glm::vec3(.34f,.051f,.032f);
+        t.quad(Surface::Appliance,{decal-.051f,u.h-.105f,u.z1+.004f},X,Y,.102f,.044f);
+        b.tint=u.enamel()*.84f;
+        for(int i=0;i<3;++i)t.quad(Surface::Appliance,{decal-.043f,u.h-.096f+.01f*i,u.z1+.005f},X,Y,.077f-.015f*i,.004f);
+        b.tint=u.age>1?Rust:Dark;
+        for(float edge:{-.462f,.462f})for(float y:{.065f,u.h-.036f})
+            t.disc(Surface::Appliance,{u.w*edge,y,u.z1+.003f},.007f,6);
         b.tint = glm::vec3(1);
         t.quad(Surface::Pane, {-side * u.w * .27f, .06f, u.z1 + .002f}, X, Y, .006f, u.h - .09f);
         for (int k = 0; k < 5; ++k) t.quad(Surface::Pane, {u.w * .5f + .002f, .12f + float(k) * .06f, u.z1 - .05f}, -Z, Y, u.z1 - u.z0 - .1f, .02f);

@@ -52,6 +52,7 @@ struct Lighting
     float4 cascades; // Half widths of the near and middle maps in metres, how far the later middle and distant ones have
                      // faded in. Without cascades zero, whether casters that move have a map, and zeros.
     float4x4 spotMatrix; // localCount.z is light index + 1, .w is the texel size.
+    float4 surfaceWater; // sealed, porous, soil, puddles
 #ifdef BENGINE_OBJECT_PALETTE
     float4x4 pose[64];
     float4x4 previousPose[64];

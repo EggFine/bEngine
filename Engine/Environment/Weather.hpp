@@ -22,7 +22,11 @@ struct WeatherKey {
 struct WeatherSample {
     Weather state;
     glm::vec2 displacement{};
-    float wetness{};
+    float wetness{}; // Overall wetness for consumers without material information.
+    // Sealed surfaces, absorbent surfaces, soil and standing water. A legacy
+    // sample with no history uses its scalar wetness for all four channels.
+    glm::vec4 water{-1.f};
+    glm::vec4 surfaceWater() const {return water.x<0?glm::vec4(wetness):water;}
     bool operator==(const WeatherSample&) const = default;
 };
 

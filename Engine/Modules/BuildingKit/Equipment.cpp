@@ -87,12 +87,35 @@ uint32_t sign(Library& library, uint8_t kind, int32_t width, int32_t height, int
         b.solid = false;
         b.tint = paint;
         b.box(Surface::Signboard, {-w + f, f, 0}, {w - f, h - f, d - .015f}, Builder::Front);
-        b.tint = glm::vec3(1);
-        b.box(Surface::WindowFrame, {-w, 0, 0}, {w, f, d});
-        b.box(Surface::WindowFrame, {-w, h - f, 0}, {w, h, d});
-        for (const float s : {-1.f, 1.f}) b.box(Surface::WindowFrame, {s > 0 ? w - f : -w, f, 0}, {s > 0 ? w : -w + f, h - f, d}, Upright);
-        b.same(NearError);
+        const glm::vec3 edging=kind==style::Cream||kind==style::Yellow?glm::vec3(.241f,.068f,.043f):glm::vec3(.65f,.594f,.456f);
+        const glm::vec3 enamel=paint*.41f+glm::vec3(.016f);
+        for(int level=0;level<2;++level){
+            if(level){
+                b.plainer(NearError);
+                b.tint=paint;
+                b.quad(Surface::Signboard,{-w+f,f,d-.015f},X,Y,2*(w-f),h-2*f);
+            }
+            b.tint=enamel;
+            b.box(Surface::Steel, {-w, 0, 0}, {w, f, d});
+            b.box(Surface::Steel, {-w, h - f, 0}, {w, h, d});
+            for (const float s : {-1.f, 1.f}) b.box(Surface::Steel, {s > 0 ? w - f : -w, f, 0}, {s > 0 ? w : -w + f, h - f, d}, Upright);
+            if(level||w<.22f||h<.2f)continue;
+            b.tint=edging;
+            for(float y:{.054f,h-.068f})b.quad(Surface::Signboard,{-w+.06f,y,d-.013f},X,Y,2*w-.12f,.012f);
+            for(float x:{-w+.06f,w-.071f})b.quad(Surface::Signboard,{x,.055f,d-.013f},X,Y,.011f,h-.116f);
+            b.tint=enamel*.73f;
+            b.box(Surface::Steel,{-w-.01f,h-.016f,-.004f},{w+.01f,h+.018f,d+.076f});
+            for(float side:{-1.f,1.f}){
+                const float x=side*(w-.14f);
+                b.tint={.235f,.116f,.043f};
+                b.stain({glm::vec3(x-.055f,h*.4f,d-.012f),{x+.047f,h*.71f,d-.012f},{x+.052f,h-f,d-.012f},{x-.055f,h-f,d-.012f}},
+                        {0,.04f,.45f,.23f},X);
+                b.tint={.067f,.072f,.058f};
+                for(float y:{.02f,h-.024f})b.rod(Surface::Steel,{x,y,d},{x,y,d+.007f},.009f,6,true);
+            }
+        }
         b.plainer(FarError);
+        b.tint=glm::vec3(1);
         b.box(Surface::WindowFrame, {-w, 0, 0}, {w, h, d}, Builder::Left | Builder::Right | Builder::Front);
         b.tint = paint;
         b.quad(Surface::Signboard, {-w + f, f, d + Lifted}, X, Y, 2 * (w - f), h - 2 * f);

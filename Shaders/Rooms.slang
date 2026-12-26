@@ -1,9 +1,7 @@
 // Daylight inside buildings, see Renderer/RoomLight.hpp. Include after
 // Environment.slang. A map of the ground names the buildings over each of its
 // cells. A building has a table per storey that finds the room.
-[[vk::binding(17,2)]] StructuredBuffer<uint> roomMap;
-[[vk::binding(18,2)]] StructuredBuffer<uint> roomLight;
-static const uint RoomHouses=8,RoomHouseWords=16,RoomCells=RoomHouses+RoomHouseWords*256;
+#include "RainShelter.slang"
 
 float2 roomSpan(uint word){return .01*float2(word&0xffffu,word>>16);}
 float4 roomPoint(uint word){

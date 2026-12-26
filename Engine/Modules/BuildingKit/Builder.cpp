@@ -8,6 +8,11 @@
 namespace be::building::kit {
 namespace {
 constexpr float Least = 1e-5f; // Metres. Anything thinner is no surface.
+bool panelEdges(Surface s) {
+    return s == Surface::Timber || s == Surface::Board || s == Surface::DoorWood ||
+           s == Surface::Appliance || s == Surface::Steel || s == Surface::DoorSteel ||
+           s == Surface::Railing || s == Surface::Pipe || s == Surface::Shutter || s == Surface::Grille;
+}
 }
 
 void Builder::face(Surface surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d, glm::vec3 right) {
@@ -23,7 +28,7 @@ void Builder::face(Surface surface, glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::
             Vertex v{p, normal, glm::vec4(tint, cover)};
             v.uv = {glm::dot(p, right), -glm::dot(p, up)};
             v.tangent = glm::vec4(right, 1);
-            v.uv1 = v.uv;
+            v.uv1 = panelEdges(surface) || surface == Surface::Textile ? glm::vec2(-1) : v.uv;
             g.vertices.push_back(v);
         }
         for (const uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) g.indices.push_back(base + k);
@@ -46,7 +51,13 @@ void Builder::stain(const std::array<glm::vec3, 4>& c, const std::array<float, 4
 
 void Builder::quad(Surface surface, glm::vec3 corner, glm::vec3 right, glm::vec3 up, float width, float height) {
     if (width < Least || height < Least) return;
+    auto& vertices = groups_[level_][size_t(surface)].vertices;
+    const auto first = vertices.size();
     face(surface, corner, corner + right * width, corner + right * width + up * height, corner + up * height, right);
+    if (panelEdges(surface) && vertices.size() == first + 4) {
+        static constexpr glm::vec2 corners[] = {{0,0}, {1,0}, {1,1}, {0,1}};
+        for (size_t i = 0; i < 4; ++i) vertices[first+i].uv1 = corners[i];
+    }
 }
 
 void Builder::stop(glm::vec3 low, glm::vec3 high, uint32_t sides) {
@@ -134,7 +145,8 @@ void Builder::rod(Surface surface, glm::vec3 a, glm::vec3 b, float radius, int s
     }
 }
 
-void Builder::soft(Surface surface, const std::array<glm::vec3, 4>& p, const std::array<glm::vec3, 4>& n, glm::vec3 right, const std::array<glm::vec3, 4>& tints) {
+void Builder::soft(Surface surface, const std::array<glm::vec3, 4>& p, const std::array<glm::vec3, 4>& n, glm::vec3 right,
+                   const std::array<glm::vec3, 4>& tints, const std::array<glm::vec2, 4>* pattern) {
     const glm::vec3 cross = glm::cross(p[2] - p[0], p[3] - p[1]);
     if (!drawn || glm::length(cross) < Least * Least) return;
     Group& g = groups_[level_][size_t(surface)];
@@ -146,7 +158,8 @@ void Builder::soft(Surface surface, const std::array<glm::vec3, 4>& p, const std
         v.uv = {glm::dot(p[k], right), -glm::dot(p[k], up)};
         const glm::vec3 level = right - n[k] * glm::dot(right, n[k]);
         v.tangent = glm::vec4(turn * (glm::length(level) > .01f ? glm::normalize(level) : up), 1);
-        v.uv1 = v.uv;
+        v.uv1 = panelEdges(surface) || surface == Surface::Textile ? glm::vec2(-1) : v.uv;
+        if (pattern) v.uv1 = (*pattern)[k];
         g.vertices.push_back(v);
     }
     for (const uint32_t k : {0u, 1u, 2u}) g.indices.push_back(base + k);

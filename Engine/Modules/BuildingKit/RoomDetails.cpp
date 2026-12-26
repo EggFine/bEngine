@@ -85,7 +85,7 @@ void towel(Bench& k,float x,float depth,int tone) {
         const float u=float(i)/float(n),v=float(i+1)/float(n);
         b.tint=(i==1||i==n-2?V(.58f,.495f,.343f):dyes[tone])*(.92f+.08f*std::cos(17.f*u));
         for(int j=0;j<3;++j)
-            b.face(Surface::Cloth,corner(u,j+1),corner(v,j+1),corner(v,j),corner(u,j),X);
+            b.face(Surface::Textile,corner(u,j+1),corner(v,j+1),corner(v,j),corner(u,j),X);
     }
 }
 
@@ -247,7 +247,7 @@ void shelf(Bench& k,float h,float d,bool steelRack,TableSetting state,int style,
             // Samples stacked end-on with a worn band round the bundle.
             for(int i=0;i<(bare?2:4);++i){
                 const V a=p+V(.011f*float(i%3),.047f*float(i),.01f*float(i%2));
-                k.pad({Surface::Cloth,dyes[(style+i)%8]},a,a+V(.29f,.048f,.243f),.016f);
+                k.pad({Surface::Textile,dyes[(style+i)%8]},a,a+V(.29f,.048f,.243f),.016f);
                 k.board({Surface::Cloth,page},a+V(.152f,.003f,.242f),a+V(.19f,.046f,.244f),Builder::Front);
             }
             break;
@@ -256,7 +256,7 @@ void shelf(Bench& k,float h,float d,bool steelRack,TableSetting state,int style,
             const int j=i<3?i:i-3;
             const V a=p+V(.071f+.123f*float(j)+(i<3?0.f:.062f),i<3?.061f:.167f,.002f*float(i));
             const V end=a+Z*(.25f-.018f*float(i%3));
-            k.rod({Surface::Cloth,dyes[(style+i)%8]},a,end,.061f,18);
+            k.rod({Surface::Textile,dyes[(style+i)%8]},a,end,.061f,18);
             if(k.level)continue;
             k.rod({Surface::Cloth,page},end-Z*.052f,end-Z*.034f,.062f,18,false);
             k.rod(carton,end,end+Z*.006f,.024f,12);

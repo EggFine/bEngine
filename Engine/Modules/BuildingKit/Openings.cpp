@@ -68,21 +68,46 @@ float shake(uint64_t seed, int k) { return float(det::Rng(det::child(seed, uint6
 // much of its shorter side long.
 void splinters(Builder& b, const Sheet& s, Surface glass, float longest, uint64_t seed) {
     const float w = s.width, h = s.height, reach = std::min(w, h);
+    const glm::vec4 original{b.tint,b.cover};
     int n = 0;
     const auto side = [&](glm::vec2 from, glm::vec2 along, glm::vec2 in, float length) {
-        const int teeth = std::max(2, int(std::lround(length / .24f)));
+        const int teeth = std::max(3, int(std::lround(length / .148f)));
+        const auto at = [&](float x,float y){return s.corner+s.right*(from.x+along.x*x+in.x*y)+Y*(from.y+along.y*x+in.y*y);};
+        float start=0;
         for (int k = 0; k < teeth; ++k) {
-            const float deep = shake(seed, n++), lean = shake(seed, n++) * 1.6f - .3f;
-            const float a = length * float(k) / float(teeth), c = length * float(k + 1) / float(teeth);
-            const auto at = [&](glm::vec2 v) { return s.corner + s.right * std::clamp(v.x, 0.f, w) + Y * std::clamp(v.y, 0.f, h); };
-            const glm::vec3 tip = at(from + along * (a + (c - a) * lean) + in * (reach * (.04f + longest * deep * deep)));
-            b.face(glass, at(from + along * a), at(from + along * c), tip, tip, s.right);
+            const float a=start;
+            const float c=k+1==teeth?length:length*(k+.68f+.62f*shake(seed,n++))/teeth;
+            start=c;
+            const float dice=shake(seed,n++),lean=shake(seed,n++);
+            if(dice<.16f&&k>0&&k+1<teeth)continue;
+            // At the corners larger islands stay in the putty. A second
+            // fracture often cuts their points short. Keep the centre clear.
+            const float deep=reach*(.016f+longest*(k==0||k+1==teeth?.46f+.48f*dice:dice*dice));
+            const float left=glm::mix(a,c,.57f*lean),right=glm::mix(a,c,.61f+.34f*lean);
+            const auto p=at(left,deep*(lean>.55f?1.f:.23f+.53f*lean));
+            const auto q=at(right,deep*(lean>.55f?.18f+.4f*dice:1.f));
+            b.paint(original);
+            b.face(glass,at(a,0),at(c,0),q,p,s.right);
+            // Fracture edges and a hairline across the remaining glass. The
+            // rim belongs to the same surface, so it vanishes with its pane.
+            const auto rim=[&](glm::vec3 x,glm::vec3 y,float thickness){
+                const glm::vec3 shift=s.out*.0016f;
+                const glm::vec3 tangent=glm::normalize(y-x);
+                const glm::vec3 width=glm::cross(s.out,tangent)*thickness;
+                b.face(glass,x+shift,y+shift,y+shift+width,x+shift+width,tangent);
+            };
+            b.tint=glm::mix(b.tint,glm::vec3(1.23f,1.57f,1.53f),.7f);
+            b.cover=std::min(2.6f,original.w*2.17f);
+            rim(p,q,.0036f);
+            if(lean>.45f)rim(at(a,0),p,.0027f);
+            if(deep>.083f)rim(at(glm::mix(a,c,.23f),0),q,.0017f);
         }
     };
     side({0, 0}, {1, 0}, {0, 1}, w);
     side({w, 0}, {0, 1}, {-1, 0}, h);
     side({w, h}, {-1, 0}, {0, -1}, w);
     side({0, h}, {0, -1}, {1, 0}, h);
+    b.paint(original);
 }
 // How much is left of a light. They count from the left, first the one below
 // the transom and then the one above it.

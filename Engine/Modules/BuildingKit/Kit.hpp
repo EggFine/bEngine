@@ -37,6 +37,9 @@ enum class Surface : uint8_t {
     // Furniture brings its own colours, on wood grain or on plain white.
     Timber, Board, Cloth, Ceramic,
     Stain, // Soot and the like on a wall: blended, by the alpha of its vertices.
+    CarPaint, CarGlass, Rubber, // Opaque finish, tinted glazing and tyres.
+    Textile, // Woven furnishings, distinct from flat printed sheets.
+    Creeper, // Leaf blades with the distance from their stem in UV1.y.
     Count
 };
 inline constexpr int Surfaces = int(Surface::Count);
@@ -54,6 +57,10 @@ struct Range {
     std::array<LodRange, 2> lods{};
 };
 
+// On rectangular boards, timber and metal panels uv1 is the position on
+// the face, from (0,0) at the lower left to (1,1) at the upper right.
+// For a sewn textile panel it follows the fabric from seam to seam.
+// Unbounded faces of those materials carry (-1,-1) instead.
 // Texture coordinates are metres along the surface, to the right and down,
 // measured from the shape's origin; tangents point to the right. Placed at
 // quarter turns, coplanar neighbours share a tangent, so a shader can map

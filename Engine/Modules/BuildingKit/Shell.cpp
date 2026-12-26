@@ -60,6 +60,24 @@ void faces(Builder& b, const WallSpec& w, float top, int level) {
         const float band = f.band == INT32_MIN ? -1.f : metres(f.band) - base;
         const glm::vec3 foot{left, base, s * t};
         if (f.glassTo <= f.glassFrom) {
+            // A party wall sometimes faces an empty plot. Put its painted
+            // dado and floor joint in the wall plane. No trim, equipment or
+            // foliage may jut into the next plot if a neighbour stands there.
+            if(f.inset>0 && f.surface==Surface::Facade && cuts.empty() && top>1.65f && base<=0){
+                const bool street=f.low==Surface::Plinth;
+                const float line=street?1.05f:.032f;
+                const auto saved=b.tint;
+                const auto strip=[&](float lo,float hi,Surface material,glm::vec3 tone){
+                    b.tint=saved*tone;
+                    b.quad(material,foot+Y*(lo-base),X*s,Y,width,hi-lo);
+                };
+                strip(base,line,f.low,street?glm::vec3(.74f,.82f,.75f):glm::vec3(.81f,.835f,.85f));
+                strip(line,line+.071f,f.surface,{.39f,.52f,.47f});
+                strip(line+.071f,line+.106f,f.surface,{1.15f,1.11f,.97f});
+                strip(line+.106f,top,f.surface,{1,1,1});
+                b.tint=saved;
+                continue;
+            }
             b.panel(f.surface, f.low, band, foot, X * s, Y, width, top - base, cuts);
             continue;
         }
@@ -207,13 +225,57 @@ Instance mass(Library& library, const Mass& s) {
             const int32_t bays = std::max(1, int32_t(side.half * 2000) / s.bay);
             const float pitch = side.half * 2 / float(bays), width = std::min(metres(s.window), pitch), lift = .02f;
             const float kept = side.out == Z && s.door ? metres(s.door) * .5f + .35f : 0;
-            for (int32_t k = 0; k < s.storeys; ++k)
+            // A factory has high strip windows. Public wings have vertical
+            // piers, ribbon glazing wraps around commercial buildings.
+            const bool industrial=s.bay>=5000,glazed=s.bay<2600;
+            const int group=industrial?2:glazed?5:3;
+            const glm::vec3 trim=industrial?glm::vec3(.145f,.188f,.20f):
+                                  glazed?glm::vec3(.074f,.107f,.118f):glm::vec3(.207f,.249f,.22f);
+            const auto rail=[&](float x0,float x1,float y0,float y1,float deep){
+                const auto lo=corner+side.right*x0+Y*y0,hi=corner+side.right*x1+Y*y1+side.out*deep;
+                b.box(Surface::Ceramic,glm::min(lo,hi),glm::max(lo,hi));
+            };
+            b.tint=trim;
+            rail(0.f,2*side.half,top-.24f,top+.074f,.175f);
+            for(int i=1;i<bays;i+=group){
+                const float x=float(i)*pitch;
+                if(std::abs(x-side.half)<kept+.19f)continue;
+                const float half=glazed?.067f:.142f;
+                rail(x-half,x+half,0,top-.24f,.116f);
+            }
+            for (int32_t k = 0; k < s.storeys; ++k) {
+                const float y=metres(k*s.storey);
+                if(k>0){
+                    b.tint=trim*(k%3==0?1.19f:.84f);
+                    rail(0,2*side.half,y-.085f,y+.045f,glazed?.075f:.136f);
+                }
                 for (int32_t n = 0; n < bays; ++n) {
                     const float middle = (float(n) + .5f) * pitch - side.half;
                     if (!k && std::abs(middle) < width * .5f + kept) continue;
-                    b.quad(Surface::Pane, corner + side.out * lift + side.right * ((float(n) + .5f) * pitch - width * .5f) + Y * metres(k * s.storey + s.sill),
-                           side.right, Y, width, metres(s.head - s.sill));
+                    const float left=middle+side.half-width*.5f,low=y+metres(s.sill),high=y+metres(s.head);
+                    const auto bay=corner+side.right*left+Y*low;
+                    // Tint and the state of blinds repeat by bay rather than
+                    // cloning one dark rectangle across the whole block.
+                    const int draw=(n*17+k*23+n*k*5+s.storeys)%19;
+                    b.tint=glm::vec3(.64f+.056f*draw)*(glazed?glm::vec3(.95f,1.16f,1.38f):glm::vec3(1));
+                    b.quad(Surface::Pane,bay+side.out*lift,side.right,Y,width,high-low);
+                    b.tint=trim*.62f;
+                    const int panes=industrial?4:glazed?2:3;
+                    for(int j=1;j<panes;++j)
+                        b.quad(Surface::Steel,bay+side.right*(width*j/panes-.026f)+side.out*.041f,side.right,Y,.052f,high-low);
+                    b.quad(Surface::Steel,bay+Y*((high-low)*.73f)+side.out*.042f,side.right,Y,width,.05f);
+                    if(!glazed){
+                        b.tint=trim*1.18f;
+                        rail(left,left+width,low-.084f,low,.14f);
+                    }
+                    if(draw%7==0){
+                        b.tint=glm::vec3(.281f,.278f,.235f);
+                        const float drop=(high-low)*(draw==0?.66f:.39f);
+                        b.quad(Surface::Cloth,bay+side.out*.026f+Y*(high-low-drop),side.right,Y,width,drop);
+                    }
                 }
+            }
+            b.tint=glm::vec3(1);
             b.solid = true;
         }
         if (s.door) shutDoor(b, metres(s.door) * .5f, std::min(metres(s.storey) - .5f, s.door < 3000 ? 2.4f : 3.6f), d);

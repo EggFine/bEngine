@@ -1452,11 +1452,15 @@ struct Renderer::Impl {
         }
         const auto& air=view.environment;
         const float rain=std::clamp(air.weather.state.rain*air.rainVisibility,0.f,1.f);
-        if(materials&&air.enabled&&rain>.0001f){
-            push.rotation.x=rain;
+        const float draining=air.rainVisibility*glm::smoothstep(.09f,.85f,air.weather.surfaceWater().x);
+        if(materials&&air.enabled&&(rain>.0001f||draining>.0001f)){
+            const auto falling=uint32_t(38500*rain);
+            const auto drips=uint32_t(7500*std::max(rain,draining));
+            push.rotation={rain,float(falling),draining,0};
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline->rain);
             cmd.pushConstants(*pipeline->layout,vulkan::ShaderStages,0,sizeof(push),&push);
-            ++draws,++calls;triangles+=2u*uint32_t(38500*rain);cmd.draw(6u*uint32_t(38500*rain),1,0,0);
+            const auto drops=falling+drips;
+            ++draws,++calls;triangles+=2u*drops;cmd.draw(6u*drops,1,0,0);
         }
         if (!compositor && atlas && !view.overlay.empty()) {
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline->overlay);

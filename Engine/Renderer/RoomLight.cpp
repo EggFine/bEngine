@@ -19,6 +19,45 @@ uint32_t halves(float a, float b) { // Two lengths in centimetres.
 }
 } // namespace
 
+RainRoof::RainRoof(std::span<const Slab> slabs) {
+    if (slabs.empty()) return;
+    low=slabs.front().low;
+    glm::vec2 high=slabs.front().high;
+    for (const auto& slab : slabs) {
+        low=glm::min(low,slab.low);
+        high=glm::max(high,slab.high);
+    }
+    const auto span=high-low;
+    step=std::max({step,span.x/384.f,span.y/384.f});
+    size=glm::uvec2(glm::ceil(span/step));
+    heights.assign(size_t(size.x)*size.y,-1.e6f);
+    for (const auto& slab : slabs) {
+        const auto from=glm::uvec2(glm::round((slab.low-low)/step));
+        const auto to=glm::min(size,glm::uvec2(glm::round((slab.high-low)/step)));
+        for (uint32_t z=from.y;z<to.y;++z) for (uint32_t x=from.x;x<to.x;++x) {
+            auto& h=heights[z*size.x+x];
+            h=std::max(h,slab.height);
+        }
+    }
+}
+bool RainRoof::sheltered(glm::vec3 p) const {
+    const auto cell=glm::ivec2(glm::floor((glm::vec2(p.x,p.z)-low)/step));
+    if (cell.x<0 || cell.y<0 || uint32_t(cell.x)>=size.x || uint32_t(cell.y)>=size.y) return false;
+    return p.y+.035f<heights[uint32_t(cell.y)*size.x+uint32_t(cell.x)];
+}
+void RoomLight::addRoof(const RainRoof& roof) {
+    if (empty() || roof.heights.empty()) return;
+    if (roofOffset) words.resize(roofOffset);
+    roofOffset=uint32_t(words.size());
+    const auto highEdge=roof.low+glm::vec2(roof.size)*roof.step;
+    roofMargin=std::max({0.f,low.x-roof.low.x,low.z-roof.low.y,highEdge.x-high.x,highEdge.y-high.z})+.35f;
+    words.push_back(std::bit_cast<uint32_t>(roof.low.x));
+    words.push_back(std::bit_cast<uint32_t>(roof.low.y));
+    words.push_back(std::bit_cast<uint32_t>(1.f/roof.step));
+    words.push_back(roof.size.x | (roof.size.y<<16));
+    for (const auto h : roof.heights) words.push_back(std::bit_cast<uint32_t>(h));
+}
+
 uint32_t RoomLight::pack(float level, glm::vec3 towards) {
     // The fourth root keeps steps in dark corners small.
     const auto signedByte = [](float x) { return uint32_t(int(std::lround(std::clamp(x, -1.f, 1.f) * 127.f)) + 128); };

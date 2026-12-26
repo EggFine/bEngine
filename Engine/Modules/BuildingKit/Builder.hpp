@@ -18,7 +18,8 @@ public:
     void soft(Surface surface, const std::array<glm::vec3, 4>& corners, const std::array<glm::vec3, 4>& normals, glm::vec3 right) {
         soft(surface, corners, normals, right, {tint, tint, tint, tint});
     }
-    void soft(Surface, const std::array<glm::vec3, 4>& corners, const std::array<glm::vec3, 4>& normals, glm::vec3 right, const std::array<glm::vec3, 4>& tints);
+    void soft(Surface, const std::array<glm::vec3, 4>& corners, const std::array<glm::vec3, 4>& normals, glm::vec3 right,
+              const std::array<glm::vec3, 4>& tints, const std::array<glm::vec2, 4>* pattern = nullptr);
     // As `face`, on Surface::Stain, hiding that share of what lies behind it at every corner. Never solid.
     void stain(const std::array<glm::vec3, 4>& corners, const std::array<float, 4>& cover, glm::vec3 right);
     // A rectangle from `corner` along the unit vectors `right` and `up`, seen from right x up.

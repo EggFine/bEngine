@@ -3,6 +3,8 @@
 #include "Environment/Weather.hpp"
 #include "Scene/Mesh.hpp"
 #include "Renderer/SceneView.hpp"
+#include "Renderer/RoomLight.hpp"
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -44,6 +46,38 @@ int main()try{
     check(cycle.sample(30).wetness>.5f&&cycle.sample(41).wetness==0.f,"wetness decay");
     check(cycle.sample(29.99).displacement.x<cycle.sample(30.01).displacement.x,"wind continuity");
     check(cycle.sample(77.5)==cycle.sample(77.5),"deterministic seek");
+    {
+        const auto early=cycle.sample(15).surfaceWater(),late=cycle.sample(32).surfaceWater();
+        check(early.x>early.y && early.y>early.z && early.x>early.w,"Different uptake times required");
+        check(late.x<late.y && late.x<late.z && late.w>0,"A dry pane must not evaporate the road");
+        for(int tick=-240;tick<=480;++tick){
+            const auto t=double(tick)/16.;
+            const auto water=cycle.sample(t).surfaceWater();
+            check(glm::all(glm::greaterThanEqual(water,glm::vec4(0)))&&glm::all(glm::lessThanEqual(water,glm::vec4(1))),"Unbounded surface water");
+            check(water==cycle.sample(t+cycle.duration()).surfaceWater(),"Drying changed across cycle boundary");
+        }
+        check(WeatherCycle({{clear,1,1}},0).sample(0).surfaceWater()==glm::vec4(0),"Dry preview retained water");
+        check(WeatherCycle::fixed(storm,0).surfaceWater()==glm::vec4(1),"Storm preview was not soaked");
+    }
+    {
+        // Split roof with a courtyard, a raised storey and a projecting awning.
+        const std::array<RainRoof::Slab,4> slabs{{
+            {{-5,-3},{-1,3},3},{{1,-3},{5,3},3},{{1,-3},{3,2},6},{{-4,3},{-1,4},2.5f}}};
+        const RainRoof roof(slabs);
+        check(!roof.sheltered({0,1,0}) && !roof.sheltered({-3,3,1}),"Courtyard or rooftop sheltered");
+        check(roof.sheltered({-2,1,3.5f}) && !roof.sheltered({-2,2.6f,3.5f}),"Awning height missing");
+        check(roof.sheltered({2,4,1}) && !roof.sheltered({4,4,1}) && !roof.sheltered({5,1,1}),"Stepped roof footprint");
+        RoomLight::Room room;
+        room.low={-5,-3};room.high={-1,3};room.first=room.last={-2,1,1};room.light={0};
+        const float floors[]{0,3};
+        RoomLight light({},{1,0},floors,{&room,1});
+        const auto original=light.words.size();
+        light.addRoof(roof);
+        const auto total=light.words.size();
+        light.addRoof(roof);
+        check(light.roofOffset==original && total==original+4+roof.heights.size() && light.words.size()==total,
+              "Changing the roof corrupted the room data");
+    }
     bool invalid=false;
     try{WeatherCycle empty({});}catch(const std::invalid_argument&){invalid=true;}
     check(invalid,"empty track accepted");

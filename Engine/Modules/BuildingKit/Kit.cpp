@@ -9,7 +9,7 @@ const char* name(Surface s) {
         "facade",       "plinth", "concrete",  "plaster",    "tile",    "stair_wall", "ceiling", "roof",    "floor_main",
         "floor_wet",    "floor_stair", "window_frame", "glass", "door_wood", "door_steel", "shutter", "railing", "handrail", "pane",
         "grille",       "appliance", "awning", "pipe", "signboard", "steel", "collector",
-        "timber",       "board", "cloth", "ceramic", "stain"};
+        "timber",       "board", "cloth", "ceramic", "stain", "car_paint", "car_glass", "rubber", "textile", "creeper"};
     return int(s) < Surfaces ? names[int(s)] : "?";
 }
 
@@ -65,7 +65,7 @@ DrawRange draw(const Frame& frame, const Instance& i, const Range& r, uint32_t f
     d.originHeight = glm::vec4(at.origin, -std::max(.001f, r.height)); // Negative: placed geometry.
     d.placement = at.turn;
     d.drawDistance = i.reach;
-    d.skipShadow = r.surface == Surface::Glass;
+    d.skipShadow = r.surface == Surface::Glass || r.surface == Surface::CarGlass;
     return d;
 }
 

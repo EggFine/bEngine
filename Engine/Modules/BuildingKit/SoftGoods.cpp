@@ -38,13 +38,13 @@ void panel(Bench& k,float side,float from,float height,float width,int colour,bo
             const auto p=point(a,t),q=point(c,t),r=point(c,s),z=point(a,s);
             const float fold=.86f+.24f*std::cos(25.132741f*(float(i)+.5f)/float(seams));
             b.tint=dye*fold;
-            b.face(Surface::Cloth,p,q,r,z,-X);
-            b.face(Surface::Cloth,q,p,z,r,X);
+            b.face(Surface::Textile,p,q,r,z,-X);
+            b.face(Surface::Textile,q,p,z,r,X);
         }
     }
     if(!k.level)for(int i=0;i<5;++i){
         const float x=side*(from-width*(float(i)+.08f)*.235f);
-        k.board({Surface::Cloth,colours[colour]},{x-.014f,-.032f,-.009f},{x+.014f,.049f,.011f});
+        k.board({Surface::Textile,colours[colour]},{x-.014f,-.032f,-.009f},{x+.014f,.049f,.011f});
     }
 }
 
@@ -58,7 +58,7 @@ uint32_t rug(Library& library,int width,int depth,int colour) {
         const V thread=glm::mix(flax,ground,.31f);
         const auto patch=[&](float a,float c,float z,float end,V tint){
             b.tint=tint;
-            b.quad(Surface::Cloth,{a,.004f,end},X,-Z,c-a,end-z);
+            b.quad(Surface::Textile,{a,.004f,end},X,-Z,c-a,end-z);
         };
         const auto border=[&](float a,float c,V tint){
             patch(-w+a,w-a,-d+a,-d+c,tint);
