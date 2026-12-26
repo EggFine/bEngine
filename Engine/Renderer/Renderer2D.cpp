@@ -1,6 +1,9 @@
 #include "Core/File.hpp"
 #include "Renderer/Renderer2D.hpp"
 #include "Core/Utf8.hpp"
+#ifdef BENGINE_MIXED
+#include "Renderer/Layer3D.hpp"
+#endif
 
 #include <SDL3/SDL.h>
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -124,6 +127,9 @@ struct Renderer2D::Impl {
     RendererPtr device;
     std::map<std::string, TexturePtr, std::less<>> images;
     std::unique_ptr<Font> font;
+#ifdef BENGINE_MIXED
+    LayerBuffer scratch;
+#endif
 
     Impl(Window& window, Extent canvas)
         : device(SDL_CreateRenderer(window.handle(), nullptr), SDL_DestroyRenderer) {
@@ -208,6 +214,23 @@ void Renderer2D::loadImage(std::string id, const std::filesystem::path& file) {
     check(texture && SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND));
     impl_->images.insert_or_assign(std::move(id), std::move(texture));
 }
+
+#ifdef BENGINE_MIXED
+void Renderer2D::render3D(std::string id, Extent size, const Layer3D& scene) {
+    const auto rgba = impl_->scratch.render(size, scene);
+    const auto found = impl_->images.find(id);
+    auto* old = found == impl_->images.end() ? nullptr : found->second.get();
+    if (old && old->format == SDL_PIXELFORMAT_RGBA32 && old->w == size.width && old->h == size.height) {
+        check(SDL_UpdateTexture(old, nullptr, rgba.data(), 4 * size.width));
+        return;
+    }
+    TexturePtr texture(SDL_CreateTexture(impl_->device.get(), SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
+                                         size.width, size.height), SDL_DestroyTexture);
+    check(texture && SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND) &&
+          SDL_UpdateTexture(texture.get(), nullptr, rgba.data(), 4 * size.width));
+    impl_->images.insert_or_assign(std::move(id), std::move(texture));
+}
+#endif
 
 void Renderer2D::unloadImage(std::string_view id) {
     auto it = impl_->images.find(id);

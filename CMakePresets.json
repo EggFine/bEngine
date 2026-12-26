@@ -24,7 +24,7 @@
       "displayName": "CI without a GPU",
       "description": "2D, audio, character and inventory modules with their tests. Needs no Vulkan SDK.",
       "inherits": "novel",
-      "cacheVariables": { "BENGINE_CHARACTER": "ON" }
+      "cacheVariables": { "BENGINE_CHARACTER": "ON", "BENGINE_MIXED": "ON" }
     },
     {
       "name": "debug",

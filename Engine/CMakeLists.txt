@@ -58,6 +58,11 @@ if(BENGINE_2D)
     add_library(bEngine::Renderer2D ALIAS bEngine2D)
     target_include_directories(bEngine2D SYSTEM PRIVATE "${stb_SOURCE_DIR}")
     target_link_libraries(bEngine2D PUBLIC bEngine::Engine bEngine::Audio PRIVATE SDL3::SDL3)
+    if(BENGINE_MIXED)
+        target_sources(bEngine2D PRIVATE Renderer/Layer3D.cpp)
+        target_link_libraries(bEngine2D PUBLIC glm::glm-header-only)
+        target_compile_definitions(bEngine2D PUBLIC BENGINE_MIXED=1)
+    endif()
     bengine_target(bEngine2D)
     add_library(bEngineVisualNovel2D STATIC EXCLUDE_FROM_ALL
         Modules/VisualNovel/ReaderUI.cpp

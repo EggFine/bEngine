@@ -40,7 +40,7 @@ install(FILES "${sdl3_SOURCE_DIR}/LICENSE.txt" DESTINATION Licenses RENAME SDL3.
 install(FILES "${spdlog_SOURCE_DIR}/LICENSE" DESTINATION Licenses RENAME spdlog.txt)
 install(FILES "${spdlog_SOURCE_DIR}/include/spdlog/fmt/bundled/fmt.license.rst"
         DESTINATION Licenses RENAME fmt.txt)
-if(NOT BENGINE_3D AND NOT BENGINE_PHYSICS)
+if(NOT BENGINE_3D AND NOT BENGINE_PHYSICS AND NOT BENGINE_MIXED)
     return()
 endif()
 
@@ -53,6 +53,9 @@ bengine_dependency(glm glm-1.0.3.tar.gz
 )
 FetchContent_MakeAvailable(glm)
 install(FILES "${glm_SOURCE_DIR}/copying.txt" DESTINATION Licenses RENAME glm.txt)
+if(NOT BENGINE_3D AND NOT BENGINE_PHYSICS)
+    return()
+endif()
 # Mesh simplification serves both LOD generation and collision cooking.
 set(MESHOPT_INSTALL OFF)
 bengine_dependency(meshoptimizer meshoptimizer-1.3.tar.gz

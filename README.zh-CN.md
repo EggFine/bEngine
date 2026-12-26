@@ -63,6 +63,7 @@
 
 **2D 与视觉小说**
 - 基于 SDL3 的画布，支持图像、文字和音频。
+- [在 2D 画布中插入三维图层](Docs/Mixed.md)，适合棋子、骰子和模型预览。CPU 光栅化与 Vulkan 渲染器共用网格格式。
 - 视觉小说运行时，含剧本格式、已读快进、历史回退、存读档和存档迁移，另有可直接接入的阅读界面。
 
 **玩法**
@@ -89,7 +90,19 @@
 
 ## 用 bEngine 制作
 
-两款开发中的游戏在推动引擎的功能。它们都不在本仓库中，下面的画面来自各自的自动测试。
+下面的游戏展示了引擎模块的不同组合，截图来自各自的自动测试。
+
+### [大富翁 Richman](https://github.com/EggFine/Richman)
+
+一款支持 2 至 8 人的地产桌游，可以单人挑战 AI，也可以局域网联机。游戏通过[混合绘制](Docs/Mixed.md)在 2D 棋盘与操作界面之间放置三维骰子、建筑和棋子。[Models.cpp](https://github.com/EggFine/Richman/blob/main/Source/Models.cpp) 展示了如何缓存静止的棋子，以及如何在骰子翻滚时按姿态重新绘制。
+
+<table>
+  <tr>
+    <td width="33%"><img width="225" alt="大富翁主菜单" src="https://raw.githubusercontent.com/EggFine/Richman/main/Docs/Menu.png"><br><sub>主菜单</sub></td>
+    <td width="33%"><img width="225" alt="神州高铁棋盘上方的两枚三维骰子" src="https://raw.githubusercontent.com/EggFine/Richman/main/Docs/Turn.png"><br><sub>掷骰与回合结果</sub></td>
+    <td width="33%"><img width="225" alt="海岛假日六个席位与微缩建筑" src="https://raw.githubusercontent.com/EggFine/Richman/main/Docs/Islands.png"><br><sub>海岛假日</sub></td>
+  </tr>
+</table>
 
 ### Project Ember
 
@@ -296,6 +309,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::Files` | 始终提供 | C++23 文件读写与 UTF-8 路径，可脱离窗口单独使用。 |
 | `bEngine::Audio` | `BENGINE_AUDIO` 或 `BENGINE_2D` | `AudioDevice` 管理 SDL 设备，`AudioPlayer` 播放 WAV。可单独使用。 |
 | `bEngine::Renderer2D` | `BENGINE_2D` | SDL 画布、图像和文字。为兼容已有项目继续传递音频依赖。 |
+| `bEngine::Renderer2D` | `BENGINE_MIXED` | [混合绘制](Docs/Mixed.md)。把有独立深度缓冲的 `be::Mesh` 实例画成透明图层，在画布里和 2D 指令交错使用。自动启用 2D 和 GLM，不要求 Vulkan 设备。 |
 | `bEngine::VisualNovel` | 按链接需求构建 | 无窗口的剧本、播放时钟、已读快进、历史回退、存读档和迁移。仅依赖 C++23 与 Files。 |
 | `bEngine::VisualNovel2D` | `BENGINE_2D` | [可直接接入的阅读器](Docs/VisualNovel.md#接入通用阅读器)，含舞台、对话框、快捷栏、分支、回看和存档界面。 |
 | `bEngine::Inventory` | 按链接需求构建 | 物品目录、带尺寸限制的格子、口袋和背包这类可嵌套的容器、拖拽移动、世界中的物品堆，以及文本存读档。放下的容器保留里面的东西。单件物品可带一个计数，比如枪里装了几发子弹。不依赖渲染，仅依赖 C++23。 |
