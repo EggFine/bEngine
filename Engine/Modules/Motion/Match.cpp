@@ -310,7 +310,12 @@ void Player::update(const Library& library, const Database& database, const Path
     wanted = tags;
     if (first || ending || changed || sinceSearch >= settings.interval) {
         sinceSearch = 0;
-        const Feature query = database.query(current, path);
+        // A clip played faster covers the same way as one of faster people.
+        Path asked = path;
+        const float share = 1 / (1 + (tempo - 1) * settings.forgiving);
+        asked.velocity *= share;
+        for (auto& p : asked.position) p *= share;
+        const Feature query = database.query(current, asked);
         // While the character travels, a body that stands would be carried along.
         const bool travelling = length(path.velocity) > .5f && length(path.position[1]) > .3f;
         const bool stay = !first && !ending && (clips[size_t(playing)].tags & tags) && (!travelling || database.travels(current));

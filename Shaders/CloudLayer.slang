@@ -44,18 +44,23 @@ bool cloudForm(float3 p,float width,bool known,inout CloudForm o){
     float3 q=p;
     q.xz-=lighting.flow.xy;
     q*=lighting.cloudLayer.z;
-    q.xz+=lighting.flow.zw*(o.h*o.h*21.);
+    q.xz+=lighting.flow.zw*(o.h*o.h*27.);
     q.y=558.+(o.h-.36)*980.;
     // Slowly varying coverage groups the cells into banks with clear air
     // in between. Convection pulls dense cells higher than isolated wisps.
     if(!known)o.front=field(turned(q,float2(7,3),22755.)+float3(.37,.22,.47),8600.,width);
     float4 front=o.front;
-    float4 cells=field(turned(q+(front.bag-.5)*154.,float2(15,-4),4096.)+float3(.76,.44,.19),4220.,width);
-    float mass=front.r*.34+cells.r*.17+cells.g*.35+front.b*.14;
-    float top=lerp(.47,.98,smoothstep(.29,.69,front.r+.14*(cells.g-.5)));
-    float base=.06+(front.g-.5)*.10+(cells.a-.5)*.03;
-    o.column=smoothstep(base-.03,base+.05,o.h)*(1.-smoothstep(top*.62,top,o.h));
-    o.edge=mass-(.676-.305*cover-.006*storm)+.172*(cells.b-.48)*(1.-.45*storm)-.29*(1.-o.column);
+    float4 cells=field(turned(q+(front.bag-.5)*217.,float2(15,-4),4096.)+float3(.76,.44,.19),4220.,width);
+    // Link neighbouring cells along the weather front. Thin detached
+    // banks share a condensation level but not a common upper boundary.
+    float mass=front.r*.37+cells.r*.17+cells.g*.32+front.b*.14;
+    float ridge=smoothstep(.32,.68,.66*front.r+.34*front.g);
+    float tower=smoothstep(.37,.72,.47*mass+.31*front.r+.22*cells.g);
+    float top=lerp(.34,.99,tower);
+    float base=.075+(front.g-.5)*.108+(cells.a-.5)*.047;
+    o.column=smoothstep(base-.025,base+.04,o.h)*(1.-smoothstep(top*.57,top,o.h));
+    float bank=(ridge-.45)*.097*(1.-storm);
+    o.edge=mass+bank-(.684-.32*cover-.005*storm)+.156*(cells.b-.48)*(1.-.5*storm)-.32*(1.-o.column);
     // Stratiform cloud fills the spaces below the storm towers without
     // replacing the lower boundary by a perfectly level, opaque slab.
     o.deck=storm*smoothstep(.12,.54,o.h)*(1.-smoothstep(.62,.92,o.h))*(.28+.6*cells.r);
@@ -73,11 +78,11 @@ float densityAt(CloudForm c,float width){
         float3 drift=float3(lighting.flow.x,.5*lighting.flow.x,lighting.flow.y);
         float billow=smoothstep(.05,.3,c.h);
         float4 fold=field(c.q/1024.+(c.front.bag-.5)*.24-drift/16384.,1024.,width);
-        float lump=.55*fold.g+.28*fold.b+.17*fold.a-.5;
-        edge+=.24*lump*lerp(.55,1.,billow)+.06*(fold.r-.5);
+        float lump=.51*fold.g+.32*fold.b+.17*fold.a-.5;
+        edge+=.28*lump*lerp(.53,1.,billow)+.063*(fold.r-.5);
         if(abs(edge)<.1&&width<40.){
             float4 fine=field(c.q/256.+fold.gbr*.2-drift/4096.,256.,width);
-            edge+=.115*(dot(fine.gba,float3(.52,.3,.18))-.5)*lerp(.6,1.,billow);
+            edge+=.138*(dot(fine.gba,float3(.52,.3,.18))-.5)*lerp(.64,1.,billow);
         }
     }
     return densityOf(c,edge,.026);
@@ -101,13 +106,16 @@ float opticalDepth(float3 p,float3 L,float width,CloudForm c){
 // Thin ice layer above the liquid cloud deck. The anisotropy follows the
 // upper-level wind. This layer can be seen through gaps in the cumulus.
 float cirrus(float3 origin,float3 ray){
-    float2 p=(origin.xz+ray.xz*shell(ray.y,5540.)-lighting.flow.xy*1.5)/16384.;
-    float2 f=float2(.8*p.x+.6*p.y,-.6*p.x+.8*p.y);
+    // Integer periods keep the high layer continuous when wind wraps.
+    float2 p=(origin.xz+ray.xz*shell(ray.y,5540.)-lighting.flow.xy*2.)/65536.;
+    float2 f=float2(3.*p.x+2.*p.y,3.*p.y-2.*p.x);
     float4 macro=field(float3(f.x,.73,f.y));
-    f.y+=.046*(macro.r-.5);
-    float4 streaks=field(float3(f.x*1.75,.57,f.y*3.5));
-    float veil=smoothstep(.46,.75,.54*macro.r+.34*streaks.r+.12*streaks.b);
-    return veil*smoothstep(.03,.42,ray.y)*(.17+.13*streaks.g);
+    f.y+=.052*(macro.r-.5)+.011*sin(6.283185*f.x);
+    float4 streaks=field(float3(f.x*2.,.57,f.y*5.));
+    float4 silk=field(float3(f.x*3.,.35,f.y*17.+.11*streaks.g));
+    float veil=smoothstep(.493,.74,.53*macro.r+.35*streaks.r+.12*streaks.b);
+    float filaments=smoothstep(.35,.7,silk.r*.54+silk.g*.46);
+    return veil*smoothstep(.065,.39,ray.y)*(.075+.31*filaments)*(1.-.78*smoothstep(.52,.9,lighting.climate.x));
 }
 
 // The sky along a view ray above the horizon: colour, and what the clouds let
@@ -139,9 +147,9 @@ float4 marchSky(float3 view,float offset,float spread,float stride,out float ran
     float forward=.63*phaseHG(mu,.68)+.25*phaseHG(mu,.31)+.12*phaseHG(mu,-.23);
     float3 solar=sunTint*(1.-.64*storm)*(.56+day*.44)*smoothstep(-.008,.13,lighting.sunBody.y);
     float3 moonlight=float3(.026,.039,.067)*smoothstep(.0,.16,lighting.moonBody.y);
-    float3 baseAmbient=lerp(float3(.044,.067,.106),float3(.060,.078,.098),storm);
+    float3 baseAmbient=lerp(float3(.037,.066,.119),float3(.060,.078,.098),storm);
     float3 topAmbient=lerp(float3(.235,.318,.424),float3(.19,.248,.286),storm);
-    float3 indirectTint=lerp(float3(1),float3(1.08,.65,.51),warm);
+    float3 indirectTint=lerp(float3(1),float3(.87,.68,.86),warm);
     // Farther than this only the haze shows, or a closed deck.
     const float farthest=48000.;
     end=min(end,max(begin,farthest)+2000.);
@@ -184,6 +192,12 @@ float4 marchSky(float3 view,float offset,float spread,float stride,out float ran
         float3 ambient=lerp(baseAmbient,topAmbient,smoothstep(.04,.94,h));
         ambient*=indirectTint*(.61+.39*day)*(1.-.36*den)*lighting.skyTint.rgb;
         float3 light=ambient*day*(1.+.46*storm)+(solar+moonlight)*illumination+float3(.002,.004,.012)*(1.-day);
+        // Light rims on the sunward, optically thin folds. The occluded
+        // base keeps the cooler colour of the sky below the cloud.
+        float rim=direct*(1.-powder)*(.18+.72*pow(align,5.))*(1.-storm);
+        light+=solar*rim;
+        float base=smoothstep(.0,.24,h);
+        light*=lerp(float3(.78,.85,.96),float3(1.06,1.03,1.),base);
         scatter+=tr*extinction*light;
         seen+=tr*extinction*float2(t,1.);
         tr*=1.-extinction;
@@ -217,7 +231,7 @@ float4 marchSky(float3 view,float offset,float spread,float stride,out float ran
             shafts+=exp(-densityAt(below+L*rise,120.,false,c)*12.)*.2;
         }
     }
-    float horizon=1.-exp(-(.000027+.000116*storm)*range);
+    float horizon=1.-exp(-(.000039+.000104*storm)*range);
     scatter=lerp(scatter,hazeLight(view)*(1.-tr),horizon);
     float3 c=(scatter+tr*sky)*(1.-.21*shaftWeight*(1.-shafts));
     c+=solar*shafts*shaftWeight*(.046+.27*pow(align,7))*(.78+.57*warm);

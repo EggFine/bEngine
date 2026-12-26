@@ -58,17 +58,53 @@ void scenery(Pasted& p, float x0, float y0, float x1, float y1, int make) {
     static constexpr glm::vec3 skies[] = {{.30f, .38f, .40f}, {.44f, .36f, .24f}, {.40f, .40f, .37f}, {.24f, .34f, .42f}};
     static constexpr glm::vec3 lands[] = {{.075f, .13f, .07f}, {.14f, .10f, .055f}, {.10f, .105f, .10f}, {.06f, .12f, .085f}};
     const float w = x1 - x0, h = y1 - y0;
-    p.flat(sheet(skies[make]), x0, y0, x1, y1);
+    // Tinted prints: mist on the river, successive ridges and a paper sun.
+    // All shapes live on the print, inside the same frame at every detail level.
+    using V=glm::vec3;
+    constexpr V face{0,0,1},right{1,0,0};
+    auto& b=p.k.b;
+    const auto at=[&](float u,float v){return V(x0+w*u,y0+h*v,p.z);};
+    const auto strip=[&](V a,V c,V d,V e,V low,V high){
+        b.soft(Surface::Cloth,{a,c,d,e},{face,face,face,face},right,{low,low,high,high});
+    };
+    const V haze=glm::mix(skies[make],cream.tint,.67f);
+    const float phase=1.45f*float(make);
+    const float sun=make%2?.68f:.29f;
+    strip(at(0,0),at(1,0),at(1,1),at(0,1),haze*1.41f,skies[make]*.65f);
     p.next();
-    p.flat(sheet(skies[make] * .62f), x0, y0, x1, y0 + h * .34f); // Water.
-    // Hills in steps, further ones paler.
-    for (int ridge = 0; ridge < 2; ++ridge) {
+    const float radius=.077f*std::min(w,h);
+    const auto disc=at(sun,.742f);
+    b.tint=V(.79f,.46f,.194f);
+    for(int i=0;i<16;++i){
+        const auto arc=[&](int k){
+            const float a=float(k)*.3926991f;
+            return disc+radius*V(std::cos(a),std::sin(a),0);
+        };
+        b.face(Surface::Board,disc,arc(i),arc(i+1),arc(i+1),right);
+    }
+    p.next();
+    for(int ridge=0;ridge<3;++ridge){
+        const float t=float(ridge);
+        const auto crest=[&](float u){
+            const float top=.577f-.123f*t+.111f*std::sin(7*u+phase+2*t)
+                +.049f*std::sin(17*u+1.3f*t+phase)+.023f*std::sin(52*u+5*t);
+            return at(u,top);
+        };
+        const V tint=glm::mix(lands[make],skies[make],.65f-.29f*t);
+        const int steps=p.k.level?11:38;
+        for(int i=0;i<steps;++i){
+            const float u=float(i)/float(steps),v=float(i+1)/float(steps);
+            strip(at(u,0),at(v,0),crest(v),crest(u),haze,tint);
+        }
         p.next();
-        const int n = p.k.level ? 5 : 12;
-        for (int i = 0; i < n; ++i) {
-            const float a = float(i) / float(n), b = float(i + 1) / float(n), m = (a + b) * .5f;
-            const float top = ridge ? .26f + .16f * std::abs(std::sin(m * 5.1f + float(make) * 1.7f)) : .42f + .26f * std::abs(std::sin(m * 4.2f + float(make)));
-            p.flat(sheet(glm::mix(lands[make], skies[make], ridge ? .06f : .45f)), x0 + a * w, y0 + h * (ridge ? .1f : .32f), x0 + b * w, y0 + h * top);
+    }
+    strip(at(0,0),at(1,0),at(1,.214f),at(0,.214f),skies[make]*.55f,haze);
+    if(!p.k.level){
+        p.next();
+        for(int i=0;i<6;++i){
+            const float t=float(i),a=.05f+.025f*std::sin(5*t),v=.032f+.029f*t;
+            b.tint=haze*1.23f;
+            b.quad(Surface::Cloth,at(sun-a,v),right,{0,1,0},2*a*w,.008f*h);
         }
     }
 }
@@ -108,8 +144,15 @@ void draw(Bench& k, Hung kind, int v, glm::vec2 half) {
     case Hung::Picture: {
         const Stuff wood = v < 2 ? timber(v * 2) : v == 2 ? gold : panelling(4);
         k.board(ink, {-w + .02f, -h + .02f, 0}, {w - .02f, h - .02f, p.z});
-        scenery(p, -w + .035f, -h + .035f, w - .035f, h - .035f, v);
+        p.flat(faded(cream,1.09f),-w+.036f,-h+.036f,w-.036f,h-.036f);
+        p.next();
+        scenery(p, -w + .074f, -h + .078f, w - .074f, h - .071f, v);
         p.frame(wood, w, h, .04f, .028f);
+        if(!k.level){
+            p.z=.029f;
+            for(float y:{-h+.024f,h-.03f})p.flat(gold,-w+.024f,y,w-.024f,y+.006f);
+            for(float x:{-w+.024f,w-.03f})p.flat(gold,x,-h+.024f,x+.006f,h-.024f);
+        }
         break;
     }
     case Hung::Scroll: {

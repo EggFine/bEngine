@@ -196,6 +196,8 @@ struct Batch {
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices, firstIndex;
     std::vector<uint32_t> lodIndices, firstLodIndex; // The same for the plainer levels.
+    void append(const Shape&); // A shape and all of its levels stay in the same upload.
+    size_t bytes() const { return vertices.size()*sizeof(Vertex) + (indices.size()+lodIndices.size())*sizeof(uint32_t); }
 };
 Batch batch(const Library&, size_t first = 0);
 

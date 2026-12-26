@@ -33,7 +33,7 @@ uint32_t RoomTable::add(const RoomLight& in) {
         light_.reserve(vk::DeviceSize(used_) * sizeof(uint32_t));
         light_.write(vk::DeviceSize(h.first) * sizeof(uint32_t), in.words.data(), in.words.size() * sizeof(uint32_t));
     }
-    draw();
+    map_.clear();
     return id;
 }
 
@@ -42,7 +42,7 @@ void RoomTable::remove(uint32_t id, uint64_t frame) {
     if (it == houses_.end()) return;
     if (it->second.count) retired_.push_back({frame, it->second.first, it->second.count});
     houses_.erase(it);
-    draw();
+    map_.clear();
 }
 
 void RoomTable::clear() {
@@ -50,7 +50,7 @@ void RoomTable::clear() {
     retired_.clear();
     free_ = {};
     used_ = 0;
-    draw();
+    map_.clear();
 }
 
 void RoomTable::recycle(uint64_t frame) {
@@ -75,7 +75,7 @@ void RoomTable::draw() {
     glm::vec2 low(std::numeric_limits<float>::max()), high(-low);
     struct Stand { glm::vec2 middle, half, across, along, reach; };
     std::vector<std::pair<uint32_t, Stand>> stands;
-    std::vector<uint32_t> records;
+    stands.reserve(std::min(houses_.size(),Most));
     for (const auto& [id, h] : houses_) {
         const auto& l = h.light;
         if (!h.count || stands.size() == Most) continue;
@@ -88,7 +88,7 @@ void RoomTable::draw() {
         const uint32_t record[HouseWords]{bits(l.origin.x), bits(l.origin.y), bits(l.origin.z), bits(l.turn.x), bits(l.turn.y),
                                           bits(l.low.x), bits(l.low.y), bits(l.low.z), bits(size.x), bits(size.y), bits(size.z),
                                           h.first, l.storeys, l.across, bits(float(l.storeys) / std::max(size.y, .01f)), 0};
-        records.insert(records.end(), std::begin(record), std::end(record));
+        map_.insert(map_.end(), std::begin(record), std::end(record));
     }
     if (stands.empty()) return;
     const glm::vec2 span = high - low;
@@ -99,7 +99,6 @@ void RoomTable::draw() {
         if (uint64_t(count.x) * count.y <= MostCells) break;
     }
     map_[0] = bits(low.x), map_[1] = bits(low.y), map_[2] = bits(1 / cell), map_[3] = count.x | count.y << 16;
-    map_.insert(map_.end(), records.begin(), records.end());
     map_.resize(Header + HouseWords * 256 + size_t(count.x) * count.y);
     uint32_t* cells = map_.data() + Header + HouseWords * 256;
     for (const auto& [name, s] : stands) {
@@ -118,6 +117,9 @@ void RoomTable::draw() {
 }
 
 void RoomTable::bind(uint32_t frame, vk::DescriptorSet set) {
+    // Multiple houses can arrive or leave between frames. Rebuild once
+    // from the final list. Even a map with no houses has a nonempty header.
+    if (map_.empty()) draw();
     auto& map = *maps_[frame];
     if (written_[frame] != version_) {
         map.write(map_.data(), map_.size() * sizeof(uint32_t));

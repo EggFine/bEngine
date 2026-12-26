@@ -219,14 +219,18 @@ void DeviceTable::settle(bool poll) {
 }
 
 void DeviceTable::prebind(vk::DeviceSize bytes) {
-    if (sparse_ && bytes>std::max(size_,pending_)) bind(std::min(bytes,reach_),false);
+    if (!sparse_ || bytes<=std::max(size_,pending_)) return;
+    // Speculation must not wait for the fence of an earlier binding.
+    // A later growth will retry, or reserve() will wait when actually needed.
+    settle(true);
+    if (!pending_ && size_<reach_) bind(std::min(bytes,reach_),false);
 }
 
 void DeviceTable::reserve(vk::DeviceSize bytes) {
     if (bytes<=size_) return;
     if (sparse_) {
         if (bytes<=pending_) { settle(false); return; }
-        bind(std::max(bytes,std::min(reach_,size_+size_/4)),true);
+        bind(bytes,true);
         return;
     }
     const auto grown=std::max(bytes,size_+size_/2);

@@ -17,6 +17,7 @@ struct Sprite {
     glm::vec4 tint{1};
     glm::vec4 effect{};
     glm::vec4 params{};
+    uint32_t picture{}; // From Renderer::addPicture, to show that instead of the atlas. Zero: the atlas.
 };
 
 struct PointLight {
@@ -62,6 +63,9 @@ struct SceneView {
     // Per-part culling, level of detail and draw commands on the GPU, where the
     // device allows it. Off records them on the CPU, for diagnostics and A/B timing.
     bool gpuDriven = true;
+    // False only when no surface in this view samples the planar reflection
+    // atlas. The first frame still initializes the bound images.
+    bool captureReflections = true;
     // Further skinned characters. Each holds ActorJoints transforms, current and
     // previous frame, read by materials whose `palette` names it.
     static constexpr size_t ActorJoints=64,MaxActors=8;

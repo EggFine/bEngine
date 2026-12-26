@@ -172,15 +172,16 @@ float3 lightSurface(Varying input, float3 base, float3 n, float3 eye, float faci
         PointLight light = lighting.lights[j];
         float3 L = light.positionRadius.xyz-input.world;
         float d2 = max(dot(L,L),0.001);
-        float falloff = saturate(1-d2/(light.positionRadius.w*light.positionRadius.w))*spotCone(light.spot,L);
+        float power=localPower(light,L);
+        if(power<=0.)continue;
+        if(projectedLight(j))power*=spotVisibility(input.world,normalize(input.normal)*facing,light);
         float3 l = L*rsqrt(d2);
         float nlLocal = saturate(dot(n,l));
         float nhLocal = saturate(dot(n,normalize(view+l)));
         float dLocal = 1 + nhLocal*nhLocal*(a2-1);
         float gLocal = 0.5 / max(nlLocal*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nlLocal*nlLocal*(1-a2)+a2),1e-4);
         float3 specLocal = f0 * gLocal * a2 / max(dLocal*dLocal,1e-5);
-        result += light.colorIntensity.rgb * light.colorIntensity.w *
-                  (falloff*falloff/(d2+0.15)) * nlLocal * (diffuse + specLocal) * ao;
+        result += light.colorIntensity.rgb * power * nlLocal * (diffuse + specLocal) * ao;
     }
     result += emissionMap.Sample(texCoords(input.tex,4)).rgb * material.emissionCutoff.rgb;
     float distance = length(eye-input.world);

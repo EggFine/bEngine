@@ -8,12 +8,14 @@ bool environmentEnabled(){return lighting.air.y>.5;}
 
 float3 clearAtmosphere(float3 d){
     float h=saturate(d.y);
-    float horizon=pow(1.-h,3.4);
+    float horizon=pow(1.-h,lerp(4.45,3.35,smoothstep(.42,.94,lighting.climate.x)));
     float warm=lighting.sky.x;
     float overcast=smoothstep(.49,1.,lighting.climate.x);
-    float3 zenith=lerp(float3(.042,.161,.357),float3(.182,.237,.302),overcast);
-    float3 rim=lerp(float3(.802,.94,1.066),float3(.494,.557,.615),overcast);
+    float3 zenith=lerp(float3(.025,.129,.343),float3(.182,.237,.302),overcast);
+    float3 rim=lerp(float3(.765,.936,1.09),float3(.494,.557,.615),overcast);
     float3 color=lerp(zenith,rim,horizon);
+    // Blue scattered light survives above the low, nearly white aerosol layer.
+    color+=float3(.005,.041,.101)*4.*h*(1.-h)*(1.-overcast);
     float cosine=saturate(dot(d,lighting.sunBody.xyz));
     color+=float3(.88,.69,.46)*(pow(cosine,7)*.16+pow(cosine,49)*.58)*(1.-.7*overcast);
     color=lerp(color,float3(1.23,.462,.144)*(horizon+.18),warm*.67);
@@ -27,17 +29,25 @@ float2 hemisphereUV(float3 d){
 // The sky without clouds, in the colours of a low sun.
 float3 openSky(float3 d){
     float golden=lighting.sky.x*smoothstep(.1,1.,lighting.radianceDay.w);
-    float3 amber=lerp(float3(.08,.145,.272),float3(.99,.339,.085),pow(1.-saturate(d.y),2.66));
-    amber+=.27*float3(1.,.39,.12)*pow(saturate(dot(d,lighting.sun.xyz)),14);
+    float facing=smoothstep(-.7,.97,dot(d,lighting.sunBody.xyz));
+    float h=saturate(d.y);
+    float3 rim=lerp(float3(.51,.364,.358),float3(1.12,.396,.104),facing);
+    float3 amber=lerp(float3(.038,.106,.245),rim,pow(1.-h,lerp(4.9,3.48,facing)));
+    amber+=.34*float3(1.,.39,.12)*pow(saturate(dot(d,lighting.sun.xyz)),14);
+    amber+=float3(.062,.016,.035)*(1.-facing)*exp(-95.*(h-.146)*(h-.146));
     return lerp(clearAtmosphere(d),amber,golden);
 }
 float3 skyIrradiance(){
     float storm=lighting.climate.z;
     float cloud=smoothstep(.5,1.,lighting.climate.x);
-    float3 light=lerp(float3(.363,.509,.696),float3(.504,.566,.604),cloud);
+    float3 light=lerp(float3(.344,.482,.668),float3(.494,.56,.612),cloud);
     light*=1.-.54*storm;
-    light*=lerp(float3(1),float3(1.06,.74,.58),lighting.sky.x);
-    return lighting.skyTint.rgb*lerp(float3(.015,.024,.05),light,lighting.radianceDay.w);
+    // Even under a golden horizon the zenith still illuminates shadows
+    // with cooler light. Irradiance falls before the solar disc sets.
+    float altitude=smoothstep(-.025,.45,lighting.sunBody.y);
+    light*=lerp(.37,1.,altitude)*lerp(float3(1),float3(1.12,.88,.81),lighting.sky.x*(1.-.58*cloud));
+    float3 night=float3(.028,.043,.074)*(1.-.58*storm);
+    return lighting.skyTint.rgb*lerp(night,light,lighting.radianceDay.w);
 }
 // What distance fades to, looking along a direction. The low sky fades to it
 // too, so the land, the haze and the sky meet without an edge. `share` is how
@@ -118,14 +128,18 @@ float3 weatherBackdrop(float3 d){
 }
 float cloudVisibility(float3 p){
     if(!environmentEnabled())return 1.;
-    if(lighting.cloudLayer.w<.5)return 1.-.76*smoothstep(.42,1.,lighting.climate.x);
+    // The dry cloud model retains a small direct component. When rain
+    // fills the gap below a closed deck, only diffuse skylight remains.
+    float beam=1.-smoothstep(.76,.97,lighting.climate.x)*smoothstep(.12,.64,lighting.climate.z);
+    if(beam<=0.)return 0.;
+    if(lighting.cloudLayer.w<.5)return beam*(1.-.76*smoothstep(.42,1.,lighting.climate.x));
     float altitude=max(10.,lerp(lighting.cloudLayer.x,lighting.cloudLayer.y,.38)-lighting.observer.y);
     float3 projected=normalize(lighting.sun.xyz+(p-lighting.observer.xyz)*(lighting.sun.y/altitude));
     // Offset the solar ray at the layer's mean altitude to project moving
     // shadows onto receivers instead of darkening the whole scene uniformly.
     float2 uv=hemisphereUV(projected);
     float a=atmosphereMap.SampleLevel(uv,0).a;
-    return lerp(.038,1.,smoothstep(.02,.96,a));
+    return beam*lerp(.038,1.,smoothstep(.02,.96,a));
 }
 float3 weatherSun(float3 p){
     return lighting.radianceDay.rgb*cloudVisibility(p);
@@ -134,7 +148,14 @@ float3 weatherSun(float3 p){
 // independent. Weather can relight a static region without rebuilding probes.
 float3 diffuseEnvironment(float3 p,float3 n,float3 sunAtReceiver){
     float3 sky=skyIrradiance();
-    float3 hemi=sky*lerp(float3(.185,.156,.122),float3(1),saturate(.52+.52*n.y));
+    float up=saturate(.5+.5*n.y);
+    // Use separate upper and lower hemispheres. A wall catches diffuse
+    // skylight and some sunlight returned by the street. Ceilings do not
+    // face the open sky. Baked areas already include their own bounce.
+    float3 ground=sky*float3(.18,.155,.125);
+    if(lighting.gridSize.w<.5)
+        ground+=sunAtReceiver*max(0.,lighting.sun.y)*float3(.044,.036,.028);
+    float3 hemi=lerp(ground,sky,up);
     if(lighting.gridSize.w<.5)return hemi;
     float3 grid=(p-lighting.gridMin.xyz)/lighting.gridMin.w+n*.34;
     float3 inside=min(grid,lighting.gridSize.xyz-1.-grid);
@@ -153,18 +174,50 @@ float3 diffuseEnvironment(float3 p,float3 n,float3 sunAtReceiver){
 
 float3 weatherFog(float3 c,float3 p,float3 viewDir,float distance){
     float h=max(0.,.5*(p.y+lighting.observer.y)-lighting.hazeTint.w);
-    float haze=1.-exp(-hazeDepth(p.y,distance));
+    // Keep contrast in the first street, with a low, denser layer over
+    // distant ground. Preserve the far horizon and storm visibility.
+    float depth=hazeDepth(p.y,distance);
+    float low=exp(-h*.048);
+    float clear=1.-smoothstep(.4,.92,lighting.climate.x);
+    float middle=smoothstep(42.,225.,distance)*(1.-smoothstep(320.,1150.,distance));
+    depth*=1.+clear*((.28*low-.11)*middle-.21*(1.-smoothstep(10.,95.,distance)));
+    // A shallow humid layer collects between roof lines. Integrate over
+    // the eye-to-surface segment so hills emerge above the layer, and the
+    // visible depth changes continuously when walking up to a rooftop.
+    float day=lighting.radianceDay.w;
+    float golden=lighting.sky.x*day;
+    float2 heights=max(0.,float2(lighting.observer.y,p.y)-lighting.hazeTint.w);
+    float humid=thinning(heights.x,heights.y,23.);
+    float beyond=max(0.,distance-34.);
+    float bank=(1.-exp(-beyond*.00165))*smoothstep(0.,112.,beyond);
+    float airMass=clear*bank*(.24+humid*(1.08+.63*golden+.27*lighting.climate.w));
+    depth+=airMass*lerp(.19,1.,day);
+    float haze=1.-exp(-depth);
     float3 air=hazeLight(viewDir,haze);
+    float toward=smoothstep(-.14,.97,dot(lighting.sunBody.xyz,viewDir));
+    float3 tint=lerp(float3(.73,.926,1.075),float3(1.05,1.,.94),toward);
+    tint=lerp(tint,lerp(float3(.70,.91,1.25),float3(1.09,.954,.79),toward),golden);
+    air*=lerp(float3(1),tint,clear*day*smoothstep(18.,178.,distance)*(1.-haze*haze));
+    // Short wavelengths scatter out of the line of sight more readily.
+    // At the horizon all channels must still converge to the same sky.
+    float chroma=haze*(1.-haze)*clear*day;
+    c=lerp(c,dot(c,float3(.2126,.7152,.0722)).xxx,.58*chroma);
+    c*=1.+float3(.14,.021,-.15)*chroma;
     // Wind-sheared curtains of spray appear between the camera and the
     // object. Keep these in world space so they do not follow the screen.
     float rain=lighting.climate.z;
-    if(rain>.015){
+    // After a shower, patches of mist linger over wet low ground. Keep
+    // nearby rooms clear and fade the effect as the ground dries.
+    float residual=lighting.climate.w*(1.-smoothstep(.03,.42,rain));
+    residual*=smoothstep(12.,48.,distance)*exp(-h*.16);
+    if(rain>.015 || residual>.005){
         float3 mid=lerp(lighting.observer.xyz,p,.63);
         mid.xz-=lighting.flow.xy*.25;
         mid.xz-=lighting.flow.zw*mid.y*.12;
         float2 mist=cloudField.SampleLevel(mid*float3(.015625,.00390625,.015625),0).rg;
         float patch=smoothstep(.26,.75,mist.r*.70+mist.g*.30);
         float aerosol=rain*(.0028+.012*patch)*exp(-h*.085);
+        aerosol+=.0024*residual*residual*(.15+.85*patch);
         haze=1.-(1.-haze)*exp(-aerosol*max(0.,distance-3.5));
         air+=lighting.hazeTint.rgb*rain*patch*float3(.026,.032,.034);
     }

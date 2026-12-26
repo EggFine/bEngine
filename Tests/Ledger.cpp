@@ -208,6 +208,46 @@ void shared(const fs::path& dir) {
     for (const fs::path& f : before) check(fs::exists(f), "Deleted what a damaged head may need");
 }
 
+void retry(const fs::path& dir) {
+    const fs::path head = dir / "slot.sav";
+    Ledger book(dir, fresh(), {head});
+    book.put(at(0,0), "first", 1);
+    book.put(at(16000,0), "erase", 1);
+    book.save(head, with("first"));
+    only(book);
+    book.put(at(0,0), "second", 2);
+    book.erase(at(16000,0));
+    bool threw = false;
+    try {
+        book.save(head, [](const Table&) -> std::string { throw std::runtime_error("no head"); });
+    } catch (const std::runtime_error&) { threw = true; }
+    check(threw && !book.saving() && book.notices().empty(), "A rejected head started a job");
+    check(tableOf(head).regions.size() == 2, "A rejected head replaced the last save");
+    const auto id = book.save(head, with("retry"));
+    const auto saved = only(book);
+    check(id && saved.kind == Notice::Kind::Saved && saved.request == id, "Wrong retry notice");
+    Ledger again(dir, tableOf(head), {head});
+    const auto* r = again.find(at(0,0));
+    check(r && r->data == "second" && !again.find(at(16000,0)), "Retry lost changes");
+
+    // A region write can fail before the head is touched.
+    const auto blocked = dir / "blocked";
+    std::ofstream(blocked) << "file in place of directory";
+    Ledger other(dir, fresh("blocked"), {head});
+    other.put(at(0,0), "third", 3);
+    const auto failed = other.save(head, with("failed"));
+    const auto n = only(other);
+    check(n.kind == Notice::Kind::Failed && n.request == failed && n.file != head, "Unidentified region failure");
+    check(tableOf(head).folder == "world", "Failed region replaced the head");
+    fs::remove(blocked);
+    const auto last = other.save(head, with("ok"));
+    const auto ok = only(other);
+    check(last != failed && ok.kind == Notice::Kind::Saved && ok.request == last, "Wrong notice after a failed region");
+    Ledger finalRead(dir, tableOf(head), {head});
+    const auto* value = finalRead.find(at(0,0));
+    check(value && value->data == "third", "No record after a failed region");
+}
+
 // Ten thousand changes, as a long game leaves them.
 void large(const fs::path& dir) {
     const fs::path head = dir / "slot.sav";
@@ -312,6 +352,7 @@ int main(int count, char** words) {
             return dir / name;
         };
         roundTrip(in("round"));
+        retry(in("retry"));
         damage(in("damage"));
         shared(in("shared"));
         large(in("large"));

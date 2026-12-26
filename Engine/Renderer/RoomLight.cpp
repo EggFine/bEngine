@@ -38,6 +38,9 @@ RoomLight::RoomLight(glm::vec3 at, glm::vec2 turned, std::span<const float> floo
             std::max({r.count.x, r.count.y, r.count.z}) > 255 || r.light.size() != size_t(r.count.x) * r.count.y * r.count.z)
             throw std::invalid_argument("Room light has an impossible room");
         low.x = std::min(low.x, r.low.x), low.z = std::min(low.z, r.low.y);
+        // A ground-floor grid can start at a recessed street entrance.
+        // Keep the nominal storey heights intact for the other rooms.
+        if (r.storey == 0) low.y = std::min(low.y, r.first.y);
         high.x = std::max(high.x, r.high.x), high.z = std::max(high.z, r.high.y);
         if (on[size_t(r.storey)].size() < 255) on[size_t(r.storey)].push_back(&r);
     }
@@ -68,10 +71,35 @@ RoomLight::RoomLight(glm::vec3 at, glm::vec2 turned, std::span<const float> floo
             const Room& r = *here[k];
             const auto light = uint32_t(words.size());
             words.insert(words.end(), r.light.begin(), r.light.end());
+            // Zero is the old grid-only representation. The optional block
+            // stores two counts followed by four words per shape (Rooms.slang).
+            uint32_t detail = 0;
+            if (!r.apertures.empty() || !r.occluders.empty()) {
+                if (r.apertures.size() > 65535 || r.occluders.size() > 65535)
+                    throw std::invalid_argument("Too many light shapes in a room");
+                detail = uint32_t(words.size());
+                words.push_back(uint32_t(r.apertures.size()) | uint32_t(r.occluders.size()) << 16);
+                const auto unit = [](float v) { return uint32_t(std::lround(std::clamp(v, 0.f, 1.f) * 255)); };
+                for (const auto& a : r.apertures) {
+                    const auto c = a.middle - low;
+                    const uint32_t axis = a.outward.x > .5f ? 0 : a.outward.x < -.5f ? 1 : a.outward.y > 0 ? 2 : 3;
+                    words.push_back(halves(c.x, c.z));
+                    words.push_back(halves(c.y, a.width));
+                    words.push_back(halves(a.height, 0) | axis << 16);
+                    words.push_back(unit(a.transmission) | unit(a.horizon) << 8 | unit(a.limit) << 16);
+                }
+                for (const auto& o : r.occluders) {
+                    const auto a = o.low - low, b = o.high - low;
+                    words.push_back(halves(a.x, b.x));
+                    words.push_back(halves(a.y, b.y));
+                    words.push_back(halves(a.z, b.z));
+                    words.push_back(unit(o.density));
+                }
+            }
             const std::array<uint32_t, RoomWords> record{
                 halves(r.low.x - low.x, r.high.x - low.x), halves(r.low.y - low.z, r.high.y - low.z),
                 halves(r.first.x - low.x, r.last.x - low.x), halves(r.first.z - low.z, r.last.z - low.z),
-                halves(r.first.y - low.y, r.last.y - low.y), r.count.x | r.count.y << 8 | r.count.z << 16, light, 0};
+                halves(r.first.y - low.y, r.last.y - low.y), r.count.x | r.count.y << 8 | r.count.z << 16, light, detail};
             std::ranges::copy(record, words.begin() + std::ptrdiff_t(first + k * RoomWords));
         }
         words[size_t(s) * StoreyWords] = std::bit_cast<uint32_t>(floors[s] - low.y);

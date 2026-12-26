@@ -147,6 +147,12 @@ Plan plan(const Impact& i) {
     // The air pushed aside and the first bite of the contact.
     const float strength = 10 * std::log10(std::max(energy, 1e-4f)), top = std::clamp(.55f / contact, 160.f, 9000.f);
     p.hiss.push_back({top * .15f, top, pascals(58 + strength * .8f), 0, contact * .3f, contact + .003f});
+    // A solid lump stopped dead shoves the air aside all at once. That is most of
+    // a hammer on a wall: its own notes lie above hearing. What is soft takes long.
+    if (i.striker.form == Form::Lump) {
+        const float volume = i.mass / i.striker.material->density;
+        p.hiss.push_back({top * .3f, top * 2, 1.2f * volume * i.speed / (4 * Pi * 343 * contact * contact), 0, contact * .3f, contact + .0012f});
+    }
     if (i.slide > 0) {
         const float rough = std::max(i.striker.material->grit, i.struck.material->grit);
         p.hiss.push_back({900, 2500 + 5000 * rough, pascals(46 + 20 * std::log10(1 + i.slide) + 14 * rough), 0, .03f,

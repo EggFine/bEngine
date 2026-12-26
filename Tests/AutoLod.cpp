@@ -77,6 +77,11 @@ Mesh plane() {
     expect(chooseLod(p,v,1080,0)==0 && chooseLod(p,v,1080,1)==1,"Hysteresis band");
     v.cameraCut=true;
     expect(chooseLod(p,v,1080,1)==0,"Cut invalidates history");
+    auto authored=p;
+    authored.levelsByError=true;
+    expect(chooseLod(authored,v,1080,0)>0,"Authored levels ignore the diameter limit");
+    authored.lods[0].error=2.f;
+    expect(chooseLod(authored,v,1080,0)==0,"Authored levels still respect pixel error");
     v=camera(90);v.lodPixelError=0;
     expect(chooseLod(p,v,1080,3)==0,"LOD0 override");
     auto unsafe=p;unsafe.lods[0].error=2.f;

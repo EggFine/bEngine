@@ -10,14 +10,14 @@ struct PointLight
     float4 colorIntensity;
     float4 spot; // Direction the light faces, and the cosine of the outer half angle. Zero W lights all around.
 };
-// 0 outside a spot light's cone, 1 inside its inner 45 percent, smooth between.
+// A focused centre and a broad spill from the reflector. Fade both to
+// zero before the edge of the projection, even on a nearby white wall.
 float spotCone(float4 spot,float3 toLight)
 {
     if(spot.w<=0)return 1;
-    float c=dot(-normalize(toLight),spot.xyz);
-    float inner=lerp(spot.w,1.,.45);
-    float t=saturate((c-spot.w)/max(inner-spot.w,1e-4));
-    return t*t*(3-2*t);
+    float c=-dot(toLight,spot.xyz)*rsqrt(max(1e-7,dot(toLight,toLight)));
+    float r2=saturate((1.-c)/max(1.-spot.w,1e-5));
+    return (.56*exp2(-12.*r2)+.38*exp2(-4.1*r2)+.06)*(1.-smoothstep(.29,1.,r2));
 }
 
 struct Lighting
@@ -51,6 +51,7 @@ struct Lighting
     float4x4 middleMatrix[2];
     float4 cascades; // Half widths of the near and middle maps in metres, how far the later middle and distant ones have
                      // faded in. Without cascades zero, whether casters that move have a map, and zeros.
+    float4x4 spotMatrix; // localCount.z is light index + 1, .w is the texel size.
 #ifdef BENGINE_OBJECT_PALETTE
     float4x4 pose[64];
     float4x4 previousPose[64];
@@ -89,8 +90,66 @@ struct DrawRecord
 [[vk::binding(1,1)]] StructuredBuffer<Surface> surfaces;
 // Casters that move, then the near, middle and distant maps, each earlier and
 // later. The earlier distant one can be the map of the whole scene.
-[[vk::binding(2,1)]] Sampler2DShadow sunMaps[7];
+// The last layer is the shadow of the first active spotlight.
+[[vk::binding(2,1)]] Sampler2DShadow sunMaps[8];
 [[vk::binding(4,1)]] Sampler2D sceneTextures[];
+
+// Only the first active projector gets a shadow map. Other local lights
+// remain independent of its index (a muzzle flash may precede the spot).
+bool projectedLight(int index){return int(lighting.localCount.z)==index+1;}
+float spotTest(float3 world){
+    float4 p=mul(lighting.spotMatrix,float4(world,1));
+    if(p.z<=0.||p.z>=p.w||any(abs(p.xy)>p.w))return 0.;
+    return sunMaps[7].SampleCmpLevelZero(p.xy*(.5/p.w)+.5,p.z/p.w);
+}
+float localPower(PointLight lamp,float3 toLight){
+    float dist2=dot(toLight,toLight);
+    float reach2=lamp.positionRadius.w*lamp.positionRadius.w;
+    if(dist2>=reach2)return 0.;
+    float fraction=dist2/reach2;
+    float radial=1.-(lamp.spot.w>0.?fraction*fraction:fraction);
+    float energy=lamp.colorIntensity.w*radial*radial*spotCone(lamp.spot,toLight)/(.39+dist2);
+    // Compress just the near-field peak. Far from an emitter the
+    // inverse-square response and finite range are retained.
+    return energy/(1.+energy*(lamp.spot.w>0.?.255:.085));
+}
+float spotVisibility(float3 world,float3 normal,PointLight lamp){
+    float3 toLight=lamp.positionRadius.xyz-world;
+    float nl=dot(normal,toLight);
+    float texel=lighting.localCount.w;
+    float distance=max(.04,-dot(toLight,lamp.spot.xyz));
+    float3 offset=normal*sign(nl)*(.001+texel*distance*.95);
+    float4 p=mul(lighting.spotMatrix,float4(world+offset,1));
+    if(p.z<=0.||p.z>=p.w||any(abs(p.xy)>p.w))return 0.;
+    float2 uv=p.xy*(.5/p.w)+.5;
+    float depth=p.z/p.w;
+    // For a perspective projection, reciprocal depth is affine over
+    // a plane. Correct the comparison at each tap on sloping receivers.
+    float farZ=lamp.positionRadius.w;
+    float dz=.04*farZ/(farZ-.04);
+    float2 projected=mul(lighting.spotMatrix,float4(normal,0)).xy;
+    float slope=(1.-lamp.spot.w*lamp.spot.w)/max(.0025,lamp.spot.w*lamp.spot.w);
+    float2 gradient=2.*dz*projected*slope*1.1*sign(nl)/max(abs(nl),distance*.15);
+    depth-=dz*(.65*texel+.0005/distance)/distance;
+    // Estimate blocker separation with depth comparisons. A contact
+    // stays crisp while a more distant blocker casts a broader penumbra.
+    float gap=dz/distance;
+    float separation=0.;
+    [unroll]for(int k=0;k<4;++k){
+        float2 shift=float2((k&1)!=0?1.:-1.,(k&2)!=0?1.:-1.)*texel*1.55;
+        float z=depth+dot(gradient,shift);
+        separation+=1.-sunMaps[7].SampleCmpLevelZero(uv+shift,z-gap*.12);
+        separation+=1.-sunMaps[7].SampleCmpLevelZero(uv+shift,z-gap*.65);
+    }
+    float radius=texel*(1.15+.48*separation);
+    float sum=0.;
+    [unroll]for(int k=0;k<16;++k){
+        float angle=float(k)*2.399963;
+        float2 shift=float2(cos(angle),sin(angle))*sqrt((float(k)+.5)/16.)*radius;
+        sum+=sunMaps[7].SampleCmpLevelZero(uv+shift,depth+dot(gradient,shift));
+    }
+    return sum/16.;
+}
 
 // Every entry point that draws scene parts calls useDraw first: vertex shaders
 // with SV_VulkanInstanceID, fragment shaders with the flat index they were given.

@@ -648,6 +648,10 @@ void impacts() {
     auto held = knock;
     held.striker.held = 1;
     check(render(held).seconds() < render(knock).seconds() * .5f, "A held pipe stops ringing");
+    const Impact hammer{{&materials::Steel, Form::Lump, .11f, .026f, .45f}, {&materials::Concrete, Form::Plate, 3, 0, .25f}, .8f, 12};
+    auto mallet = hammer;
+    mallet.striker.material = &materials::Rubber;
+    check(loudness(hammer) > 100 && loudness(hammer) < 118 && loudness(mallet) < loudness(hammer) - 15, "A hammer cracks on a wall, a rubber mallet thuds");
     const Swing stick{.width = .03f}, blade{.width = .006f}, slow{.speed = 6};
     check(bright(render(blade)) > 1.5f * bright(render(stick)), "A blade hisses, a stick hums");
     check(std::abs(loudness(Swing{}) - loudness(slow) - 18) < 1 && loudness(Swing{}) < 60, "Twice as fast is eighteen decibels");

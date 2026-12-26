@@ -37,6 +37,7 @@ struct Lighting {
     glm::mat4 laterMatrix{1};
     std::array<glm::mat4,2> nearMatrix{glm::mat4(1),glm::mat4(1)},middleMatrix{glm::mat4(1),glm::mat4(1)};
     glm::vec4 cascades{};
+    glm::mat4 spotMatrix{1};
     std::array<glm::mat4,64> pose{};
     std::array<glm::mat4,64> previousPose{};
     DeformationPalette deformation{},previousDeformation{};
@@ -58,8 +59,8 @@ constexpr uint32_t StreamedTextures = 16384;
 // Bytes of finished textures the worker may hold before frames copy them in.
 constexpr vk::DeviceSize StreamAhead = 96ull<<20;
 
-// The sun's maps, as Material.slang lists them.
-constexpr uint32_t SunMaps = 7;
+// Seven directional maps and a perspective spot, as in Material.slang.
+constexpr uint32_t SunMaps = 8;
 
 // Missing maps read the white texture, or the flat normal for slot 2; both
 // follow the mesh's own textures.
@@ -163,9 +164,38 @@ void uploadTextures(Context& ctx, Materials& gpu, const Mesh& mesh) {
 
 } // namespace
 
+void Materials::fitMirrors(vk::Extent2D renderSize) {
+    if(!mirrorSampler)return;
+    // Match or exceed the scene's pixel density inside the guard band,
+    // up to the existing full-size target. Keep the boundary between the
+    // two planes on an exact texel at all five mip levels.
+    constexpr uint32_t maxWidth=1536,maxHeight=864;
+    const float scale=std::clamp(std::max(float(renderSize.width)/maxWidth,float(renderSize.height)/maxHeight)/mirrorGuard,.5f,1.f);
+    const auto aligned=[&](uint32_t n){return 16u*uint32_t(std::ceil(float(n)*scale/16.f));};
+    const auto width=aligned(maxWidth),height=aligned(maxHeight);
+    if(mirrorColor&&width==mirrorWidth&&height==mirrorHeight)return;
+    const vk::Extent2D size{width,2*height};
+    auto usage=Usage::eColorAttachment|Usage::eSampled;
+    if(mirrorLevels>1)usage|=Usage::eTransferSrc|Usage::eTransferDst;
+    auto color=std::make_unique<ImageResource>(ctx_,size,HdrFormat,usage,vk::SampleCountFlagBits::e1,mirrorLevels);
+    auto attachment=makeView(*ctx_.device,color->image(),HdrFormat,vk::ImageAspectFlagBits::eColor);
+    auto depth=std::make_unique<ImageResource>(ctx_,size,ctx_.depthFormat,Usage::eDepthStencilAttachment|Usage::eSampled,vk::SampleCountFlagBits::e1);
+    const vk::DescriptorImageInfo sky(*mirrorSampler,color->view(),Layout::eShaderReadOnlyOptimal);
+    const vk::DescriptorImageInfo z(*depthSampler,depth->view(),Layout::eDepthStencilReadOnlyOptimal);
+    for(auto set:skySets){
+        constexpr auto type=vk::DescriptorType::eCombinedImageSampler;
+        const std::array writes{vk::WriteDescriptorSet(set,3,0,1,type,&sky),vk::WriteDescriptorSet(set,4,0,1,type,&z)};
+        ctx_.device->updateDescriptorSets(writes,{});
+    }
+    mirrorAttachment=std::move(attachment);
+    mirrorColor=std::move(color);
+    mirrorDepth=std::move(depth);
+    mirrorWidth=width;mirrorHeight=height;
+    mirrorsReady=false;
+    ctx_.log.info("Planar reflections: {}x{} per plane, {} levels",width,height,mirrorLevels);
+}
+
 void Materials::filterMirrors(vk::CommandBuffer cmd,uint32_t layers) const {
-    // The atlas boundary must coincide with a texel boundary at every level.
-    static_assert(mirrorHeight%16==0 && mirrorWidth%16==0);
     generateMips(cmd,mirrorColor->image(),mirrorWidth,mirrorHeight*layers,mirrorLevels,
                  Layout::eColorAttachmentOptimal,Stage::eColorAttachmentOutput,AccessMask::eColorAttachmentWrite);
 }
@@ -291,18 +321,10 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
         counts.emplace_back(Type::eAccelerationStructureKHR,FramesInFlight);
     }
 #ifdef BENGINE_PLANAR
-    const vk::Extent2D size{mirrorWidth,2*mirrorHeight};
     using F=vk::FormatFeatureFlagBits;
     const auto blit=F::eBlitSrc|F::eBlitDst|F::eSampledImageFilterLinear;
     const auto flags=ctx.gpu.getFormatProperties(HdrFormat).optimalTilingFeatures;
-    auto usage=Usage::eColorAttachment|Usage::eSampled;
-    if((flags&blit)==blit){
-        mirrorLevels=5;
-        usage|=Usage::eTransferSrc|Usage::eTransferDst;
-    }
-    mirrorColor=std::make_unique<ImageResource>(ctx,size,HdrFormat,usage,vk::SampleCountFlagBits::e1,mirrorLevels);
-    mirrorAttachment=makeView(device,mirrorColor->image(),HdrFormat,vk::ImageAspectFlagBits::eColor);
-    mirrorDepth=std::make_unique<ImageResource>(ctx,size,ctx.depthFormat,Usage::eDepthStencilAttachment|Usage::eSampled,vk::SampleCountFlagBits::e1);
+    if((flags&blit)==blit)mirrorLevels=5;
     sampler.magFilter=sampler.minFilter=vk::Filter::eLinear;
     sampler.mipmapMode=vk::SamplerMipmapMode::eLinear;
     sampler.maxLod=float(mirrorLevels-1);
@@ -332,12 +354,6 @@ Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKH
         vk::WriteDescriptorSetAccelerationStructureKHR rayInfo;
         for(uint32_t j=0;j<maps.size();++j)
             writes.emplace_back(skySets[i],5+j,0,1,Type::eCombinedImageSampler,&maps[j]);
-#ifdef BENGINE_PLANAR
-        vk::DescriptorImageInfo mirror(*mirrorSampler,mirrorColor->view(),Layout::eShaderReadOnlyOptimal);
-        vk::DescriptorImageInfo depth(*depthSampler,mirrorDepth->view(),Layout::eDepthStencilReadOnlyOptimal);
-        writes.emplace_back(skySets[i],3,0,1,Type::eCombinedImageSampler,&mirror);
-        writes.emplace_back(skySets[i],4,0,1,Type::eCombinedImageSampler,&depth);
-#endif
         if (acceleration) {
             rayInfo.setAccelerationStructures(acceleration);
             writes.emplace_back(skySets[i],2,0,1,Type::eAccelerationStructureKHR);
@@ -426,7 +442,7 @@ void Materials::writeSlot(uint32_t frame, uint32_t slot) {
 
 void Materials::streamTextures(vk::CommandBuffer cmd, uint32_t frame, uint64_t frameCount, vk::DeviceSize budget) {
     // Whole textures while they fit, then rows of the next: at least one row a frame.
-    auto left=std::max<vk::DeviceSize>(budget,1);
+    auto left=budget;
     while (streamer_ && left) {
         if (!copying_ && !(copying_=streamer_->next(budget))) break;
         auto& u=*copying_;
@@ -535,6 +551,31 @@ void Materials::update(uint32_t frame,const SceneView& view,const TemporalFrame&
         maps.fill(shadow->view());
         if(movingShadow)maps[0]=movingShadow->view();
     }
+    // Bind a live fallback when there is no projector. Do not expose an
+    // uninitialised image or reuse a light index from the previous frame.
+    maps[7]=maps[5];
+    spotActive=false;
+    uint32_t projector=0;
+    for(size_t k=0;k<std::min<size_t>(8,view.lights.size());++k){
+        const auto& lamp=view.lights[k];
+        const auto cone=lamp.spot;
+        const auto reach=lamp.positionRadius.w;
+        const glm::vec3 origin(lamp.positionRadius),axis(cone);
+        if(!(cone.w>.05f&&cone.w<1.f&&reach>.08f&&lamp.colorIntensity.w>0&&glm::dot(axis,axis)>.001f))continue;
+        const auto direction=glm::normalize(axis);
+        const glm::vec3 up=std::abs(direction.y)>.995f?glm::vec3(0,0,1):glm::vec3(0,1,0);
+        // Small guard band keeps the entire filter inside the map.
+        const auto half=std::clamp(std::acos(cone.w)*1.04f,.016f,1.55f);
+        auto projection=glm::perspectiveRH_ZO(half*2,1.f,.04f,reach);
+        projection[1][1]*=-1;
+        spotMatrix=projection*glm::lookAtRH(origin,origin+direction,up);
+        if(!spotShadow)spotShadow=std::make_unique<ImageResource>(ctx_,vk::Extent2D(spotSize,spotSize),ctx_.depthFormat,
+            Usage::eDepthStencilAttachment|Usage::eSampled,vk::SampleCountFlagBits::e1);
+        maps[7]=spotShadow->view();
+        projector=uint32_t(k+1);
+        spotActive=true;
+        break;
+    }
     std::array<vk::DescriptorImageInfo,SunMaps> infos;
     for(size_t k=0;k<maps.size();++k)infos[k]={*shadowSampler,maps[k],Layout::eDepthStencilReadOnlyOptimal};
     device.updateDescriptorSets(vk::WriteDescriptorSet(scenes[frame],2,0,vk::DescriptorType::eCombinedImageSampler,infos),{});
@@ -545,10 +586,13 @@ void Materials::update(uint32_t frame,const SceneView& view,const TemporalFrame&
                   {float(shadowRays),float(reflectionRays),view.reflectionPlanes},view.viewProjection,
                   {1.f/mirrorWidth,1.f/mirrorHeight,-view.projection[2][2],view.projection[3][2]},
                   atmosphere.constants(view,sun.direction),closeMatrix,glm::vec4(sun.solar,0),glm::vec4(sun.lunar,0)};
-    data.captureProjection=glm::scale(glm::mat4(1),glm::vec3(.88f,.88f,1))*view.viewProjection;
+    data.captureProjection=glm::scale(glm::mat4(1),glm::vec3(mirrorGuard,mirrorGuard,1))*view.viewProjection;
     const auto count = std::min(view.lights.size(),data.lights.size());
     std::copy_n(view.lights.begin(),count,data.lights.begin());
     data.localCount.x = float(count);
+    data.localCount.z=float(projector);
+    data.localCount.w=1.f/float(spotSize);
+    data.spotMatrix=spotMatrix;
     if(nearRadius>0){
         data.localCount.y=nearby->fade();
         data.nearMatrix={nearby->earlier().matrix,nearby->later().matrix};

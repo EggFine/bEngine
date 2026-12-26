@@ -33,18 +33,20 @@ void Library::release(size_t first) {
     }
 }
 
+void Batch::append(const Shape& shape) {
+    if (shape.released) throw std::logic_error("A building shape was batched after its release");
+    const auto base = uint32_t(vertices.size());
+    firstIndex.push_back(uint32_t(indices.size()));
+    firstLodIndex.push_back(uint32_t(lodIndices.size()));
+    vertices.insert(vertices.end(), shape.vertices.begin(), shape.vertices.end());
+    for (const uint32_t i : shape.indices) indices.push_back(base + i);
+    for (const uint32_t i : shape.lodIndices) lodIndices.push_back(base + i);
+}
+
 Batch batch(const Library& library, size_t first) {
     Batch out;
     const auto& shapes = library.shapes();
-    for (size_t k = first; k < shapes.size(); ++k) {
-        if (shapes[k].released) throw std::logic_error("A building shape was batched after its release");
-        const auto base = uint32_t(out.vertices.size());
-        out.firstIndex.push_back(uint32_t(out.indices.size()));
-        out.vertices.insert(out.vertices.end(), shapes[k].vertices.begin(), shapes[k].vertices.end());
-        for (const uint32_t i : shapes[k].indices) out.indices.push_back(base + i);
-        out.firstLodIndex.push_back(uint32_t(out.lodIndices.size()));
-        for (const uint32_t i : shapes[k].lodIndices) out.lodIndices.push_back(base + i);
-    }
+    for (size_t k = first; k < shapes.size(); ++k) out.append(shapes[k]);
     return out;
 }
 

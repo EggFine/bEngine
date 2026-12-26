@@ -218,7 +218,14 @@ struct Smith {
     // A year and a half of dust: most on top, and splashed up from the road.
     V dusty(V c, V p, V n) const {
         const float up = glm::smoothstep(.35f, .9f, n.y), low = 1 - glm::smoothstep(.2f, .85f, p.y / waist);
-        return glm::mix(c, V(.33f, .29f, .22f), glm::clamp(.15f + .40f * low * (1 - up) + .20f * up + .22f * (grain(p * 2.1f) - .5f), 0.f, .8f));
+        const V offset(float(make.look % 7), .13f * make.paint, float(make.paint % 5));
+        const float patch = grain(p * V(2.1f, .72f, 2.1f) + offset);
+        const float dust = glm::clamp(.12f + .36f * low * (1 - up) + .21f * up + .24f * (patch - .5f), 0.f, .78f);
+        const V paint = glm::mix(c, V(.34f, .315f, .27f), dust);
+        // Road spray settles around the sills. Exposed metal on a wreck
+        // corrodes higher up the panel, while intact roofs fade in the sun.
+        const float rust = glm::smoothstep(.39f, .78f, patch) * (1 - up) * (wrecked ? .33f + .53f * low : .29f * low);
+        return glm::mix(paint, V(.19f, .071f, .027f), rust);
     }
     Stuff coat(V c, float dust) const {
         if (burnt) return charred;

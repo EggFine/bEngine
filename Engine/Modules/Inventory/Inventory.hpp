@@ -75,7 +75,8 @@ struct Pile {Item item;Place at{};};
 class Ground {
 public:
     explicit Ground(const Catalog& catalog):catalog_(&catalog){}
-    // Plain stacks join a pile of the same type within `merge` metres. Containers never merge.
+    // Stackable items join a pile of the same type within `merge` metres.
+    // Every single item keeps its own counter, even at identical coordinates.
     void place(Item item,Place at,float merge=.45f);
     // Piles within `reach` metres horizontally and `height` vertically, nearest first.
     std::vector<size_t> nearby(Place from,float reach,float height) const;

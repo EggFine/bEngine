@@ -26,6 +26,7 @@
 | 情况 | 结果 |
 | --- | --- |
 | 写区域文件失败 | 头不替换，上一次的存档仍然有效；内存里的改动还在，下次存档重写。通知 `Failed` |
+| 组装存档头的回调抛出异常 | 调用者收到异常。这次保存不会进入队列，区域改动和原文件编号保留，可以直接重试 |
 | 写头失败 | 同上 |
 | 区域文件损坏、缺失、不属于这个世界 | 这个区域按生成的样子来，别的区域不受影响，原文件留着。通知 `Damaged` |
 | 头里的 `Table` 损坏 | `Table::find` 返回空，由游戏告诉玩家 |
@@ -43,10 +44,18 @@ if (book.ready(chunk)) { ... }           // 已经在内存里，查询不用等
 if (const auto* r = book.find(key)) { ... } // 空指针：和生成的一样
 book.put(key, bytes, worldTime);
 
-book.save(head, [&](const be::ledger::Table& t) { return playerText + t.text(); });
-for (const auto& notice : book.notices()) { ... } // 存好了、没存上、有文件坏了
+const auto request = book.save(head, [&](const be::ledger::Table& t) { return playerText + t.text(); });
+// 每帧处理一次通知。把 request 和待确认的存档槽一起保留到收到结果。
+for (const auto& notice : book.notices()) {
+    if (notice.request == request && notice.kind == be::ledger::Notice::Kind::Saved) {
+        // 此时才可以显示已保存。
+    }
+}
 book.finish();                           // 退出前等写完
+// 退出前还要读取最后一批 book.notices()。
 ```
+
+每次调用 `save` 都返回当前账本内唯一的请求编号。存档完成或失败时，通知的 `request` 带回这个编号。失败通知里的 `file` 是出错的文件，可能是区域文件。独立的后台读写通知使用编号 0。连续保存到同一个槽位时，按请求编号处理每次结果。
 
 所有函数都在同一个线程里调用。读写文件在账本自己的线程里。还没读到内存的区域被查询时会当场读，答案总是对的，只是慢；`Costs::waits` 记着发生过几次，正常走路应该是零。
 

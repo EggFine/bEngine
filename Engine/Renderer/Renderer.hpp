@@ -10,6 +10,7 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -101,6 +102,12 @@ struct GeometryPlace {
         for (auto& l : part.lods) if (l.indexCount) l.firstIndex+=lodFirstIndex;
         return part;
     }
+};
+
+// The scene as it was drawn once, in standard range: sRGB with 4 bytes to a pixel.
+struct Snapshot {
+    uint32_t width{}, height{};
+    std::vector<uint8_t> rgba;
 };
 
 struct TextureStreaming {
@@ -202,6 +209,19 @@ public:
     uint32_t addRooms(const RoomLight&);
     void removeRooms(uint32_t building);
     [[nodiscard]] size_t streamedParts() const; // Parts in chunks now.
+    // Pictures for overlay sprites, such as photographs: Sprite::picture names
+    // one. A worker thread prepares it and frames copy it in, never waiting
+    // for the GPU. Sprites that name one not yet ready draw nothing. At most
+    // 64 at a time. They stay when the scene, the shaders or the display change.
+    uint32_t addPicture(Texture);
+    void removePicture(uint32_t);
+    [[nodiscard]] bool pictureReady(uint32_t) const;
+    // Asks for the scene of the next frame without the overlay, blur, grain
+    // or preview, no wider than `width`. The frame copies it on the GPU, and
+    // a few frames later it can be taken. `wait` waits for that frame instead.
+    // Only in material scenes.
+    void requestSnapshot(uint32_t width);
+    [[nodiscard]] std::optional<Snapshot> takeSnapshot(bool wait = false);
     [[nodiscard]] uint64_t presentedFrames() const;
     [[nodiscard]] uint64_t renderedFrames() const;
     [[nodiscard]] bool frameGenerationCandidate() const;

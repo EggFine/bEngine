@@ -88,9 +88,9 @@ RainOutput fragmentMain(Streak i){
     [loop]for(int j=0;j<int(lighting.localCount.x);++j){
         float4 lamp=lighting.lights[j].positionRadius;
         float3 delta=lamp.xyz-i.world;
-        float d2=dot(delta,delta);
-        float f=saturate(1.-d2/(lamp.w*lamp.w))*spotCone(lighting.lights[j].spot,delta);
-        light+=lighting.lights[j].colorIntensity.rgb*(lighting.lights[j].colorIntensity.w*f*f/(.62+d2));
+        float power=localPower(lighting.lights[j],delta);
+        if(power>0.&&projectedLight(j))power*=spotTest(i.world);
+        light+=lighting.lights[j].colorIntensity.rgb*power;
     }
     o.color=float4(light,a*core*(tail+glint*.45*i.optics.z));
 #ifdef RAIN_MOTION_TARGET

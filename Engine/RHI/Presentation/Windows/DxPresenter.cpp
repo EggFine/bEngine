@@ -22,6 +22,7 @@
 #include <stdexcept>
 
 #include "Renderer/Daylight.hpp"
+#include "RHI/Presentation/DisplayFrame.hpp"
 
 namespace be::vulkan {
 using be::presentation::FidelityFX;
@@ -423,7 +424,7 @@ void DxPresenter::transfer(vk::CommandBuffer cmd,uint32_t slot,const FrameResour
               {float(x.size.width),float(x.size.height),view.exposureEV,float(!view.overlay.empty())},
               {x.hdr?2.f:1.f,x.hdr?view.hdrPeakNits:float(temporal.reset),float(view.showMotion),
                x.hdr?view.uiWhiteNits:daylight(view.solarHour).day},view.postParams};
-    f.params.clip[0]=view.previewRect;f.params.clip[1]=view.previewSource;
+    f.params.clip=displayFrame(view,temporal.jitterPixels,daylight(view.solarHour).day);
     // The motion pass has already consumed the jitter values.
     f.params.render.z=x.amdFG&&interpolate?1.f:0.f;
     if(x.hdr)f.params.render.w=std::clamp(view.hdrPaperWhite,100.f,400.f);

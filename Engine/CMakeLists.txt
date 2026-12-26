@@ -96,6 +96,7 @@ target_sources(bEngine PRIVATE
     RHI/Vulkan/Materials.cpp
     RHI/Vulkan/RollingShadow.cpp
     RHI/Vulkan/Textures.cpp
+    RHI/Vulkan/Pictures.cpp
     RHI/Vulkan/Occlusion.cpp
     RHI/Vulkan/Parts.cpp
     RHI/Vulkan/Rooms.cpp

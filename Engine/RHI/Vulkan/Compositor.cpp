@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "Renderer/Daylight.hpp"
+#include "RHI/Presentation/DisplayFrame.hpp"
 
 namespace be::vulkan {
 namespace {
@@ -87,7 +88,14 @@ vk::UniquePipeline fullscreen(vk::Device device,vk::PipelineLayout layout,vk::Fo
     return device.createGraphicsPipelineUnique({},info).value;
 }
 
+constexpr auto ShotFormat = vk::Format::eR8G8B8A8Srgb;
+
 } // namespace
+
+Shot::Shot(Context& ctx,vk::Extent2D extent)
+    : size(extent), image(ctx,extent,ShotFormat,vk::ImageUsageFlagBits::eColorAttachment|vk::ImageUsageFlagBits::eTransferSrc,
+                          vk::SampleCountFlagBits::e1),
+      pixels(ctx,vk::DeviceSize(extent.width)*extent.height*4,vk::BufferUsageFlagBits::eTransferDst,Access::Readback) {}
 
 Compositor::Compositor(Context& ctx,const Swapchain& swap,const std::filesystem::path& shaders) : ctx_(ctx) {
     const auto device = *ctx.device;
@@ -131,6 +139,7 @@ Compositor::Compositor(Context& ctx,const Swapchain& swap,const std::filesystem:
     auto vert = loadShader(device,shaders/"Post.vertex.spv");
     motion_ = fullscreen(device,*layout_,MotionFormat,*vert,shaders/"Motion.fragment.spv");
     tone_ = fullscreen(device,*layout_,swap.sceneOutput,*vert,shaders/"Post.fragment.spv");
+    plain_ = fullscreen(device,*layout_,ShotFormat,*vert,shaders/"Post.fragment.spv");
     combine_ = fullscreen(device,*layout_,swap.format,*vert,shaders/"Composite.fragment.spv");
     ctx.log.info("FP16 scene {}x{} | RG16F motion + depth | UI and HUD-less {}x{} | {} output",
         swap.renderSize.width,swap.renderSize.height,swap.size.width,swap.size.height,
@@ -138,7 +147,8 @@ Compositor::Compositor(Context& ctx,const Swapchain& swap,const std::filesystem:
 }
 
 void Compositor::finish(vk::CommandBuffer cmd,uint32_t slot,const Swapchain& swap,vk::ImageView backBuffer,
-                        const SceneView& view,const TemporalFrame& frame,const Pipeline& pipeline,const Atlas* atlas) const {
+                        const SceneView& view,const TemporalFrame& frame,const Pipeline& pipeline,const Atlas* atlas,
+                        const Pictures& pictures,const Shot* shot) const {
     const auto& target = swap.targets[slot];
     const auto size = swap.size;
     const auto render = swap.renderSize;
@@ -147,6 +157,7 @@ void Compositor::finish(vk::CommandBuffer cmd,uint32_t slot,const Swapchain& swa
         {float(render.width),float(render.height),frame.jitterPixels.x,frame.jitterPixels.y},
         {float(size.width),float(size.height),view.exposureEV,float(!view.overlay.empty())},
         {float(!srgb),float(frame.reset),float(view.showMotion),daylight(view.solarHour).day},view.postParams};
+    const auto first=params;
 
     const auto draw = [&](uint32_t pass,vk::Pipeline program) {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,program);
@@ -195,8 +206,7 @@ void Compositor::finish(vk::CommandBuffer cmd,uint32_t slot,const Swapchain& swa
         params.flags.w=std::clamp(view.uiWhiteNits,80.f,400.f);
         params.render.w=std::clamp(view.hdrPaperWhite,100.f,400.f);
     }
-    params.clipToPrevious[0]=view.previewRect;
-    params.clipToPrevious[1]=view.previewSource;
+    params.clipToPrevious=displayFrame(view,frame.jitterPixels,first.flags.w);
     start(cmd,target.hudless->view(),size,target.hudless.get());
     draw(1,*tone_);
     sample(cmd,*target.hudless);
@@ -204,12 +214,30 @@ void Compositor::finish(vk::CommandBuffer cmd,uint32_t slot,const Swapchain& swa
     } else {
         ctx_.presentation.evaluate(cmd,resources); // Publish constants before the D3D12 evaluation.
     }
+    if (shot) {
+        params=first;
+        params.clipToPrevious=displayFrame(view,frame.jitterPixels,first.flags.w,false); // No preview,
+        params.custom=glm::vec4(0);         // blur or grain.
+        params.output={float(shot->size.width),float(shot->size.height),view.exposureEV,0};
+        params.flags={0,0,0,first.flags.w};
+        start(cmd,shot->image.view(),shot->size,&shot->image);
+        draw(1,*plain_);
+        barrier(cmd,shot->image,Aspect::eColor,Layout::eColorAttachmentOptimal,Layout::eTransferSrcOptimal,
+                Stage::eColorAttachmentOutput,Mask::eColorAttachmentWrite,Stage::eCopy,Mask::eTransferRead);
+        cmd.copyImageToBuffer(shot->image.image(),Layout::eTransferSrcOptimal,shot->pixels.handle(),
+            vk::BufferImageCopy(0,0,0,{Aspect::eColor,0,0,1},{},{shot->size.width,shot->size.height,1}));
+        const vk::MemoryBarrier2 host(Stage::eCopy,Mask::eTransferWrite,Stage::eHost,Mask::eHostRead);
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(host));
+    }
     // Linear, premultiplied UI at output resolution. It is never fed to DLSS SR.
     start(cmd,target.ui->view(),size,target.ui.get());
     if (atlas && !view.overlay.empty()) {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline.overlay);
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline.layout,0,atlas->set,{});
+        vk::DescriptorSet bound;
         for (const auto& sprite : view.overlay) {
+            const auto set=sprite.picture ? pictures.set(sprite.picture) : atlas->set;
+            if (!set) continue;
+            if (set!=bound) cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline.layout,0,bound=set,{});
             const std::array ui{sprite.rect,sprite.uv,glm::vec4(float(size.width),float(size.height),0,0),
                                 sprite.tint,sprite.effect,sprite.params};
             cmd.pushConstants(*pipeline.layout,ShaderStages,0,sizeof(ui),ui.data());

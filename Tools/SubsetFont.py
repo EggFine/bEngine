@@ -15,6 +15,7 @@ def build_subsets(
     *,
     extra: str = "",
     gb2312: bool = False,
+    full: bool = False,
     strict: bool = True,
     default_font: Path | None = None,
 ) -> None:
@@ -39,9 +40,10 @@ def build_subsets(
             if strict:
                 raise ValueError(message)
             print(message)
-        selected = subset.Subsetter()
-        selected.populate(unicodes=sorted(chars))
-        selected.subset(font)
+        if not full:
+            selected = subset.Subsetter()
+            selected.populate(unicodes=sorted(chars))
+            selected.subset(font)
         args.output_dir.mkdir(exist_ok=True, parents=True)
         for filename, (family, weight) in faces.items():
             instance = instantiateVariableFont(font, {"wght": weight}, inplace=False)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RHI/Vulkan/Memory.hpp"
+#include "RHI/Vulkan/Vertices.hpp"
 #include <glm/glm.hpp>
 #include <array>
 #include <map>
@@ -155,6 +156,12 @@ private:
     };
     struct ShapeHash { size_t operator()(const Shape&) const; };
     struct Geometry { std::array<Span,4> spans{}; };
+    // Index ranges never overlap between uploads. Keep their lookups local
+    // so streaming a new block cannot rehash the whole scene in one frame.
+    struct Lookup {
+        std::unordered_map<Shape,uint32_t,ShapeHash> shapes;
+        std::unordered_map<uint64_t,Span> ranges;
+    };
     // Uploaded geometry: its vertices, its indices and LOD indices in one
     // block, the live parts that draw it and those that fade out, and the
     // shapes and clusters made for ranges inside it, which go with it.
@@ -162,11 +169,10 @@ private:
         uint32_t vertexFirst{}, vertexCount{}, indexFirst{}, indexCount{}, lodFirst{};
         uint32_t uses{}, lingering{};
         bool removed{};
-        std::vector<Shape> shapes;
-        std::vector<uint64_t> ranges;
+        Lookup lookup;
     };
-    template<class Vertices,class Positions> Span clusterRange(uint32_t first, uint32_t count, Vertices, Positions, uint32_t owner);
-    template<class Vertices,class Positions> uint32_t geometryOf(const DrawRange&, Vertices, Positions, uint32_t owner);
+    template<class Vertices,class Positions> Span clusterRange(uint32_t first, uint32_t count, Vertices, Positions, Lookup&);
+    template<class Vertices,class Positions> uint32_t geometryOf(const DrawRange&, Vertices, Positions, Lookup&);
     uint32_t ownerOf(const DrawRange&) const; // Zero for the scene mesh. Throws for ranges outside live geometry.
     void segment(uint32_t first, uint32_t count, uint32_t chunk, std::vector<uint32_t>& into);
     void growSlots(size_t slots);
@@ -178,6 +184,7 @@ private:
     void freeGeometry(uint32_t id);
 
     Context& ctx_;
+    const VertexPacking pack_;
     bool streaming_{};
     size_t base_{};
     uint32_t lodBase_{}, meshIndices_{}, meshLodIndices_{}, meshVertices_{};
@@ -186,10 +193,9 @@ private:
     Paged<DrawRange> parts_;
     std::vector<uint8_t> live_, levels_;
     std::vector<uint32_t> geometry_, owner_; // Per slot: its shape, the geometry it draws.
-    std::vector<Geometry> shapes_;
+    Paged<Geometry> shapes_;
     std::vector<uint32_t> freeShapes_;
-    std::unordered_map<Shape,uint32_t,ShapeHash> shapeIds_;
-    std::unordered_map<uint64_t,Span> clusterRanges_;   // Index range to its clusters.
+    Lookup baseLookup_;
     Paged<Cluster,14> clusters_;
     size_t clusterBudget_{}, clusterCapacity_{}, vertexCapacity_{}, indexCapacity_{};
     // Positions and the index space, as on the GPU, for clustering geometry

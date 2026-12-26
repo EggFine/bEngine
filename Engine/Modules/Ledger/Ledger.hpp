@@ -107,6 +107,7 @@ struct Notice {
     std::filesystem::path file;
     std::string reason;
     RegionPos region;
+    uint64_t request = 0; // The save this concerns. Zero for background reads and writes.
 };
 
 class Ledger {
@@ -135,8 +136,9 @@ public:
 
     // Hands everything that changed to the writing thread together with the
     // head. `compose` is called at once, with the table the head must contain.
-    // A notice tells how it went.
-    void save(const std::filesystem::path& head, const std::function<std::string(const Table&)>& compose);
+    // The returned number identifies its Saved or Failed notice, even when
+    // it was a region file that failed. If compose throws, no job is queued.
+    uint64_t save(const std::filesystem::path& head, const std::function<std::string(const Table&)>& compose);
     bool saving() const;
     void finish(); // Waits until nothing is being written.
     std::vector<Notice> notices(); // Since the last call.

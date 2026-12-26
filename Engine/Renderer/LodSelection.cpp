@@ -16,7 +16,7 @@ uint8_t chooseLod(const DrawRange& part,const SceneView& view,int outputHeight,u
         const auto& l=part.lods[i];
         // Re-enter a coarser LOD only after crossing a 16% dead band.
         const float hysteresis=(!view.cameraCut && previous>i)?1.f:.84f;
-        if (!l.indexCount || diameter>maxPixels[i]*hysteresis ||
+        if (!l.indexCount || (!part.levelsByError && diameter>maxPixels[i]*hysteresis) ||
             l.error*pixelsPerUnit>view.lodPixelError*hysteresis) break;
         result=uint8_t(i+1);
     }

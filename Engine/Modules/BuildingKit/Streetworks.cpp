@@ -39,6 +39,14 @@ struct Maker {
     Builder& b = k.b;
     const int level = k.level;
 
+    // Dirt collects around fastenings and unpainted edges where metal
+    // has been struck. Use the same mix at every level of detail.
+    Stuff exposed(Stuff s) const {
+        const float wear = make.wear == StreetWear::Sound ? .17f : make.wear == StreetWear::Down ? .63f : .46f;
+        s.tint = glm::mix(s.tint, V(.47f, .22f, .095f), wear + .04f * float(make.paint % 4));
+        return s;
+    }
+
     // A block whose top is another rectangle than its foot.
     void taper(Stuff s, glm::vec2 lowA, glm::vec2 highA, float y0, glm::vec2 lowB, glm::vec2 highB, float y1, bool top = true) {
         b.tint = s.tint;
@@ -73,9 +81,9 @@ struct Maker {
         shaft(old ? cast : zinc, {}, old ? .145f : .1f, old ? .09f : .052f, tall, 12);
         k.solid({-.12f, 0, -.12f}, {.12f, tall, .12f});
         if (!old && !level) {
-            k.board(zinc, {-.19f, 0, -.19f}, {.19f, .025f, .19f});
+            k.board(exposed(zinc), {-.19f, 0, -.19f}, {.19f, .025f, .19f});
             for (const float x : {-.15f, .15f}) for (const float z : {-.15f, .15f}) k.rod(angle, {x, .02f, z}, {x, .07f, z}, .012f, 6);
-            k.board(zinc, {-.05f, .55f, .085f}, {.05f, .85f, .1f});
+            k.board(exposed(zinc), {-.05f, .55f, .085f}, {.05f, .85f, .1f});
         }
         for (const float s : {1.f, -1.f}) {
             if (s < 0 && make.look != 1) break;
@@ -174,7 +182,7 @@ struct Maker {
         k.board(frame, {-2.15f, 2.5f, -.72f}, {2.15f, 2.6f, .78f});
         k.board(white, {-2.15f, 2.42f, .72f}, {2.15f, 2.72f, .8f});
         k.solid({-2.15f, 2.45f, -.72f}, {2.15f, 2.72f, .8f});
-        for (const float y : {.3f, 2.2f}) k.board(frame, {-1.9f, y, -.6f}, {1.6f, y + .05f, -.55f});
+        for (const float y : {.3f, 2.2f}) k.board(y < 1 ? exposed(frame) : frame, {-1.9f, y, -.6f}, {1.6f, y + .05f, -.55f});
         b.tint = V(1);
         for (const float x : {-1.86f, .04f}) {
             if (!whole && x < 0) continue; // Somebody went through this pane.
@@ -277,8 +285,8 @@ struct Maker {
             const int posts = std::max(1, int(std::lround(half * 2 / 4)));
             for (int i = 0; i < posts; ++i) {
                 const float x = -half + (float(i) + .5f) * half * 2 / float(posts);
-                k.rod(beam, {x, 0, 0}, {x, .78f, 0}, .057f, 10);
-                if (level < 2) k.board(beam, {x - .05f, .52f, .04f}, {x + .05f, .66f, .1f});
+                k.rod(exposed(beam), {x, 0, 0}, {x, .78f, 0}, .057f, 10);
+                if (level < 2) k.board(exposed(beam), {x - .05f, .52f, .04f}, {x + .05f, .66f, .1f});
             }
             k.solid({-half, 0, -.05f}, {half, .78f, .16f});
         } else {

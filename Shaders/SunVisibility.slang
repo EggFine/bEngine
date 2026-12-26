@@ -34,6 +34,42 @@ float sunCover(float4x4 light,float3 world){
     return 1.-smoothstep(.76,.985,max(at.x,at.y));
 }
 
+// A point in the air has no receiving plane and needs neither a normal
+// offset nor a surface filter. Keep both temporal maps during a cross-fade.
+float airSample(Sampler2DShadow map,float4x4 light,float3 p){
+    float3 q=mul(light,float4(p,1)).xyz;
+    if(any(abs(q.xy)>1.)||q.z<=0.||q.z>=1.)return 1.;
+    return map.SampleCmpLevelZero(.5+.5*q.xy,q.z);
+}
+float sunInAir(float3 p){
+    if(lighting.cascades.x<=0.){
+        float light=airSample(sunMaps[5],lighting.lightMatrix,p);
+        return lighting.cascades.y>0.?min(light,airSample(sunMaps[0],lighting.closeMatrix,p)):light;
+    }
+    float near=sunCover(lighting.closeMatrix,p);
+    float a=near*(1.-lighting.localCount.y)*sunCover(lighting.nearMatrix[0],p);
+    float b=near*lighting.localCount.y*sunCover(lighting.nearMatrix[1],p);
+    float fixedLight=0.;
+    if(a>.001)fixedLight+=a*airSample(sunMaps[1],lighting.nearMatrix[0],p);
+    if(b>.001)fixedLight+=b*airSample(sunMaps[2],lighting.nearMatrix[1],p);
+    float remaining=saturate(1.-a-b);
+    if(remaining>.001){
+        float blend=lighting.cascades.z;
+        if(blend<.999)fixedLight+=remaining*(1.-blend)*airSample(sunMaps[3],lighting.middleMatrix[0],p);
+        if(blend>.001)fixedLight+=remaining*blend*airSample(sunMaps[4],lighting.middleMatrix[1],p);
+    }
+    if(near>.001)fixedLight*=lerp(1.,airSample(sunMaps[0],lighting.closeMatrix,p),near);
+    return fixedLight;
+}
+
+// A projected patch can fall under a table or a window bar. Sample a
+// small footprint above the floor rather than treating it as a point lamp.
+float floorSun(float3 p){
+    p.y+=.033;
+    return .4*sunInAir(p)+.2*(sunInAir(p+float3(.149,0,.03))+
+           sunInAir(p+float3(-.055,0,-.146))+sunInAir(p+float3(-.094,0,.116)));
+}
+
 float sunVisibility(float3 world,float3 normal){
     float4 cascades=lighting.cascades;
     if(cascades.x<=0.){

@@ -133,7 +133,7 @@ std::vector<uint32_t> materialFlags(const Mesh& mesh){
 
 // Names for the GPU outputs, so each keeps its command region size across frames.
 enum Role : uint32_t { RoleMain,RolePrepass,RoleCoverage,RoleBlend,RoleMirror,RoleMirror2,
-                       RoleSunAll,RoleMovingAll,RoleMiddle,RoleDistant,RoleNearby,RoleNear };
+                       RoleSunAll,RoleMovingAll,RoleMiddle,RoleDistant,RoleNearby,RoleNear,RoleSpot };
 
 } // namespace
 
@@ -142,6 +142,9 @@ struct Renderer::Impl {
     vulkan::Context ctx;
     std::filesystem::path shaders;
     std::unique_ptr<vulkan::Atlas> atlas;
+    vulkan::Pictures pictures;
+    uint32_t snapshotWidth{};            // Asked for.
+    std::unique_ptr<vulkan::Shot> shot;  // Recorded and not yet taken.
     std::unique_ptr<vulkan::RayScene> rays;
     std::unique_ptr<vulkan::Materials> materials;
     bool shadowReady{};
@@ -187,7 +190,7 @@ struct Renderer::Impl {
     struct Outputs {
         uint32_t main=~0u,prepass=~0u,coverage=~0u,blend=~0u;
         std::array<uint32_t,2> mirror{~0u,~0u};
-        uint32_t sunAll=~0u,movingAll=~0u,middle=~0u,distant=~0u,nearby=~0u,near=~0u;
+        uint32_t sunAll=~0u,movingAll=~0u,middle=~0u,distant=~0u,nearby=~0u,near=~0u,spot=~0u;
     } outs;
     // GPU culling writes the instance counts of indirect commands, so it needs
     // indirect first instance, a material scene and single-sample depth.
@@ -199,6 +202,7 @@ struct Renderer::Impl {
     void makeClouds(){
         cloudView.reset();
         if(!materials||!swap||!swap->valid())return;
+        materials->fitMirrors(swap->renderSize);
         cloudView=std::make_unique<vulkan::CloudView>(ctx,*swap,shaders,materials->atmosphere,*materials->layout,
                                                       *materials->skyLayout,materials->skySets);
     }
@@ -323,7 +327,7 @@ struct Renderer::Impl {
     std::vector<Culling::Command> commands;
     size_t open{};
     static constexpr auto Stride=Culling::Stride;
-    // Main pass, two shadow maps and two reflection layers draw each part
+    // Main pass, two sun maps, an optional spot and two reflections draw each part
     // at most once. The main view's three ranges and both reflection layers
     // may draw it as clusters. Full passes fall back to whole parts, then
     // skip, rather than overflow. Large streamed scenes keep room for half as
@@ -332,7 +336,7 @@ struct Renderer::Impl {
     size_t lastCommands{};
     void reserveCommands(){
         const size_t parts=store->baseParts()+store->streamedParts();
-        indirectCapacity=parts*5+store->clusterBudget()*5+64;
+        indirectCapacity=parts*(materials&&materials->spotActive?6:5)+store->clusterBudget()*5+64;
         if(streamCapacity)indirectCapacity=std::min(indirectCapacity,std::max<size_t>(lastCommands+lastCommands/2,size_t(1)<<20));
         auto& buffer=indirect[current];
         if(!buffer||indirectSizes[current]<indirectCapacity){
@@ -461,7 +465,7 @@ struct Renderer::Impl {
 
     Impl(Window& owner, spdlog::logger& log, ValidationLog& validation,
          const RendererOptions& options, const Mesh& mesh)
-        : window(owner), ctx(owner, log, validation, options), shaders(options.shaderDirectory) {
+        : window(owner), ctx(owner, log, validation, options), shaders(options.shaderDirectory), pictures(ctx) {
         if (!options.atlas.empty()) atlas = std::make_unique<vulkan::Atlas>(ctx, options.atlas);
         rayCapable = ctx.rayQueries;
         ctx.rayQueries = rayCapable && raysFor(mesh,options.rayShadows||options.rayReflections);
@@ -580,6 +584,7 @@ struct Renderer::Impl {
         if (needRays) acceleration=std::make_unique<vulkan::RayScene>(ctx,mesh,next->vertices->handle(),next->indices->handle());
         auto surfaces=std::make_unique<vulkan::Materials>(
             ctx,mesh,acceleration?acceleration->handle():vk::AccelerationStructureKHR{});
+        if(swap&&swap->valid())surfaces->fitMirrors(swap->renderSize);
         if (ctx.validation.errors.load()!=before) throw std::runtime_error("Replacement scene failed GPU validation");
         // Layouts are structurally identical. The old BLAS outlives its descriptors.
         vulkan::check(ctx.presentation.wsi.idle(*ctx.device),"Wait for scene swap");
@@ -799,11 +804,43 @@ struct Renderer::Impl {
                    Stage::eFragmentShader,Mask::eShaderSampledRead);
     }
 
+    // A moving spotlight sees both static and animated geometry. Test against
+    // its own frustum, including occluders that are outside the camera view.
+    static constexpr Limits SpotLimits{.003f,.006f};
+    static bool inSpot(const Visibility& cone,const Segment& s){
+        return (s.flags&AnyCasters)&&((s.flags&vulkan::PartStore::Unbounded)||!cone.outside(s.low,s.high));
+    }
+    void recordSpot(vk::CommandBuffer cmd,const SceneView& view){
+        const auto& m=*materials;
+        const auto& map=*m.spotShadow;
+        constexpr auto tests=Stage::eEarlyFragmentTests|Stage::eLateFragmentTests;
+        transition(cmd,map.image(),Aspect::eDepth,Layout::eUndefined,Stage::eAllGraphics,Mask::eNone,
+                   Layout::eDepthStencilAttachmentOptimal,tests,Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
+        beginShadow(cmd,*pipeline->shadow,map.view(),m.spotSize,true,m.spotMatrix,view.surfaceParams,glm::vec4(view.eye,view.seconds));
+        if(driven)drawOutput(cmd,outs.spot);
+        else{
+            const Visibility cone(m.spotMatrix);
+            for(const auto k:store->inSlotOrder()){
+                const auto& s=store->segments()[k];
+                if(!inSpot(cone,s))continue;
+                for(size_t i=s.first;i<s.first+s.count;++i){
+                    const auto& part=store->part(i);
+                    if(store->live(i)&&caster(part,view)&&(part.drawDistance<=0||cone.visible(part,view.eye)))
+                        addCaster(i,SpotLimits);
+                }
+            }
+            flush(cmd);
+        }
+        cmd.endRendering();
+        transition(cmd,map.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
+                   Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
+    }
+
     // The reflected camera of capture layer i, with a guard band for ripples.
     static glm::mat4 reflection(const SceneView& view,uint32_t i){
         const float y=view.reflectionPlanes[i];
         glm::mat4 flip(1.f);flip[1][1]=-1;flip[3][1]=2*y;
-        glm::mat4 guard(1.f);guard[0][0]=guard[1][1]=.88f;
+        glm::mat4 guard(1.f);guard[0][0]=guard[1][1]=vulkan::Materials::mirrorGuard;
         return guard*view.viewProjection*flip;
     }
     // Moving casters whose shadow can reach a receiver some view of the frame
@@ -814,7 +851,7 @@ struct Renderer::Impl {
     void gatherReceivers(const SceneView& view){
         receivers.clear();
         receivers.emplace_back(view.viewProjection);
-        if(!pipeline->mirror)return;
+        if(!pipeline->mirror||!view.captureReflections)return;
         const uint32_t layers=view.reflectionPlanes.x==view.reflectionPlanes.y?1u:2u;
         for(uint32_t i=0;i<layers;++i)receivers.emplace_back(reflection(view,i));
     }
@@ -863,7 +900,7 @@ struct Renderer::Impl {
     // The two captures share a single atlas. Neither pass touches the HUD, motion
     // targets, or the temporal history of the player's camera.
     void recordMirrors(vk::CommandBuffer cmd,const SceneView& view){
-        constexpr auto width=vulkan::Materials::mirrorWidth,height=vulkan::Materials::mirrorHeight;
+        const auto width=materials->mirrorWidth,height=materials->mirrorHeight;
         const auto& target=*materials->mirrorColor;
         const auto& z=*materials->mirrorDepth;
         const uint32_t layers=view.reflectionPlanes.x==view.reflectionPlanes.y?1u:2u;
@@ -944,6 +981,7 @@ struct Renderer::Impl {
         transition(cmd,z.image(),Aspect::eDepth,Layout::eDepthStencilAttachmentOptimal,Stage::eAllGraphics,
                    Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
         materials->filterMirrors(cmd,layers);
+        materials->mirrorsReady=true;
     }
 
     // What the shadow passes do this frame, decided once the materials have
@@ -1016,6 +1054,16 @@ struct Renderer::Impl {
         return plan.output(g,0,Culling::SlotOrder,false,RoleNear,FrameTimings::MovingShadow);
     }
     void planShadows(const SceneView& view,const ShadowWork& w){
+        if(materials->spotActive){
+            const auto& light=materials->spotMatrix;
+            const Visibility cone(light);
+            const auto g=shadowGroup(view,Culling::Projector,light,0,SpotLimits);
+            if(g!=~0u){
+                std::copy(cone.planes.begin(),cone.planes.end(),plan.groups[g].planes.begin());
+                segments(g,[&](const Segment& s){return inSpot(cone,s);});
+                outs.spot=plan.output(g,0,Culling::SlotOrder,false,RoleSpot,FrameTimings::MovingShadow);
+            }
+        }
         if(w.sunAll)outs.sunAll=planScene(view,false);
         if(w.movingAll)outs.movingAll=planScene(view,true);
         if(!w.cascades)return;
@@ -1038,7 +1086,7 @@ struct Renderer::Impl {
             std::copy(visible.planes.begin(),visible.planes.end(),g.planes.begin());
             g.depthRow=glm::row(vp,3);
             // Rippled and filtered: twice the main view's pixel error.
-            g.lod=lodParameters(view,int(vulkan::Materials::mirrorHeight),view.lodPixelError*2,true);
+            g.lod=lodParameters(view,int(materials->mirrorHeight),view.lodPixelError*2,true);
             const auto id=plan.group(g);
             using P=vulkan::PartStore;
             segments(id,[&](const Segment& s){
@@ -1072,7 +1120,7 @@ struct Renderer::Impl {
     }
 
     // Part store updates staged since the last frame, then make them visible.
-    void flushStore(vk::CommandBuffer cmd){
+    void flushStore(vk::CommandBuffer cmd,vk::DeviceSize remaining){
         if(!store->records)return;
         auto& staging=uploads[current];
         const auto need=std::max<vk::DeviceSize>(store->staged()+materials->staged()+rooms->staged(),256);
@@ -1092,7 +1140,7 @@ struct Renderer::Impl {
         store->release(frameCount);
         materials->release(frameCount);
         // Before this frame's set is bound: its earlier frame has finished.
-        materials->streamTextures(cmd,current,frameCount,textureUploadBytes);
+        materials->streamTextures(cmd,current,frameCount,remaining);
     }
 
     void record(Frame& frame, const vulkan::Swapchain::Image& image, const SceneView& view) {
@@ -1106,6 +1154,19 @@ struct Renderer::Impl {
         if(statistics)cmd.resetQueryPool(*statistics,current*Counted,Counted);
         commands.clear();open=0;
         mark(cmd,0);
+        // Reserve half for the world while pictures are arriving. If the
+        // overlay uses less, the world can spend the difference right away.
+        const auto budget=std::max<vk::DeviceSize>(textureUploadBytes,1);
+        const auto pictured=pictures.flush(cmd,materials?std::max<vk::DeviceSize>(budget/2,1):budget,frameCount);
+        const vulkan::Shot* photograph{};
+        if(snapshotWidth && compositor && !shot){
+            const auto full=swap->size;
+            const uint32_t across=std::min(full.width,snapshotWidth);
+            shot=std::make_unique<vulkan::Shot>(ctx,vk::Extent2D(across,std::max(1u,uint32_t(uint64_t(full.height)*across/full.width))));
+            shot->slot=current;
+            photograph=shot.get();
+            snapshotWidth=0;
+        }
         const auto temporal = history.begin(view,{int(size.width),int(size.height)},
             {int(swap->size.width),int(swap->size.height)},ctx.presentation.active());
         // Opaque depth goes first for every surface whose discards the project's
@@ -1115,12 +1176,15 @@ struct Renderer::Impl {
         // vertex shaders costs more than the blended pixels it would save.
         const bool prepass = materials && !(view.wireframe && pipeline->lines);
         const bool occlude = prepass && occlusion && view.occlusionCulling;
+        // Initialize both descriptors on the first draw after loading or
+        // reconfiguration. Otherwise omit planning and drawing together.
+        const bool captureMirrors=pipeline->mirror&&materials&&(view.captureReflections||!materials->mirrorsReady);
         driven = materials && culling && view.gpuDriven && prepass;
         drivenFrames[current]=driven;
         twicePrepass[current]=occlude;
         ShadowWork work;
         if (materials) {
-            flushStore(cmd);
+            flushStore(cmd,pictured<budget?budget-pictured:0);
             if(!shadowReady)materials->resetShadows();
             materials->atmosphere.direct=cloudView && prepass;
             materials->update(current,view,temporal,shadowRays,reflectionRays);
@@ -1134,7 +1198,7 @@ struct Renderer::Impl {
             if(driven){
                 plan.clear();
                 planShadows(view,work);
-                if(pipeline->mirror)planMirrors(view);
+                if(captureMirrors)planMirrors(view);
                 planMain(view,prepass,occlude);
                 culling->record(cmd,current,plan,*store,now,last);
                 releaseCpuCommands();
@@ -1169,13 +1233,14 @@ struct Renderer::Impl {
                 lastShadowTime=view.seconds;
                 lastSurface=view.surfaceParams;
             }
+            if(materials->spotActive)recordSpot(cmd,view);
             count(cmd,0,false);
             mark(cmd,4);
             shadowReady=true;
             sunStale=false;
             lastSunHour=materials->steppedHour;
             count(cmd,1,true);
-            if(pipeline->mirror)recordMirrors(cmd,view);
+            if(captureMirrors)recordMirrors(cmd,view);
             count(cmd,1,false);
             mark(cmd,5);
         } else for(uint32_t k=2;k<=5;++k)mark(cmd,k);
@@ -1395,8 +1460,11 @@ struct Renderer::Impl {
         }
         if (!compositor && atlas && !view.overlay.empty()) {
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline->overlay);
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline->layout, 0, atlas->set, {});
+            vk::DescriptorSet bound;
             for (const auto& sprite : view.overlay) {
+                const auto set=sprite.picture ? pictures.set(sprite.picture) : atlas->set;
+                if (!set) continue;
+                if (set!=bound) cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline->layout, 0, bound=set, {});
                 const std::array ui{sprite.rect, sprite.uv, push.screen,sprite.tint,sprite.effect,sprite.params};
                 cmd.pushConstants(*pipeline->layout, vulkan::ShaderStages, 0, sizeof(ui), ui.data());
                 ++draws,++calls;cmd.draw(6,1,0,0);
@@ -1405,7 +1473,7 @@ struct Renderer::Impl {
         count(cmd,2,false);
         cmd.endRendering();
         mark(cmd,8);
-        if (compositor) compositor->finish(cmd,current,*swap,*image.view,view,temporal,*pipeline,atlas.get());
+        if (compositor) compositor->finish(cmd,current,*swap,*image.view,view,temporal,*pipeline,atlas.get(),pictures,photograph);
         mark(cmd,9);
 
         if (!image.handle) { cmd.end();return; }
@@ -1474,6 +1542,17 @@ struct Renderer::Impl {
         return out;
     }
 
+    std::optional<Snapshot> takeSnapshot(bool wait) {
+        if(!shot)return {};
+        // Its frame has been submitted. Once the slot is used again, draw has waited for it.
+        if(!shot->done && !wait && ctx.device->getFenceStatus(*frames[shot->slot].complete)!=vk::Result::eSuccess)return {};
+        if(!shot->done)frames[shot->slot].wait(*ctx.device);
+        Snapshot out{shot->size.width,shot->size.height,std::vector<uint8_t>(size_t(shot->size.width)*shot->size.height*4)};
+        shot->pixels.read(out.rgba.data(),out.rgba.size());
+        shot.reset();
+        return out;
+    }
+
     MemoryUse memoryUse() const {
         const VkPhysicalDeviceMemoryProperties* props{};
         vmaGetMemoryProperties(ctx.allocator.get(),&props);
@@ -1500,6 +1579,8 @@ struct Renderer::Impl {
         advance();
         store->recycle(frameCount);
         if(rooms)rooms->recycle(frameCount);
+        pictures.release(frameCount);
+        if(shot && shot->slot==current)shot->done=true;
         overflowed=false;
         if (ctx.presentation.generationRequested()) {
             ctx.device->resetCommandPool(*frame.pool);
@@ -1638,6 +1719,11 @@ Extent Renderer::renderSize() const {
     const auto s = impl_->swap->renderSize;
     return {int(s.width), int(s.height)};
 }
+uint32_t Renderer::addPicture(Texture picture) { return impl_->pictures.add(std::move(picture)); }
+void Renderer::removePicture(uint32_t id) { impl_->pictures.remove(id,impl_->frameCount); }
+bool Renderer::pictureReady(uint32_t id) const { return bool(impl_->pictures.set(id)); }
+void Renderer::requestSnapshot(uint32_t width) { impl_->snapshotWidth=width; }
+std::optional<Snapshot> Renderer::takeSnapshot(bool wait) { return impl_->takeSnapshot(wait); }
 bool Renderer::draw(const SceneView& view, const char* capturePath) { return impl_->draw(view, capturePath); }
 
 } // namespace be

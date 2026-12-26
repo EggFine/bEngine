@@ -68,7 +68,6 @@ struct Ledger::Impl {
     // What the game sees. Only its own thread touches these.
     struct Held {
         Region region;
-        std::map<uint8_t, uint64_t> lent; // The last job each page was handed to.
         bool changed = false;             // Since it was last handed over.
         uint64_t job = 0;                 // The last one it was handed to.
         bool leaving = false;             // To be let go once it is written.
@@ -263,8 +262,8 @@ void Ledger::Impl::settle(Result&& result) {
         if (failed) h.changed = true; // The next save writes it once more, under a new number.
         if (h.leaving && !h.changed && h.job == result.job.id) held.erase(it);
     }
-    if (failed) told.push_back({Notice::Kind::Failed, result.file, result.failure, {}});
-    else if (result.job.head) told.push_back({Notice::Kind::Saved, *result.job.head, {}, {}});
+    if (failed) told.push_back({Notice::Kind::Failed, result.file, result.failure, {}, result.job.head ? result.job.id : 0});
+    else if (result.job.head) told.push_back({Notice::Kind::Saved, *result.job.head, {}, {}, result.job.id});
     saves -= result.job.head.has_value();
 }
 
@@ -312,18 +311,15 @@ Page* Ledger::Impl::page(world::ChunkPos c, bool make) {
     const auto it = h.region.pages.find(index);
     if (it == h.region.pages.end()) return make ? (h.region.pages[index] = std::make_shared<Page>()).get() : nullptr;
     if (!make) return it->second.get();
-    // The thread may be reading it. It keeps the old one.
-    if (const auto lent = h.lent.find(index); lent != h.lent.end()) {
-        if (lent->second > done) it->second = std::make_shared<Page>(*it->second);
-        h.lent.erase(lent);
-    }
+    // Only this thread creates snapshots. Each stays in its job through
+    // delivery of the result, so shared pages must be copied before edits.
+    if (it->second.use_count() > 1) it->second = std::make_shared<Page>(*it->second);
     return it->second.get();
 }
 
 Ledger::Impl::Sheet Ledger::Impl::hand(Held& h, uint64_t job) {
     h.changed = false;
     h.job = job;
-    for (const auto& [index, page] : h.region.pages) h.lent[index] = job;
     const uint32_t number = next++;
     numbers[h.region.pos] = number;
     return {h.region, number};
@@ -384,7 +380,6 @@ void Ledger::erase(const Key& key) {
     Impl::Held& h = impl_->held.at(RegionPos::of(key.at.chunk));
     if (page->empty()) {
         h.region.pages.erase(chunkIn(key.at.chunk));
-        h.lent.erase(chunkIn(key.at.chunk));
     }
     h.changed = true;
 }
@@ -435,32 +430,46 @@ void Ledger::follow(world::ChunkPos chunk) {
     if (!job.sheets.empty()) m.send(std::move(job));
 }
 
-void Ledger::save(const fs::path& head, const std::function<std::string(const Table&)>& compose) {
+uint64_t Ledger::save(const fs::path& head, const std::function<std::string(const Table&)>& compose) {
     Impl& m = *impl_;
     m.collect();
+    // Compose against a candidate file list. A failed compose or enqueue
+    // must leave both the dirty pages and the last file numbers intact.
     Impl::Job job;
-    job.id = ++m.jobs;
-    for (auto& [r, h] : m.held) {
+    job.id = m.jobs + 1;
+    auto numbers = m.numbers;
+    auto next = m.next;
+    for (const auto& [r, h] : m.held) {
         if (!h.changed) continue;
         if (h.region.pages.empty()) {
             // All as generated again: no file.
-            h.changed = false;
-            m.numbers.erase(r);
+            numbers.erase(r);
         } else {
-            job.sheets.push_back(m.hand(h, job.id));
+            numbers[r] = next;
+            job.sheets.push_back({h.region, next++});
         }
     }
     Table table;
     table.origin = m.origin;
     table.folder = m.name;
-    for (const auto& [r, number] : m.numbers) {
+    table.regions.reserve(numbers.size());
+    for (const auto& [r, number] : numbers) {
         table.regions.push_back({r, number});
         job.needs.insert(number);
     }
     job.head = head;
     job.text = compose(table);
-    ++m.saves;
     m.send(std::move(job));
+    ++m.jobs;
+    ++m.saves;
+    m.numbers.swap(numbers);
+    m.next = next;
+    for (auto& [r, h] : m.held) {
+        if (!h.changed) continue;
+        h.changed = false;
+        if (!h.region.pages.empty()) h.job = m.jobs;
+    }
+    return m.jobs;
 }
 
 bool Ledger::saving() const { return impl_->saves > 0; }

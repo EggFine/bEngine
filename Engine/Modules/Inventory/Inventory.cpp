@@ -172,7 +172,7 @@ bool read(const Catalog& c,std::istream& in,Item& item){
 
 void Ground::place(Item item,Place at,float merge){
     if(!valid(*catalog_,item)||!finite(at))return;
-    if(plain(*catalog_,item)){
+    if((*catalog_)[item.type].stack>1&&plain(*catalog_,item)){
         for(auto& p:piles_){
             if(p.item.type==item.type&&plain(*catalog_,p.item)&&std::hypot(p.at.x-at.x,p.at.z-at.z)<=merge&&
                std::abs(p.at.y-at.y)<=merge){

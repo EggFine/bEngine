@@ -1,12 +1,15 @@
 #include "Core/Deterministic.hpp"
 #include "Modules/Building/Exterior.hpp"
 #include "Modules/Building/Routes.hpp"
+#include "Modules/Building/Space.hpp"
 #include "Modules/Building/View.hpp"
 #include "Modules/BuildingKit/Furnishing.hpp"
 #include "Modules/BuildingKit/Kit.hpp"
+#include "Modules/BuildingKit/Storage.hpp"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <format>
@@ -180,9 +183,48 @@ void furniture(const Building& b, const std::string& what) {
     }
 }
 
+// Whatever holds things has room for some where they are seen once it stands
+// open, however its boards are laid out.
+void stored() {
+    constexpr glm::vec2 Tin(.033f, .033f);
+    constexpr float Tall = .12f;
+    double worst = 0;
+    int least = 99;
+    for (int k = 0; k < FurnitureTypes; ++k)
+        for (uint64_t seed = 1; seed <= 24; ++seed) {
+            const auto type = FurnitureType(k);
+            const auto size = spec(type);
+            const kit::FurnitureMake make{type, size.width, size.depth, RoomType::Living, seed, false};
+            kit::Library library;
+            const kit::FurnitureModel model = kit::furniture(library, make);
+            if (!model.holds) continue;
+            const std::string what = std::format("{} seed {}", name(type), seed);
+            const auto fill = [&] {
+                const std::vector<float> all = kit::allOpen(model);
+                const auto start = std::chrono::steady_clock::now();
+                kit::Storage storage(library, model, all);
+                std::vector<glm::vec3> spots;
+                while (spots.size() < 8)
+                    if (const auto at = storage.put(Tin, Tall)) spots.push_back(*at);
+                    else break;
+                worst = std::max(worst, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+                for (size_t a = 0; a < spots.size(); ++a)
+                    for (size_t b = 0; b < a; ++b)
+                        check(std::abs(spots[a].y - spots[b].y) > Tall - .01f || std::max(std::abs(spots[a].x - spots[b].x), std::abs(spots[a].z - spots[b].z)) > 2 * Tin.x - .021f,
+                              what + ": two things in one place");
+                return int(spots.size());
+            };
+            const int n = fill();
+            least = std::min(least, n);
+            check(n >= 4, std::format("{}: room for {} things only", what, n));
+        }
+    std::printf("Storage: room for at least %d tins, %.1f ms at worst to find it\n", least, worst);
+}
+
 } // namespace
 
 int main() try {
+    stored();
     for (const Case& c : Cases) {
         Sizes sizes;
         for (int seed = 1; seed <= c.count; ++seed) {

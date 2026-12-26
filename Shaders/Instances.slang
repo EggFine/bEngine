@@ -41,6 +41,7 @@ struct Instance
     uint stamp; // When its chunk began to come or go with a fade, on the plan's clock, or zero.
 };
 static const uint Leaving = 8;
+static const uint ByError = 16;
 // Material flags, as PartStore::MaterialFlag.
 static const uint AlphaBits = 3, Unlit = 4, Animated = 8, Prepass = 16, Reflectable = 32;
 static const uint Opaque = 0, Blend = 2, Coverage = 3;
@@ -54,7 +55,7 @@ struct Cluster
 struct Range { uint first, count, start, pad; }; // Slots, and the first candidate in the group.
 static const uint MainView = 0, Reflection = 1, Shadow = 2;
 // Shadow tests.
-static const uint MatchAnimation = 1, Moving = 2, SkipOpaque = 4, Window = 8, Reach = 16;
+static const uint MatchAnimation = 1, Moving = 2, SkipOpaque = 4, Window = 8, Reach = 16, Projector = 32;
 struct Group
 {
     uint kind, flags, rangeFirst, rangeCount;
@@ -189,7 +190,8 @@ uint chooseLevel(uint g, float3 c, Instance inst, Geometry geo, uint previous)
     {
         // Re-enter a coarser level only after crossing a 16% dead band.
         const float hysteresis = lod.w == 1 && previous > i ? 1.0 : .84;
-        if (geo.levels[i+1].count == 0 || diameter > maxPixels[i]*hysteresis || errors[i]*pixelsPerUnit > lod.z*hysteresis) break;
+        const bool large = (inst.flags & ByError) == 0 && diameter > maxPixels[i]*hysteresis;
+        if (geo.levels[i+1].count == 0 || large || errors[i]*pixelsPerUnit > lod.z*hysteresis) break;
         result = i+1;
     }
     return result;
@@ -405,6 +407,8 @@ void classifyMain(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
         if (drawn && placed && (flags & Window) != 0)
             drawn = all(abs(at) <= 1 + (inst.radius+.42)*groups[g].window.x) && inReach(g, c, inst.drawDistance+inst.radius+.38);
         if (drawn && placed && (flags & Reach) != 0) drawn = shadowReaches(g, c, inst.radius+.42);
+        if (drawn && placed && (flags & Projector) != 0)
+            drawn = inFrustum(g,c,inst.radius+.38) && inReach(g,c,inst.drawDistance+inst.radius+.38);
         // Detail finer than the map's texels need not be drawn, as in shadowLevel.
         uint level = 0;
         if (drawn && placed)

@@ -11,14 +11,109 @@ constexpr float T = .018f; // A board.
 Stuff faded(Stuff s, float by) { return {s.surface, s.tint * by}; }
 const Stuff sheet{Surface::Cloth, {.42f, .39f, .32f}}, mat{Surface::Cloth, {.40f, .325f, .185f}}, white{Surface::Board, {.52f, .52f, .49f}};
 
+using V=glm::vec3;
+constexpr V X{1,0,0},Y{0,1,0},Z{0,0,1};
+
+// A pair of fabric skins meets at an inset seam. Use the same sampled
+// surface for the lighting normals and the silhouette, including the tufts.
+template<class Point,class Dye>
+void fabricGrid(Builder& b,int columns,int rows,Point point,Dye dye,bool reverse=false){
+    const auto sample=[&](int i,int j){return point(float(i)/float(columns),float(j)/float(rows));};
+    const auto normal=[&](int i,int j){
+        const auto across=sample(std::min(columns,i+1),j)-sample(std::max(0,i-1),j);
+        const auto down=sample(i,std::min(rows,j+1))-sample(i,std::max(0,j-1));
+        return glm::normalize(reverse?glm::cross(across,down):glm::cross(down,across));
+    };
+    struct Node { V p,n,tint; };
+    std::vector<Node> a(size_t(columns+1)),c(size_t(columns+1));
+    for(int j=0;j<=rows;++j){
+        for(int i=0;i<=columns;++i)c[size_t(i)]={sample(i,j),normal(i,j),dye(float(i)/float(columns),float(j)/float(rows))};
+        if(j)for(int i=0;i<columns;++i){
+            const size_t l=size_t(i+int(reverse)),r=size_t(i+int(!reverse));
+            b.soft(Surface::Cloth,{a[l].p,c[l].p,c[r].p,a[r].p},{a[l].n,c[l].n,c[r].n,a[r].n},
+                   glm::normalize(a[r].p-a[l].p),{a[l].tint,c[l].tint,c[r].tint,a[r].tint});
+        }
+        a.swap(c);
+    }
+}
+
+void cushion(Bench& k,Stuff cloth,V centre,V across,V down,float depth,bool tuft=false){
+    const V front=glm::normalize(glm::cross(down,across));
+    const int nx=k.level?6:12,ny=k.level?4:8;
+    const auto seam=[&](float u,float v){
+        const float x=2*u-1,z=2*v-1;
+        return centre+.5f*(across*x*(1-.072f*z*z)+down*z*(1-.095f*x*x));
+    };
+    const auto dent=[&](float u,float v){
+        if(!tuft)return 0.f;
+        const float x=std::abs(u-.5f)-.25f,y=v-.5f;
+        return std::exp(-125.f*(x*x+y*y));
+    };
+    for(bool back:{false,true}){
+        const auto point=[&](float u,float v){
+            const float swell=std::sqrt(std::max(0.f,16*u*(1-u)*v*(1-v)));
+            const float loft=std::sqrt(swell)*(1.f-.46f*dent(u,v))+.04f*swell*std::cos(12.f*u+3.f*v);
+            return seam(u,v)+front*(depth*(back?-.5f:.5f)*loft);
+        };
+        fabricGrid(k.b,nx,ny,point,[&](float u,float v){
+            const float patch=std::min({u,1-u,v,1-v});
+            return cloth.tint*((.71f+.29f*std::min(1.f,patch*9))*(1.f-.38f*dent(u,v)));
+        },back);
+    }
+    if(k.level)return;
+    for(float side:{0.f,1.f})for(int i=0;i<6;++i){
+        const float a=float(i)/6,z=float(i+1)/6;
+        for(bool horizontal:{false,true}){
+            const auto at=[&](float t){return horizontal?seam(t,side):seam(side,t);};
+            k.rod(faded(cloth,1.26f),at(a),at(z),.004f,5,false);
+        }
+    }
+}
+
+// A rumpled, turned-back duvet. The low edge sits on the mat, the
+// contrasting fold wanders laterally across the bed with the fabric.
+void bedding(Bench& k,V at,V across,V down,float width,float length,Stuff cloth,int hue){
+    const int nx=k.level==0?26:k.level==1?14:8,ny=k.level==0?22:k.level==1?12:8;
+    const auto point=[&](float u,float v){
+        const float x=u*2-1,phase=5.7f*u+float(hue);
+        const float edge=std::min({u,1-u,v,1-v});
+        const float loft=std::sqrt(std::min(1.f,edge*12));
+        const float fold=v-.145f-.032f*std::sin(phase);
+        const float folds=.021f*std::sin(16*u+3*v)+.013f*std::cos(22*v-6*u)+.009f*std::sin(36*u+8*v);
+        const float y=loft*(.086f+folds+.083f*std::exp(-86*fold*fold))+.007f;
+        const float z=length*(.155f+.285f*v)+.01f*std::sin(18*u)-(.35f-.22f*x+.065f*std::sin(phase))*(1-v);
+        return at+across*(x*(width*.5f-.066f)+.026f*std::sin(7*v+phase))+Y*y+down*z;
+    };
+    fabricGrid(k.b,nx,ny,point,[&](float u,float v){
+        const float seam=std::min({u,1-u,v,1-v});
+        V yarn=v<.22f?glm::mix(cloth.tint,sheet.tint,.55f):cloth.tint;
+        if(v>.22f&&v<.285f)yarn*=.6f;
+        const float thread=.90f+.16f*std::cos(31.416f*u)*std::cos(18.85f*v);
+        return yarn*thread*(.51f+.49f*std::min(1.f,seam*18));
+    });
+}
+
+// Feet cast short contact shadows even in a room lit only by the sky.
+void contact(Bench& k,float x,float z,float radius) {
+    if(k.level)return;
+    const V p{x,.006f,z};
+    k.b.tint={.021f,.013f,.009f};
+    for(float a:{-1.f,1.f})for(float c:{-1.f,1.f}){
+        const V u=radius*(a*c>0?X*a:-Z*c),v=radius*(a*c>0?-Z*c:X*a);
+        k.b.stain({p,p+u,p+u+v,p+v},{.77f,0,0,0},glm::normalize(u));
+    }
+}
+
 void stool(Bench& k, float x, float z, int kind, int hue) {
     static constexpr glm::vec3 colours[] = {{.42f, .07f, .06f}, {.08f, .18f, .36f}, {.09f, .27f, .18f}, {.46f, .30f, .08f}};
     const Stuff s = kind ? timber(hue) : Stuff{Surface::Board, colours[size_t(hue) % 4]};
     const float r = .15f, h = kind ? .43f : .45f, out = kind ? 0.f : .02f;
     k.pad(s, {x - r, h - .03f, z - r}, {x + r, h, z + r}, .012f);
     for (const float a : {-1.f, 1.f})
-        for (const float b : {-1.f, 1.f})
+        for (const float b : {-1.f, 1.f}) {
+            contact(k,x+a*(r-.02f+out),z+b*(r-.02f+out),.059f);
             k.rod(s, {x + a * (r - .02f + out), 0, z + b * (r - .02f + out)}, {x + a * (r - .035f), h - .02f, z + b * (r - .035f)}, .02f, 4, false);
+        }
 }
 } // namespace
 
@@ -54,15 +149,16 @@ FurnitureModel bed(Library& library, const FurnitureMake& m) {
         // A straw mat in the heat, and the quilt pushed to one side of it.
         k.board(mat, {-h + .06f, top, .06f}, {h - .06f, top + .006f, d - .06f}, B::Top | B::Front | B::Back | B::Left | B::Right);
         const Stuff quilt = fabric(s.hue + 1), pillow = fabric(s.hue + 3);
-        if (single) {
-            k.pad(pillow, {-h + .08f, top, .2f}, {-h + .4f, top + .1f, d - .2f}, .045f);
-            k.pad(quilt, {-.1f, top, .08f}, {h - .1f, top + .12f, d - .14f}, .055f);
-            k.pad(faded(quilt, .9f), {.1f, top + .06f, .06f}, {h - .3f, top + .19f, d * .6f}, .06f);
-        } else {
-            for (const float x : {-.36f, .36f}) k.pad(x < 0 ? pillow : faded(pillow, .88f), {x - .25f, top, .08f}, {x + .25f, top + .1f, .4f}, .045f);
-            k.pad(quilt, {-h + .05f, top, d * .48f}, {h - .12f, top + .11f, d - .08f}, .05f);
-            k.pad(faded(quilt, .9f), {-h + .1f, top + .05f, d * .44f}, {h - .55f, top + .2f, d * .74f}, .065f);
+        const V at{0,top,d*.5f};
+        const auto across=single?-Z:X,down=single?X:Z;
+        const float length=single?w:d;
+        for(int i=0;i<(single?1:2);++i){
+            const float side=single?0.f:i==0?-.34f:.34f;
+            const auto p=at+across*side-down*(length*.5f-.29f-.052f*float(i))+Y*.079f;
+            const float skew=i?.073f:-.046f;
+            cushion(k,faded(pillow,i?.89f:1.f),p,across*.567f+down*skew,down*.336f-across*(skew*.55f)-Y*.048f,.145f);
         }
+        bedding(k,at,across,down,single?d:w,length,quilt,s.hue);
     });
     if (s.look == 2) // Drawers in its base.
         for (const float x : {-h + .06f, .01f}) s.drawer(x, .04f, single ? d : d - .01f, h - .07f, .24f, single ? d - .2f : .6f, faded(frame, 1.05f));
@@ -79,6 +175,7 @@ FurnitureModel sofa(Library& library, const FurnitureMake& m) {
         if (s.look == 0) { // Carved wood with loose cushions, too hard for anything but the summer.
             const Stuff wood = timber(s.hue);
             k.legs(wood, {-h, 0, .04f}, {h, .36f, d - .03f}, .06f);
+            for(float x:{-h+.03f,h-.03f})for(float z:{.07f,d-.06f})contact(k,x,z,.12f);
             k.board(wood, {-h, .3f, .04f}, {h, .36f, d - .03f});
             for (const float x : {-h, h - .06f}) {
                 k.board(wood, {x, .36f, d - .1f}, {x + .06f, .6f, d - .04f});
@@ -97,6 +194,9 @@ FurnitureModel sofa(Library& library, const FurnitureMake& m) {
                 const float x = -h + .08f + (w - .16f) / 3 * float(i), wide = (w - .16f) / 3 - .01f;
                 k.pad(faded(cloth, i == 1 ? .85f : 1.f), {x, .36f, .12f}, {x + wide, .43f, d - .06f}, .025f);
             }
+            const float side=s.hue%2?-1.f:1.f;
+            cushion(k,fabric(s.hue+1),{side*(h-.338f),.613f,.237f},X*.391f+Y*(side*.068f),
+                    -Y*.378f+Z*.158f+X*(side*.052f),.171f);
             return;
         }
         // Upholstered: cloth, or imitation leather that has begun to flake.
@@ -108,10 +208,11 @@ FurnitureModel sofa(Library& library, const FurnitureMake& m) {
         for (const float x : {-h, h - arm}) k.pad(cover, {x, .06f, .03f}, {x + arm, .6f, d - .03f}, .06f);
         for (const float x : {-wide, 0.f}) {
             k.pad(faded(cover, 1.06f), {x + .004f, .26f, .2f}, {x + wide - .004f, .44f, d}, .05f);
-            k.pad(faded(cover, x < 0 ? 1.f : .94f), {x + .01f, .42f, .17f}, {x + wide - .01f, .82f, .34f}, .07f);
+            cushion(k,faded(cover,x<0?1.f:.94f),{x+.5f*wide,.621f,.247f},X*(wide-.008f),-Y*.434f+Z*.081f,.201f,true);
         }
-        if (s.look == 1) k.pad(fabric(s.hue + 2), {-.2f, .43f, .3f}, {.18f, .76f, .42f}, .055f);
+        if (s.look == 1) cushion(k,fabric(s.hue+2),{wide-.27f,.614f,.419f},X*.407f+Y*.098f,-Y*.365f+Z*.136f+X*.081f,.187f);
         else k.pad(sheet, {-wide + .05f, .44f, .24f}, {-.1f, .452f, d - .02f}, .006f); // A towel over the worst of it.
+        for(float x:{-h+.112f,h-.112f})contact(k,x,d-.114f,.231f);
     });
     return std::move(s.model);
 }
@@ -146,9 +247,35 @@ FurnitureModel table(Library& library, const FurnitureMake& m) {
         // Four stools pushed in under it.
         for (const float x : {-w * .2f, w * .2f})
             for (const float z : {.19f, d - .19f}) stool(k, x, z, s.look == 1, x * (z - mid) > 0 ? s.hue : s.hue + s.look % 2);
-        // A thermos, a teapot, cups.
-        const glm::vec2 flask[] = {{.055f, 0}, {.06f, .02f}, {.06f, .24f}, {.035f, .3f}, {.035f, .34f}, {0, .34f}};
-        k.turned({Surface::Board, s.hue % 2 ? glm::vec3(.40f, .07f, .08f) : glm::vec3(.10f, .30f, .24f)}, {.12f, top, mid - .06f}, flask, 14);
+        // An enamel flask with a loop handle, metal foot and screw cap.
+        const glm::vec3 at{.12f, top + .002f, mid - .06f};
+        const Stuff casing{Surface::Board, s.hue % 2 ? glm::vec3(.40f, .07f, .08f) : glm::vec3(.10f, .30f, .24f)};
+        const Stuff trim{Surface::Board, {.065f, .046f, .032f}};
+        const glm::vec2 flask[] = {{.055f, 0}, {.061f, .02f}, {.061f, .226f}, {.058f, .247f}, {.048f, .261f}, {.036f, .272f}, {.036f, .29f}, {0, .29f}};
+        const glm::vec2 cap[] = {{.038f, .278f}, {.041f, .282f}, {.041f, .322f}, {.037f, .329f}, {0, .329f}};
+        if (s.look == 1 || s.hue == 3) {
+            // A squat clay pot, with a curved spout and a fitted lid.
+            const Stuff clay{Surface::Ceramic,{.36f,.109f,.048f}};
+            const glm::vec2 pot[] = {{.046f,0},{.05f,.009f},{.079f,.031f},{.082f,.052f},{.071f,.074f},
+                                      {.046f,.088f},{.048f,.095f},{.04f,.095f},{0,.09f}};
+            const glm::vec2 lid[] = {{.05f,.096f},{.044f,.104f},{.011f,.112f},{.014f,.122f},{.01f,.127f},{0,.127f}};
+            k.turned(clay,at,pot,20);
+            k.turned(clay,at,lid,18);
+            k.rod(clay,at+glm::vec3(-.059f,.041f,0),at+glm::vec3(-.107f,.065f,0),.017f,10);
+            k.rod(clay,at+glm::vec3(-.101f,.06f,0),at+glm::vec3(-.131f,.1f,0),.012f,10);
+            const glm::vec3 loop[]={{.059f,.072f,0},{.099f,.089f,0},{.12f,.078f,0},{.118f,.056f,0},{.069f,.027f,0}};
+            for(int i=0;i<4;++i)k.rod(clay,at+loop[i],at+loop[i+1],.008f,7);
+        } else {
+            k.turned(casing, at, flask, 18);
+            k.turned(s.hue < 2 ? metal : trim, at, cap, 16);
+            k.rod(trim, at + glm::vec3(.052f,.237f,0), at + glm::vec3(.091f,.226f,0), .011f);
+            k.rod(trim, at + glm::vec3(.091f,.226f,0), at + glm::vec3(.097f,.117f,0), .011f);
+            k.rod(trim, at + glm::vec3(.097f,.117f,0), at + glm::vec3(.054f,.098f,0), .011f);
+            if (!k.level) for (float y : {.014f, .204f, .222f}) {
+                const glm::vec2 band[] = {{.062f, y}, {.062f, y + (y < .02f ? .013f : .005f)}};
+                k.turned(metal, at, band, 18);
+            }
+        }
         const glm::vec2 cup[] = {{.02f, 0}, {.03f, .005f}, {.036f, .05f}, {.033f, .05f}, {.026f, .008f}, {0, .006f}};
         for (int i = 0; i < 2 + s.hue % 2; ++i) k.turned(china, {-.1f + .11f * float(i), top, mid + .12f + .03f * float(i % 2)}, cup, 10);
     });

@@ -10,9 +10,14 @@ add_library(bEngineBuildingKit STATIC EXCLUDE_FROM_ALL
     Entrance.cpp
     Stairs.cpp
     Furnishing.cpp
+    RoomDetails.cpp
+    SoftGoods.cpp
+    Storage.cpp
     Streetworks.cpp
     Vehicles.cpp
     Signs.cpp
+    WallPosters.cpp
+    Ivy.cpp
     Cabinets.cpp
     Comforts.cpp
     Workplaces.cpp

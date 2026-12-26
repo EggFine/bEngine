@@ -20,12 +20,10 @@ void hizMain(uint3 id : SV_DispatchThreadID)
     if (any(id.xy >= reduce.targetSize)) return;
     const uint2 first = id.xy*2;
     const uint2 last = min(first+1, reduce.sourceSize-1);
-    float farthest = reduce.reverse != 0 ? 1.0 : 0.0;
-    for (uint y = first.y; y <= last.y; ++y)
-        for (uint x = first.x; x <= last.x; ++x)
-        {
-            const float d = source.Load(int3(x,y,0));
-            farthest = reduce.reverse != 0 ? min(farthest,d) : max(farthest,d);
-        }
-    target[id.xy] = farthest;
+    // At an odd edge the two loads coincide, leaving min/max unchanged.
+    const float a = source.Load(int3(first,0));
+    const float b = source.Load(int3(last.x,first.y,0));
+    const float c = source.Load(int3(first.x,last.y,0));
+    const float d = source.Load(int3(last,0));
+    target[id.xy] = reduce.reverse != 0 ? min(min(a,b),min(c,d)) : max(max(a,b),max(c,d));
 }

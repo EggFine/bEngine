@@ -18,14 +18,28 @@ namespace be {
 struct RoomLight {
     // The light at one point: its mean over all directions a surface may face,
     // 1 being what level ground gets under the open sky, and where it comes
-    // from, no longer than 1. Zero: from everywhere alike.
+    // from, in the building's frame, no longer than 1. Zero: from everywhere alike.
     static uint32_t pack(float level, glm::vec3 towards);
+    // Optional local detail for the light field, also in building space.
+    // The sky visible through a vertical opening lies between the sines
+    // of two elevation angles (a distant roof and an overhang).
+    struct Aperture {
+        glm::vec3 middle{};
+        glm::vec2 outward{1, 0}; // One of the four wall normals, X and Z.
+        float width{}, height{}, transmission{1}, horizon{}, limit{1};
+    };
+    struct Occluder {
+        glm::vec3 low{}, high{};
+        float density{1}; // Average coverage of a porous or open object.
+    };
     struct Room {
         int storey = 0;
         glm::vec2 low{}, high{};      // Its box along X and Z, up to the middle of its walls.
         glm::vec3 first{}, last{};    // The outermost samples.
         glm::uvec3 count{1};          // Samples along X, Y and Z, at most 255 each.
         std::vector<uint32_t> light;  // Packed, along X first, then Y, then Z.
+        std::vector<Aperture> apertures;
+        std::vector<Occluder> occluders;
     };
 
     RoomLight() = default;

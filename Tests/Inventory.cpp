@@ -89,6 +89,26 @@ int main(){
         std::istringstream shrunk("jacket 1 3 coin 1 0 - coin 2 0");
         check(read(items,shrunk,copy)&&copy.contents.size()==2&&copy.contents[1].count==2,"Fewer slots keep what fits");
 
+        // Non-stackable items at the same point keep their own counters.
+        for(const bool reload:{false,true}){
+            Ground dropped(items);
+            for(int state:{3,10}){
+                Item unit=items.make(umbrella);
+                unit.state=state;
+                dropped.place(std::move(unit),{0,0,0});
+            }
+            if(reload){
+                std::stringstream text;
+                dropped.write(text);
+                dropped.clear();
+                check(dropped.read(text),"Read single items");
+            }
+            std::array<Item,2> free{};
+            std::array<Slots,1> available{{{free,2}}};
+            check(dropped.piles().size()==2&&dropped.pickUp(0,available)==1&&dropped.pickUp(0,available)==1&&
+                  free[0].state==3&&free[1].state==10&&dropped.piles().empty(),"Lost per-item state in a pile");
+        }
+
         // A dropped backpack keeps everything inside and never merges.
         Ground ground(items);
         ground.place(items.make(umbrella),{2,0,3});

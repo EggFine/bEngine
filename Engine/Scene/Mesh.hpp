@@ -96,6 +96,9 @@ struct DrawRange {
     // distance and grows where it is added, instead of dissolving: for grass
     // and other small plants. The project shader scales its vertices by growth().
     bool grows{};
+    // Hand-authored levels can express the loss of fine detail in metres,
+    // even on a large object. Keep the diameter limits for automatic LODs.
+    bool levelsByError{};
 };
 
 struct Mesh {

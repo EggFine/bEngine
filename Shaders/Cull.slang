@@ -69,33 +69,31 @@ float4 worldSphere(uint index, DrawRecord r)
 
 bool inFrustum(float4 sphere)
 {
-    float2 low = 1e9, high = -1e9;
-    [unroll] for (uint k = 0; k < 8; ++k)
-    {
-        const float3 corner = sphere.xyz + sphere.w*float3((k&1)!=0?1:-1,(k&2)!=0?1:-1,(k&4)!=0?1:-1);
-        const float4 clip = mul(cull.viewProjection, float4(corner,1));
-        if (clip.w <= 1e-4) return true;
-        low = min(low, clip.xy/clip.w);
-        high = max(high, clip.xy/clip.w);
-    }
-    return all(high >= -1) && all(low <= 1);
+    // Test the four side planes directly in homogeneous coordinates.
+    const float4 p = mul(cull.viewProjection, float4(sphere.xyz,1));
+    const float3 x = cull.viewProjection[0].xyz, y = cull.viewProjection[1].xyz, w = cull.viewProjection[3].xyz;
+    const float4 normal2 = float4(dot(w+x,w+x),dot(w+y,w+y),dot(w-x,w-x),dot(w-y,w-y));
+    const float4 outside = min(0.,float4(p.w+p.xy,p.w-p.xy));
+    return all(outside*outside <= sphere.w*sphere.w*normal2);
 }
 
 // True unless the sphere's screen rectangle lies wholly behind the pyramid.
 bool unoccluded(float4 sphere)
 {
-    float2 low = 1e9, high = -1e9;
-    float closest = cull.reverse != 0 ? 0.0 : 1.0;
-    [unroll] for (uint k = 0; k < 8; ++k)
-    {
-        const float3 corner = sphere.xyz + sphere.w*float3((k&1)!=0?1:-1,(k&2)!=0?1:-1,(k&4)!=0?1:-1);
-        const float4 clip = mul(cull.viewProjection, float4(corner,1));
-        if (clip.w <= 1e-4) return true; // Reaches the camera plane.
-        const float3 ndc = clip.xyz/clip.w;
-        low = min(low, ndc.xy);
-        high = max(high, ndc.xy);
-        closest = cull.reverse != 0 ? max(closest, ndc.z) : min(closest, ndc.z);
-    }
+    const float4 p = mul(cull.viewProjection, float4(sphere.xyz,1));
+    const float3 w = cull.viewProjection[3].xyz;
+    const float minW = p.w - sphere.w*length(w);
+    if (minW <= 1e-4) return true;
+    const float3 centre = p.xyz/p.w;
+    // For an offset d from the centre, the change on each projected axis
+    // is dot(row - centre*w,d) / (p.w + dot(w,d)). Bound its magnitude
+    // using the sphere radius and the smallest possible denominator.
+    const float3 dx = cull.viewProjection[0].xyz - centre.x*w;
+    const float3 dy = cull.viewProjection[1].xyz - centre.y*w;
+    const float3 dz = cull.viewProjection[2].xyz - centre.z*w;
+    const float3 delta = float3(length(dx),length(dy),length(dz))*(sphere.w/minW) + 1e-6;
+    const float2 low = centre.xy-delta.xy, high = centre.xy+delta.xy;
+    const float closest = cull.reverse != 0 ? centre.z+delta.z : centre.z-delta.z;
     if (any(high < -1) || any(low > 1)) return false;
     if (cull.reverse != 0 ? closest >= 1 : closest <= 0) return true;
     // Pixels, with one pixel of margin for jitter and rounding.
@@ -106,14 +104,10 @@ bool unoccluded(float4 sphere)
     const uint level = min(uint(max(int(ceil(log2(extent)))-1, 0)), cull.levels-1);
     const int2 a = int2(first) >> (level+1);
     const int2 b = int2(last) >> (level+1);
-    float farthest = cull.reverse != 0 ? 1.0 : 0.0;
     for (int y = a.y; y <= b.y; ++y)
         for (int x = a.x; x <= b.x; ++x)
-        {
-            const float d = hiz.Load(int3(x,y,level));
-            farthest = cull.reverse != 0 ? min(farthest,d) : max(farthest,d);
-        }
-    return nearer(closest, farthest);
+            if (nearer(closest, hiz.Load(int3(x,y,level)))) return true;
+    return false;
 }
 
 [shader("compute")]

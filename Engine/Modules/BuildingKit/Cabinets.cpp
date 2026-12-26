@@ -245,8 +245,31 @@ FurnitureModel kitchenUnit(Library& library, const FurnitureMake& m) {
                 const Stuff hood = masonry ? enamel(0) : metal;
                 k.board(hood, {-.36f, 1.5f, .02f}, {.36f, 1.56f, .46f});
                 k.board(faded(hood, .95f), {-.24f, 1.56f, .02f}, {.24f, 1.78f, .32f});
-                k.rod(metal, {0, 1.78f, .14f}, {0, 2.35f, .14f}, .075f, 12, false);
+                // Bend the vent back into the wall. Hose collars hide the joints.
+                k.rod(metal, {0, 1.78f, .14f}, {0, 2.16f, .14f}, .075f, 12, false);
+                k.rod(metal, {0, 2.119f, .154f}, {0, 2.25f, .058f}, .076f, 12);
+                k.rod(metal, {0, 2.225f, .106f}, {0, 2.225f, .002f}, .078f, 12);
+                k.board(faded(hood,.61f), {-.119f,2.11f,0}, {.119f,2.34f,.023f});
+                k.board(faded(hood,.29f), {-.358f,1.502f,.46f}, {.358f,1.549f,.463f},B::Front);
+                if(!k.level){
+                    for(float y:{1.81f,1.84f,2.086f,2.115f})
+                        k.rod(faded(metal,.51f),{0,y,.14f},{0,y+.012f,.14f},.078f,12,false);
+                    for(int i=0;i<5;++i){
+                        const float x=-.081f+.038f*float(i);
+                        k.board(i==4?Stuff{Surface::Board,{.31f,.043f,.021f}}:metal,
+                                {x,1.515f,.463f},{x+.027f,1.537f,.468f});
+                    }
+                }
                 k.board(dark, {-.3f, 1.498f, .08f}, {.3f, 1.5f, .42f}, B::Bottom);
+                // The utensils hang off a narrow rail behind the burners.
+                k.rod(iron,{-.30f,1.378f,.072f},{.3f,1.378f,.072f},.009f,8);
+                for(float x:{-.276f,.276f})k.rod(metal,{x,1.378f,0},{x,1.378f,.072f},.013f);
+                for(int i=0;i<3;++i){
+                    const float x=-.166f+.15f*float(i),y=1.157f+.018f*float(i);
+                    k.rod(timber(i),{x,1.38f,.084f},{x,y,.096f},.012f,7);
+                    if(i==1)k.pad(metal,{x-.044f,y-.106f,.091f},{x+.044f,y,.101f},.004f);
+                    else k.rod(faded(metal,.72f),{x,y-.042f,.08f},{x,y-.042f,.119f},.052f,14);
+                }
             }
         } else {
             // A steel bowl let into the top, its tap, and the washing-up.
@@ -392,8 +415,10 @@ FurnitureModel desk(Library& library, const FurnitureMake& m) {
             const float x = -h + .16f;
             const glm::vec2 foot[] = {{.07f, 0}, {.07f, .015f}, {.012f, .025f}, {0, .025f}}, shade[] = {{.015f, .095f}, {.07f, 0}, {.075f, 0}, {.02f, .1f}, {0, .1f}};
             k.turned(enamel(s.hue), {x, top, .12f}, foot, 12);
-            k.rod(metal, {x, top + .02f, .12f}, {x, top + .34f, .1f}, .007f, 6, false);
-            k.rod(metal, {x, top + .34f, .1f}, {x, top + .4f, .26f}, .007f, 6, false);
+            // Keep the arm at the same detail levels as the lamp shade.
+            k.b.tint=metal.tint;
+            k.b.rod(metal.surface, {x, top + .02f, .12f}, {x, top + .34f, .1f}, .008f, k.level?4:7, false);
+            k.b.rod(metal.surface, {x, top + .34f, .1f}, {x, top + .4f, .26f}, .008f, k.level?4:7, false);
             k.turned(enamel(s.hue), {x, top + .31f, .26f}, shade, 14);
             // A plastic stool, pushed in under it.
             const Stuff red{Surface::Board, s.hue % 2 ? glm::vec3(.42f, .07f, .06f) : glm::vec3(.09f, .19f, .36f)};

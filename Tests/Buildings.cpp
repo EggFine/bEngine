@@ -539,10 +539,22 @@ void exteriors() {
                           : kind == Kind::SelfBuilt ? Plot{90 * Grid, 140 * Grid, bit(Side::Front)}
                                                     : Plot{60 * Grid, 200 * Grid, bit(Side::Front)};
         std::array<int32_t, Fixtures> total{};
+        int32_t accessibleHeads = 0;
         constexpr int32_t Samples = 40;
         for (uint64_t seed = 1; seed <= Samples; ++seed) {
             const Building b = generate({plot, kind, seed, seed * 3});
             const auto n = count(b);
+            // Stairs that reach a real roof room no longer get a duplicate
+            // exterior fitting. Count only heads with a door onto the roof.
+            if (b.attic) {
+                const auto& attic = b.floors.back();
+                for (size_t i = 0; i < b.roofStairs.size(); ++i) {
+                    check(attic.rooms.at(i).type == RoomType::Stair &&
+                          std::ranges::any_of(attic.doors, [i](const Door& d) { return d.from == Outside && d.to == int32_t(i); }),
+                          std::format("{} seed {}: missing roof access", name(kind), seed));
+                    ++accessibleHeads;
+                }
+            }
             check(n[size_t(Fixture::Shutter)] == int32_t(std::ranges::count(components(b), Part::Shutter, &Component::part)), "A shutter for every shop front");
             check(n[size_t(Fixture::Crest)] <= 1, "One crest at most, over the street");
             for (size_t i = 0; i < n.size(); ++i) total[i] += n[i];
@@ -551,7 +563,8 @@ void exteriors() {
         for (int i = 0; i < Fixtures; ++i)
             if (total[size_t(i)]) line += std::format(" {} {:.1f}", name(Fixture(i)), double(total[size_t(i)]) / Samples);
         std::puts(line.c_str());
-        for (const Fixture x : {Fixture::Sash, Fixture::Grille, Fixture::AirConditioner, Fixture::Downpipe, Fixture::StairHead, Fixture::WaterTank})
+        check(accessibleHeads + total[size_t(Fixture::StairHead)] > 0, std::format("No {} has a stair head", name(kind)));
+        for (const Fixture x : {Fixture::Sash, Fixture::Grille, Fixture::AirConditioner, Fixture::Downpipe, Fixture::WaterTank})
             check(total[size_t(x)] > 0, std::format("No {} has a {}", name(kind), name(x)));
     }
 }

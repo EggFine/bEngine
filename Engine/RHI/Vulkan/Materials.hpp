@@ -48,7 +48,12 @@ struct Materials final {
     void update(uint32_t frame, const SceneView&,const TemporalFrame&,bool shadowRays,bool reflectionRays);
     void resetShadows();
     Atmosphere atmosphere;
-    static constexpr uint32_t mirrorWidth=1536,mirrorHeight=864;
+    // Size of one plane in the two-layer atlas. Allocate at swapchain
+    // creation or while idle, never during a frame.
+    static constexpr float mirrorGuard=.88f;
+    uint32_t mirrorWidth=1536,mirrorHeight=864;
+    bool mirrorsReady=false;
+    void fitMirrors(vk::Extent2D renderSize);
     uint32_t mirrorLevels=1;
     std::unique_ptr<ImageResource> mirrorColor,mirrorDepth;
     vk::UniqueImageView mirrorAttachment;
@@ -64,6 +69,11 @@ struct Materials final {
     // casters that move to a map drawn anew each frame, and the distant one
     // shows plants at rest.
     std::unique_ptr<ImageResource> shadow, movingShadow; // With cascades the near one's, and null.
+    // One perspective shadow, allocated on the first frame with a spotlight.
+    static constexpr uint32_t spotSize=1024;
+    std::unique_ptr<ImageResource> spotShadow;
+    glm::mat4 spotMatrix{1};
+    bool spotActive{};
     uint32_t dynamicSize=2048;
     static constexpr float MiddleRadius=56;
     static constexpr uint32_t NearSize=3072, MiddleSize=2048, NearSteps=8, MiddleSteps=6, FarSteps=32;

@@ -29,6 +29,15 @@ vk::UniquePipeline compute(vk::Device device, vk::PipelineLayout layout, const s
 }
 
 vk::Extent2D half(vk::Extent2D e) { return {std::max(1u,(e.width+1)/2), std::max(1u,(e.height+1)/2)}; }
+// Logical reduction rounds up to keep the last pixel. Vulkan mip extents
+// round down. Align the allocation once so every logical level fits, even
+// when the render target has an odd width or height. Dispatch only the
+// logical area and clamp reads to it; padding is never sampled.
+constexpr uint32_t padded(uint32_t n, uint32_t levels) {
+    const auto alignment=1u<<(levels-1);
+    return (n+alignment-1)&~(alignment-1);
+}
+static_assert(padded(534,6)==544 && padded(300,6)==320 && padded(1,1)==1);
 } // namespace
 
 Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem::path& shaders)
@@ -38,7 +47,8 @@ Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem:
     // a few more texels instead of costing more dispatches.
     levels_ = std::min(6u,uint32_t(std::bit_width(std::max(size_.width,size_.height))));
     using Usage = vk::ImageUsageFlagBits;
-    pyramid_ = std::make_unique<ImageResource>(ctx,size_,vk::Format::eR32Sfloat,Usage::eStorage|Usage::eSampled,
+    const vk::Extent2D allocated{padded(size_.width,levels_),padded(size_.height,levels_)};
+    pyramid_ = std::make_unique<ImageResource>(ctx,allocated,vk::Format::eR32Sfloat,Usage::eStorage|Usage::eSampled,
                                                vk::SampleCountFlagBits::e1,levels_);
     for (uint32_t l=0;l<levels_;++l)
         levelViews_.push_back(device.createImageViewUnique({{},pyramid_->image(),vk::ImageViewType::e2D,vk::Format::eR32Sfloat,{},
