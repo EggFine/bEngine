@@ -53,6 +53,14 @@ bengine_dependency(glm glm-1.0.3.tar.gz
 )
 FetchContent_MakeAvailable(glm)
 install(FILES "${glm_SOURCE_DIR}/copying.txt" DESTINATION Licenses RENAME glm.txt)
+if(BENGINE_3D OR BENGINE_MIXED)
+    bengine_dependency(cgltf cgltf-85cd6238.tar.gz
+        https://codeload.github.com/jkuhlmann/cgltf/tar.gz/85cd62382dfea638278962690cf515023f33ed00
+        793aba47e4bbe7a1a4c5822313e0b187c07cdb0a610d1ff65dcbd0619e90a65b
+    )
+    FetchContent_MakeAvailable(cgltf)
+    install(FILES "${cgltf_SOURCE_DIR}/LICENSE" DESTINATION Licenses RENAME cgltf.txt)
+endif()
 if(NOT BENGINE_3D AND NOT BENGINE_PHYSICS)
     return()
 endif()
@@ -71,11 +79,5 @@ bengine_dependency(vma VulkanMemoryAllocator-3.5.0.tar.gz
     https://codeload.github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/tar.gz/refs/tags/v3.5.0
     c5f3db848fca9cb9726b41f256cc3007773321fa92a86d1e0902e66474e8a9e3
 )
-
-bengine_dependency(cgltf cgltf-85cd6238.tar.gz
-    https://codeload.github.com/jkuhlmann/cgltf/tar.gz/85cd62382dfea638278962690cf515023f33ed00
-    793aba47e4bbe7a1a4c5822313e0b187c07cdb0a610d1ff65dcbd0619e90a65b
-)
-FetchContent_MakeAvailable(vma cgltf)
-install(FILES "${cgltf_SOURCE_DIR}/LICENSE" DESTINATION Licenses RENAME cgltf.txt)
+FetchContent_MakeAvailable(vma)
 install(FILES "${vma_SOURCE_DIR}/LICENSE.txt" DESTINATION Licenses RENAME VMA.txt)

@@ -62,6 +62,13 @@ add_library(bEngine::Mixer ALIAS bEngineMixer)
 target_include_directories(bEngineMixer SYSTEM PRIVATE "${stb_SOURCE_DIR}")
 target_link_libraries(bEngineMixer PUBLIC bEngine::Files)
 bengine_target(bEngineMixer)
+if(BENGINE_3D OR BENGINE_MIXED)
+    add_library(bEngineScene3D STATIC Scene/Stage.cpp Renderer/Daylight.cpp Assets/ModelCache.cpp)
+    add_library(bEngine::Scene3D ALIAS bEngineScene3D)
+    target_include_directories(bEngineScene3D SYSTEM PRIVATE "${cgltf_SOURCE_DIR}")
+    target_link_libraries(bEngineScene3D PUBLIC bEngine::Files glm::glm-header-only)
+    bengine_target(bEngineScene3D)
+endif()
 if(BENGINE_AUDIO OR BENGINE_2D)
     add_library(bEngineAudio STATIC Audio/AudioPlayer.cpp Audio/AudioDevice.cpp Audio/Output.cpp)
     add_library(bEngine::Audio ALIAS bEngineAudio)
@@ -80,7 +87,7 @@ if(BENGINE_2D)
             target_compile_definitions(bEngine2D PRIVATE BE_CANVAS_D3D11)
             target_link_libraries(bEngine2D PRIVATE d3dcompiler)
         endif()
-        target_link_libraries(bEngine2D PUBLIC glm::glm-header-only)
+        target_link_libraries(bEngine2D PUBLIC bEngine::Scene3D)
         target_compile_definitions(bEngine2D PUBLIC BENGINE_MIXED=1)
     endif()
     bengine_target(bEngine2D)
@@ -110,7 +117,6 @@ target_sources(bEngine PRIVATE
     Renderer/Perspective.cpp
     Renderer/LodSelection.cpp
     Scene/Merge.cpp
-    Renderer/Daylight.cpp
     Renderer/RoomLight.cpp
     Renderer/TemporalHistory.cpp
     RHI/Vulkan/Context.cpp
@@ -133,7 +139,7 @@ target_sources(bEngine PRIVATE
     RHI/Vulkan/Vma.cpp
 )
 target_include_directories(bEngine SYSTEM PRIVATE "${cgltf_SOURCE_DIR}" "${stb_SOURCE_DIR}")
-target_link_libraries(bEngine PUBLIC glm::glm-header-only
+target_link_libraries(bEngine PUBLIC bEngine::Scene3D
     PRIVATE Vulkan::Vulkan GPUOpen::VulkanMemoryAllocator meshoptimizer)
 target_compile_definitions(bEngine PRIVATE VMA_VULKAN_VERSION=1003000)
 target_compile_definitions(bEngine PRIVATE

@@ -94,7 +94,7 @@
 
 ### [大富翁 Richman](https://github.com/EggFine/Richman)
 
-一款支持 2 至 8 人的地产桌游，可以单人挑战 AI，也可以局域网联机。游戏通过[混合绘制](Docs/Mixed.md)在 2D 棋盘与操作界面之间放置三维骰子、建筑和棋子。[Models.cpp](https://github.com/EggFine/Richman/blob/main/Source/Models.cpp) 展示了如何缓存静止的棋子，以及如何在骰子翻滚时按姿态重新绘制。 Richman 还用[时间轴和回放](Docs/Playback.md)控制落骰、逐步播放和历史查看，并使用网络模块传输对局状态。
+一款支持 2 至 8 人的地产桌游，可以单人挑战 AI，也可以局域网联机。游戏通过[混合绘制](Docs/Mixed.md)在 2D 棋盘与操作界面之间放置三维骰子、建筑和棋子。[Models.cpp](https://github.com/EggFine/Richman/blob/main/Source/Models.cpp) 展示了如何缓存静止的棋子，以及如何在骰子翻滚时按姿态重新绘制。 Richman 还用[时间轴和回放](Docs/Playback.md)控制落骰、逐步播放和历史查看，并使用网络模块传输对局状态。 8.3 版的[城市镜头](https://github.com/EggFine/Richman/blob/main/Source/Director.cpp)让玩家在同一回合里切换平面棋盘和可操作的三维城市。
 
 <table>
   <tr>
@@ -307,11 +307,12 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | --- | --- | --- |
 | `bEngine::Engine` | 始终提供，`BENGINE_3D` 默认开启 | 通用文件、日志、窗口、输入。启用 3D 时还包含场景导入和 Vulkan 渲染。 |
 | `bEngine::Files` | 始终提供 | C++23 文件读写与 UTF-8 路径，可脱离窗口单独使用。 |
+| `bEngine::Scene3D` | `BENGINE_MIXED` 或 `BENGINE_3D` | [场景与镜头](Docs/Mixed.md#交互场景)，含父子变换、路径、射线拾取、日照及静态 glTF 模型缓存。 |
 | `bEngine::Playback` | 按需链接 | [事件、时间轴与回放](Docs/Playback.md)，支持无窗口运行。 |
 | `bEngine::Network` | 按需链接 | 非阻塞 IPv4 消息通道与局域网房间广播。 |
 | `bEngine::Audio` | `BENGINE_AUDIO` 或 `BENGINE_2D` | `AudioDevice` 管理 SDL 设备，`AudioPlayer` 播放 WAV。可单独使用。 |
 | `bEngine::Renderer2D` | `BENGINE_2D` | SDL 画布、图像和文字。为兼容已有项目继续传递音频依赖。 |
-| `bEngine::Renderer2D` | `BENGINE_MIXED` | [混合绘制](Docs/Mixed.md)。把有独立深度缓冲的 `be::Mesh` 实例画成透明图层，在画布里和 2D 指令交错使用。自动启用 2D 和 GLM，不要求 Vulkan 设备。 Windows 可选用 D3D11 加速。 |
+| `bEngine::Renderer2D` | `BENGINE_MIXED` | [混合绘制](Docs/Mixed.md)。把有独立深度缓冲的 `be::Mesh` 实例画成透明图层，在画布里和 2D 指令交错使用。自动启用 2D 和 GLM，不要求 Vulkan 设备。Windows 可用 D3D11 实例化绘制和方向光阴影。 |
 | `bEngine::VisualNovel` | 按链接需求构建 | 无窗口的剧本、播放时钟、已读快进、历史回退、存读档和迁移。仅依赖 C++23 与 Files。 |
 | `bEngine::VisualNovel2D` | `BENGINE_2D` | [可直接接入的阅读器](Docs/VisualNovel.md#接入通用阅读器)，含舞台、对话框、快捷栏、分支、回看和存档界面。 |
 | `bEngine::Inventory` | 按链接需求构建 | 物品目录、带尺寸限制的格子、口袋和背包这类可嵌套的容器、拖拽移动、世界中的物品堆，以及文本存读档。放下的容器保留里面的东西。单件物品可带一个计数，比如枪里装了几发子弹。不依赖渲染，仅依赖 C++23。 |

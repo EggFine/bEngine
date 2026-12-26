@@ -34,3 +34,45 @@ void preview(be::Renderer2D& r, const be::Mesh& model, float angle) {
 如驱动不匹配、设备不可用或着色器创建失败，引擎会使用默认光栅器。两个后端的边缘像素可能略有不同。调用方始终使用同一个图像名，透明背景和画布绘制顺序保持一致。Windows 上可在有图形桌面的终端中设置 `SDL_RENDER_DRIVER=direct3d11` 后运行 `bEngineMixedTests --gpu` 来验证硬件路径和合成顺序。
 
 运行 `cmake --workflow --preset ci` 会执行 `engine.mixed`，覆盖深度、裁剪、透明背景、图层更新与前景遮挡。
+
+## 交互场景
+
+`BENGINE_MIXED` 或 `BENGINE_3D` 会提供可单独链接的 `bEngine::Scene3D`。它依赖 Files 和 GLM，可脱离窗口、Vulkan 和物理模块使用。坐标系为右手系，Y 轴向上，角度用弧度。
+
+```cpp
+#include "Scene/Stage.hpp"
+#include "Assets/ModelCache.hpp"
+#include "Renderer/Daylight.hpp"
+#include <glm/ext/matrix_transform.hpp>
+
+void drawCity(be::Renderer2D& canvas, be::scene::Orbit& camera, float dt,
+              const be::Mesh& body, const be::Mesh& wheel) {
+    using namespace be::scene;
+    Stage stage;
+    const Node car = stage.add(&body);
+    stage.add(&wheel, glm::translate(glm::mat4(1), {.5f, .2f, .3f}), car);
+    camera.goal.target = {2, 0, 0};
+    camera.update(dt);
+    View view = camera.view({16, 16, 800, 600});
+    be::Layer3D layer{stage.models(true)};
+    layer.eye = view.eye;
+    layer.viewProjection = view.vp;
+    layer.preferGpu = true;
+    layer.shadowRadius = 12;
+    layer.toLight = be::daylight(10).direction;
+    canvas.render3D("street", {800,600}, layer);
+    canvas.image("street", {16,16,800,600});
+}
+```
+
+- `Stage::add` 接收网格指针、局部变换、父节点和颜色。空指针表示分组。移动父节点会更新后代的世界变换，删除节点会移除整棵子树。网格由调用方持有，必须活到本次绘制完成。再次调用 `models` 或清空场景时，原来的实例视图失效。
+- `models(true)` 将引用同一网格的实例相邻排列。D3D11 按连续的同网格实例分批提交，每批最多 64 个。需要严格维护共面覆盖顺序时用 `models()`。按帧更新变换不会写回网格。
+- `Orbit` 使用正交镜头，`goal` 是目标姿态。每帧以秒为单位调用 `update`。视口四个分量是逻辑画布上的左、上、宽、高。调用 `view.project` 投影标记，或用 `view.ray(point).box(world,halfSize)` 检查包围盒，取最近的非负距离。画布使用其他旋转或裁剪时，先将输入点变换到视口。
+- `along(points,distance,loop)` 按世界距离沿折线采样位置与方向。默认首尾相连，支持负距离。粒子用 `Particle::at(seconds)` 按初速、加速度和寿命取样，便于回放和定位。
+- 将图层的 `shadowRadius` 设置为正数，可在 D3D11 上启用 1024 × 1024 方向光深度图。覆盖范围围绕 `shadowCenter`，使用九点过滤。软件路径可用 `groundShadow` 把简化几何投影到水平地面。半透明和纹理仍使用原有的渲染路径。
+
+## 模型缓存
+
+`be::ModelCache::load(path)` 按规范化绝对路径复用网格，引用保持到缓存清空或销毁。混合画布加载器支持静态三角形、节点变换、顶点色和材质底色，仅接受内嵌数据的 glTF 2.0 或 GLB，输入文件与二进制缓冲分别限 32 MiB。资源来自应用自身，不会下载外部引用。读取失败会抛出异常，不会留下无效缓存。含纹理和蒙皮的资源继续用完整 3D 管线的 `loadGltf` 或 `loadSkinnedGltf`。
+
+在 CI 和完整构建中运行 `engine.stage` 可验证层级、镜头、拾取、路径、粒子和缓存。运行 `engine.mixed` 可检查图层合成与实例着色。

@@ -23,6 +23,9 @@ struct Layer3D {
     glm::vec3 light{.88f,.84f,.78f};
     float gloss = .32f;
     bool preferGpu = false; // Same-device depth pass where supported; otherwise portable rasterization.
+    // Optional directional shadow map on the D3D11 canvas. Zero disables it.
+    float shadowRadius{};
+    glm::vec3 shadowCenter{};
 };
 
 // Reuses scratch storage across renders. No device or window is required.
