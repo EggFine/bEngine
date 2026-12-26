@@ -7,8 +7,8 @@ target_link_libraries(bEngineWorldMesh PUBLIC bEngine::World glm::glm-header-onl
 target_compile_features(bEngineWorldMesh PUBLIC cxx_std_23)
 bengine_target(bEngineWorldMesh)
 
-if(BUILD_TESTING)
-    add_executable(bEngineWorldMeshTests EXCLUDE_FROM_ALL "${CMAKE_CURRENT_SOURCE_DIR}/../../../../Tests/WorldMesh.cpp")
+if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
+    add_executable(bEngineWorldMeshTests "${CMAKE_CURRENT_SOURCE_DIR}/../../../../Tests/WorldMesh.cpp")
     target_link_libraries(bEngineWorldMeshTests PRIVATE bEngine::WorldMesh)
     bengine_target(bEngineWorldMeshTests)
     add_test(NAME engine.world_mesh COMMAND bEngineWorldMeshTests)

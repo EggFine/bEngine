@@ -25,6 +25,12 @@ void preview(be::Renderer2D& r, const be::Mesh& model, float angle) {
 
 同一视图内所有实例共用深度缓冲，多个视图之间按画布提交顺序合成。投影矩阵使用 0 到 1 的深度范围，近端为 0，向上是正 Y。世界坐标提供光向量和相机位置。实例变换应为可逆的仿射变换。视图尺寸每边为 1 至 4096 像素。无窗口测试可以用 `LayerBuffer::render` 直接取得 RGBA8 结果。
 
-这条路径在 CPU 上裁剪和光栅化三角形，使用线性顶点色、法线、环境光、方向光和高光，适用于棋子、道具、角色预览等小视图。当前只读取主索引流，不采样材质纹理，不处理半透明网格和骨骼。复杂三维场景仍可用 Vulkan 的 `Renderer` 与 `SceneView::overlay`。两种呈现路径无需共用窗口。
+默认路径在 CPU 上裁剪和光栅化三角形，使用线性顶点色、法线、环境光、方向光和高光，适用于棋子、道具、角色预览等小视图。当前只读取主索引流，不采样材质纹理，不处理半透明网格和骨骼。复杂三维场景仍可用 Vulkan 的 `Renderer` 与 `SceneView::overlay`。两种呈现路径无需共用窗口。
+
+## 可选的 D3D11 路径
+
+在调用 `render3D` 前设置 `view.preferGpu = true`。Windows 的 MSVC 构建在 SDL 使用 direct3d11 驱动并支持延迟上下文时，直接在相同设备上的画布纹理中绘制三维内容。每个视图拥有独立深度缓冲，无需把像素读回 CPU。调用之后的 `r.lastLayerOnGpu()` 表示刚才这次绘制是否走了 GPU。
+
+如驱动不匹配、设备不可用或着色器创建失败，引擎会使用默认光栅器。两个后端的边缘像素可能略有不同。调用方始终使用同一个图像名，透明背景和画布绘制顺序保持一致。Windows 上可在有图形桌面的终端中设置 `SDL_RENDER_DRIVER=direct3d11` 后运行 `bEngineMixedTests --gpu` 来验证硬件路径和合成顺序。
 
 运行 `cmake --workflow --preset ci` 会执行 `engine.mixed`，覆盖深度、裁剪、透明背景、图层更新与前景遮挡。

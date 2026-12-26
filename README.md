@@ -94,7 +94,7 @@ These games use different combinations of engine modules. The screenshots come f
 
 ### [Richman](https://github.com/EggFine/Richman)
 
-Richman is a property trading game for two to eight players, with computer opponents and LAN play. It uses [mixed rendering](Docs/Mixed.md) to place 3D dice, buildings and playing pieces between the 2D board and its controls. [Models.cpp](https://github.com/EggFine/Richman/blob/main/Source/Models.cpp) shows how to cache still pieces and render a new pose as the dice tumble.
+Richman is a property trading game for two to eight players, with computer opponents and LAN play. It uses [mixed rendering](Docs/Mixed.md) to place 3D dice, buildings and playing pieces between the 2D board and its controls. [Models.cpp](https://github.com/EggFine/Richman/blob/main/Source/Models.cpp) shows how to cache still pieces and render a new pose as the dice tumble. Richman also uses the [timeline and replay API](Docs/Playback.md) for dice impacts, manual steps and match history, and Network for LAN state updates.
 
 <table>
   <tr>
@@ -307,9 +307,11 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | --- | --- | --- |
 | `bEngine::Engine` | Always. `BENGINE_3D` is on by default | Files, logging, windows and input. With 3D it also includes scene import and Vulkan rendering. |
 | `bEngine::Files` | Always | C++23 file I/O and UTF-8 paths. Usable without a window. |
+| `bEngine::Playback` | On demand | [Events, timelines and state replay](Docs/Playback.md), usable without a window. |
+| `bEngine::Network` | On demand | Nonblocking framed IPv4 connections and LAN announcements. |
 | `bEngine::Audio` | `BENGINE_AUDIO` or `BENGINE_2D` | `AudioDevice` manages the SDL device and `AudioPlayer` plays WAV files. Usable on its own. |
 | `bEngine::Renderer2D` | `BENGINE_2D` | SDL canvas, images and text. Still pulls in audio for existing projects. |
-| `bEngine::Renderer2D` | `BENGINE_MIXED` | [Mixed 2D and 3D](Docs/Mixed.md). Render depth-tested `be::Mesh` instances to transparent images and interleave them with canvas drawing. Enables 2D and GLM. Works without a Vulkan device. |
+| `bEngine::Renderer2D` | `BENGINE_MIXED` | [Mixed 2D and 3D](Docs/Mixed.md). Render depth-tested `be::Mesh` instances to transparent images and interleave them with canvas drawing. Enables 2D and GLM. Works without a Vulkan device. Optional D3D11 acceleration on Windows. |
 | `bEngine::VisualNovel` | Built when linked | Windowless scripts, playback clock, skip-read, history rewind, saves and migration. Depends only on C++23 and Files. |
 | `bEngine::VisualNovel2D` | `BENGINE_2D` | A [ready-made reader](Docs/VisualNovel.md#接入通用阅读器) with stage, dialogue box, quick menu, choices, history and save screens. |
 | `bEngine::Inventory` | Built when linked | Item catalog, slot runs with size limits, nested containers such as pockets and backpacks, drag-and-drop moves, item piles in the world and text saves. A dropped container keeps its contents. Single items carry a counter, such as rounds loaded. No rendering dependency. Depends only on C++23. |

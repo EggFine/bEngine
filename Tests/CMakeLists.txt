@@ -1,3 +1,8 @@
+add_executable(bEnginePlaybackTests Playback.cpp)
+target_link_libraries(bEnginePlaybackTests PRIVATE bEngine::Playback bEngine::Network)
+bengine_target(bEnginePlaybackTests)
+add_test(NAME engine.playback COMMAND bEnginePlaybackTests)
+set_tests_properties(engine.playback PROPERTIES TIMEOUT 20)
 add_executable(bEngineStoryTests Story.cpp)
 target_link_libraries(bEngineStoryTests PRIVATE bEngine::VisualNovel)
 bengine_target(bEngineStoryTests)

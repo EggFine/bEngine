@@ -3,6 +3,9 @@
 #include "Core/Utf8.hpp"
 #ifdef BENGINE_MIXED
 #include "Renderer/Layer3D.hpp"
+#ifdef BE_CANVAS_D3D11
+#include "RHI/Presentation/Windows/CanvasPass.hpp"
+#endif
 #endif
 
 #include <SDL3/SDL.h>
@@ -24,6 +27,20 @@ namespace {
 using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
 using TexturePtr = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
 using RendererPtr = std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)>;
+
+SDL_Renderer* canvasDevice(SDL_Window* window) {
+#ifdef BE_CANVAS_D3D11
+    // Deferred contexts require a device without D3D11_CREATE_DEVICE_SINGLETHREADED.
+    // Respect explicit application hints and leave the global hint as we found it.
+    const bool changed=!SDL_GetHint(SDL_HINT_RENDER_DIRECT3D_THREADSAFE) &&
+        SDL_SetHint(SDL_HINT_RENDER_DIRECT3D_THREADSAFE,"1");
+    SDL_Renderer* renderer=SDL_CreateRenderer(window,nullptr);
+    if(changed)SDL_ResetHint(SDL_HINT_RENDER_DIRECT3D_THREADSAFE);
+    return renderer;
+#else
+    return SDL_CreateRenderer(window,nullptr);
+#endif
+}
 
 void check(bool ok) {
     if (!ok) throw std::runtime_error(SDL_GetError());
@@ -129,10 +146,14 @@ struct Renderer2D::Impl {
     std::unique_ptr<Font> font;
 #ifdef BENGINE_MIXED
     LayerBuffer scratch;
+    bool gpuLayer{};
+#ifdef BE_CANVAS_D3D11
+    CanvasPass pass;
+#endif
 #endif
 
     Impl(Window& window, Extent canvas)
-        : device(SDL_CreateRenderer(window.handle(), nullptr), SDL_DestroyRenderer) {
+        : device(canvasDevice(window.handle()), SDL_DestroyRenderer) {
         check(device && SDL_SetRenderLogicalPresentation(device.get(), canvas.width, canvas.height,
             SDL_LOGICAL_PRESENTATION_LETTERBOX) && SDL_SetRenderDrawBlendMode(device.get(), SDL_BLENDMODE_BLEND));
     }
@@ -216,11 +237,34 @@ void Renderer2D::loadImage(std::string id, const std::filesystem::path& file) {
 }
 
 #ifdef BENGINE_MIXED
+bool Renderer2D::lastLayerOnGpu() const {return impl_->gpuLayer;}
+
 void Renderer2D::render3D(std::string id, Extent size, const Layer3D& scene) {
-    const auto rgba = impl_->scratch.render(size, scene);
+    impl_->gpuLayer=false;
+    if (size.width<1 || size.height<1 || size.width>4096 || size.height>4096)
+        throw std::invalid_argument("Invalid 3D layer extent");
     const auto found = impl_->images.find(id);
     auto* old = found == impl_->images.end() ? nullptr : found->second.get();
-    if (old && old->format == SDL_PIXELFORMAT_RGBA32 && old->w == size.width && old->h == size.height) {
+    const bool matching=old && old->format==SDL_PIXELFORMAT_RGBA32 && old->w==size.width && old->h==size.height;
+    const bool target=matching && SDL_GetNumberProperty(SDL_GetTextureProperties(old),
+        SDL_PROP_TEXTURE_ACCESS_NUMBER, -1)==SDL_TEXTUREACCESS_TARGET;
+#ifdef BE_CANVAS_D3D11
+    auto* renderer=impl_->device.get();
+    if (scene.preferGpu && SDL_GetPointerProperty(SDL_GetRendererProperties(renderer),
+        SDL_PROP_RENDERER_D3D11_DEVICE_POINTER,nullptr)) {
+        TexturePtr created(nullptr,SDL_DestroyTexture);
+        if(!target)created.reset(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+            SDL_TEXTUREACCESS_TARGET,size.width,size.height));
+        auto* texture=target?old:created.get();
+        if(texture && SDL_SetTextureBlendMode(texture,SDL_BLENDMODE_BLEND) && impl_->pass.render(renderer,texture,scene)){
+            if(created)impl_->images.insert_or_assign(std::move(id),std::move(created));
+            impl_->gpuLayer=true;
+            return;
+        }
+    }
+#endif
+    const auto rgba=impl_->scratch.render(size,scene);
+    if (matching && !target) {
         check(SDL_UpdateTexture(old, nullptr, rgba.data(), 4 * size.width));
         return;
     }

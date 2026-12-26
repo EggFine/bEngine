@@ -1,0 +1,108 @@
+#include "Animation/Timeline.hpp"
+#include "Core/Replay.hpp"
+#include "Network/Channel.hpp"
+#include "UI/Controls.hpp"
+#include <thread>
+#include <stdexcept>
+#include <iostream>
+
+#define CHECK(x)                                                                                                 \
+    do {                                                                                                         \
+        if (!(x)) throw std::runtime_error(#x);                                                                  \
+    } while (false)
+using namespace std::chrono_literals;
+
+int main() try {
+    using namespace be::animation;
+    Timeline seq;
+    seq.tween(1, 0, 10, 1, Ease::Smooth)
+        .cue(3)
+        .parallel(Timeline{}.tween(2, 1, 0, 2).at(.5f, 2))
+        .waitForInput()
+        .then(Timeline{}.cue(4).wait(1));
+    Player p;
+    p.play(seq);
+    p.speed(2);
+    p.pause();
+    p.advance(9);
+    CHECK(p.time() == 0);
+    p.resume();
+    p.advance(.25f);
+    CHECK(p.value(1) == 5 && p.value(2) == .75f);
+    p.advance(2);
+    CHECK(p.waiting() && p.time() == 2);
+    const auto events = p.events.drain();
+    CHECK(events.size() == 2 && events[0].payload.id == 2 && events[1].payload.id == 3);
+    p.resume();
+    p.advance(.5f);
+    CHECK(p.done() && p.events.drain().front().payload.id == 4);
+    p.seek(1);
+    p.advance(1);
+    CHECK(p.events.empty() && p.waiting());
+    p.skip();
+    CHECK(p.done() && p.events.empty());
+    be::Replay tape;
+    for (int i = 0; i < 99; ++i) CHECK(tape.append("frame" + std::to_string(i) + "tail", {uint32_t(i), 50}));
+    auto bytes = tape.encode();
+    auto copy = be::Replay::decode(bytes);
+    CHECK(copy && copy->frame(71) == "frame71tail" && copy->mark(3).kind == 3 && copy->latest() == tape.latest());
+    CHECK(!be::Replay::decode(bytes + "x") && !be::Replay::decode(bytes.substr(0, 25)));
+    CHECK(!be::patched("a", be::difference("prefix", "prefix longer"), 64));
+    be::ui::Controls<int> controls;
+    controls.add(0, 0, 40, 40, 1);
+    controls.add(0, 0, 20, 20, 3);
+    CHECK(controls.hit(5, 5) == 3 && controls.hit(20, 20) == 1);
+    controls.move(-1);
+    CHECK(controls.focus() == 3);
+    controls.begin();
+    CHECK(!controls.focus());
+    be::net::Channel listener, client;
+    CHECK(listener.listen(0, 4, true));
+    be::net::Beacon room, browser;
+    CHECK(browser.listen(listener.port()));
+    CHECK(!room.announce(listener.port(), std::string(513, 'x'), true));
+    CHECK(room.announce(listener.port(), "loopback", true));
+    std::optional<be::net::Announcement> announcement;
+    for (int i = 0; i < 200 && !announcement; ++i) {
+        announcement = browser.receive();
+        std::this_thread::sleep_for(2ms);
+    }
+    CHECK(announcement && announcement->address == "127.0.0.1" && announcement->message == "loopback");
+    CHECK(client.connect("127.0.0.1", listener.port()));
+    std::unique_ptr<be::net::Channel> remote;
+    client.send(bytes);
+    client.send("two");
+    for (int i = 0; i < 200; ++i) {
+        client.poll(1048576, 2s);
+        if (!remote) remote = listener.accept();
+        if (remote) {
+            remote->poll(1048576, 2s);
+            if (auto message = remote->receive()) {
+                CHECK(*message == bytes);
+                break;
+            }
+        }
+        std::this_thread::sleep_for(2ms);
+    }
+    CHECK(remote);
+    std::optional<std::string> msg;
+    for (int i = 0; i < 200 && !msg; ++i) {
+        remote->poll(1024, 2s);
+        msg = remote->receive();
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(msg == "two");
+    client.send("oversized");
+    client.flush();
+    for (int i = 0; i < 100 && !remote->closed(); ++i) {
+        remote->poll(4, 2s);
+        (void)remote->receive();
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(remote->closed());
+    std::cout << "Timeline, events, replay, UI and transport passed\n";
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

@@ -19,7 +19,7 @@ be::Mesh triangle(float z, glm::vec4 color) {
 }
 }
 
-int main(int, char**) try {
+int main(int argc, char** argv) try {
     auto red=triangle(.4f,{1,0,0,1}), green=triangle(.8f,{0,1,0,1});
     be::Model3D models[]{{&red},{&green}};
     be::Layer3D scene{models};
@@ -48,6 +48,7 @@ int main(int, char**) try {
     be::VideoSystem video;
     be::Window window("Mixed",{640,360});
     be::Renderer2D canvas(window,{640,360});
+    scene.preferGpu=true;
     canvas.begin({0,0,255});
     canvas.render3D("view",{64,64},scene);
     canvas.image("view",{10,10,64,64});
@@ -66,8 +67,12 @@ int main(int, char**) try {
         check(frame && SDL_ReadSurfacePixel(frame.get(),x,y,&r,&g,&b,&a));
         return (int(r)<<16)|(int(g)<<8)|int(b);
     };
+    std::printf("backend=%s gpu=%d corners %06x %06x %06x %06x %06x\n",SDL_GetRendererName(renderer),int(canvas.lastLayerOnGpu()),
+        sample(11,11),sample(42,42),sample(42,68),sample(148,48),sample(248,48));
     check(sample(11,11)==0x0000ff && sample(42,42)==0xffff00 &&
           sample(42,68)==0xff0000 && sample(148,48)==0x00ff00 && sample(248,48)==0xff0000);
+    if(argc>1 && std::string_view(argv[1])=="--gpu")check(canvas.lastLayerOnGpu());
+    std::puts(canvas.lastLayerOnGpu() ? "D3D11 canvas passed" : "Portable canvas passed");
     canvas.present();
     return 0;
 } catch (const std::exception& e) {

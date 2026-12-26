@@ -42,6 +42,7 @@ public:
     // Rasterize a depth-tested, transparent mesh layer. Draw it anywhere in the
     // same command stream with image(). Source objects need only live through this call.
     void render3D(std::string id, Extent pixels, const struct Layer3D&);
+    [[nodiscard]] bool lastLayerOnGpu() const;
 #endif
     void unloadImage(std::string_view id);
     Extent imageSize(std::string_view id) const;

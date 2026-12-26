@@ -22,6 +22,7 @@ struct Layer3D {
     glm::vec3 ambient{.36f,.39f,.48f};
     glm::vec3 light{.88f,.84f,.78f};
     float gloss = .32f;
+    bool preferGpu = false; // Same-device depth pass where supported; otherwise portable rasterization.
 };
 
 // Reuses scratch storage across renders. No device or window is required.
