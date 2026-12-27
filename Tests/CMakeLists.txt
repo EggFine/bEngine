@@ -202,3 +202,9 @@ if(BENGINE_GPU_TESTS)
             ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
     endif()
 endif()
+
+if(TARGET bEngineEditor)
+    add_test(NAME editor.smoke COMMAND bEngineEditor --smoke-test)
+    set_tests_properties(editor.smoke PROPERTIES TIMEOUT 30
+        ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_RENDER_DRIVER=software")
+endif()
