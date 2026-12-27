@@ -102,14 +102,22 @@ endif()
 if(BENGINE_3D OR BENGINE_WORLD_RUNTIME)
     add_subdirectory(Modules/BuildingKit)
 endif()
+if(BENGINE_3D OR BENGINE_WORLD_RUNTIME)
+    add_library(bEngineClimate STATIC Environment/Weather.cpp Environment/Climate.cpp)
+    add_library(bEngine::Climate ALIAS bEngineClimate)
+    target_include_directories(bEngineClimate PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(bEngineClimate PUBLIC glm::glm-header-only)
+    bengine_target(bEngineClimate)
+    if(BENGINE_3D)
+        target_link_libraries(bEngine PUBLIC bEngine::Climate)
+    endif()
+endif()
 add_subdirectory(Runtime)
 if(NOT BENGINE_3D)
     return()
 endif()
 add_subdirectory(Modules/Lettering)
 target_sources(bEngine PRIVATE
-    Environment/Weather.cpp
-    Environment/Climate.cpp
     Environment/CloudField.cpp
     Environment/Irradiance.cpp
     Renderer/FreeCamera.cpp

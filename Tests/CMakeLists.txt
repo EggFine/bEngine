@@ -1,3 +1,12 @@
+if(TARGET bEngineServer)
+    add_executable(bEngineSessionTests Session.cpp)
+    target_link_libraries(bEngineSessionTests PRIVATE bEngine::Session)
+    bengine_target(bEngineSessionTests)
+    add_test(NAME engine.session COMMAND bEngineSessionTests)
+    add_test(NAME server.smoke COMMAND bEngineServer --compact --port 0 --ticks 3)
+    set_tests_properties(engine.session server.smoke PROPERTIES TIMEOUT 120)
+endif()
+
 if(TARGET bEngineEditor)
     add_test(NAME editor.smoke COMMAND bEngineEditor --smoke-test)
     set_tests_properties(editor.smoke PROPERTIES TIMEOUT 30

@@ -1,5 +1,6 @@
 #include "Core/Log.hpp"
 #include "Interaction.hpp"
+#include "Remote.hpp"
 #include "Platform/Paths.hpp"
 #include "Renderer/Perspective.hpp"
 #include "Renderer/Renderer.hpp"
@@ -106,18 +107,20 @@ struct State {
     }
 };
 
-int run(bool smoke, const char* capture,fs::path plugin={}) {
+int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},unsigned short port=0) {
     VideoSystem video;
     const auto dir = prefPath("WorldSandbox");
     const auto head = dir / "town.sav";
     auto log = makeLogger(dir / "World.log");
-    const bool quick = smoke && !capture;
+    const bool online=!ip.empty();
+    const bool quick = smoke && !capture && !online;
+    Remote remote;
     Window window("bEngine | Streaming town", quick ? Extent{640,360} : Extent{1280,720}, WindowApi::Vulkan);
     WorldOptions options;
     options.seed = seed;
     options.interactive = true;
     options.viewDistance = smoke ? 100 : 220;
-    if (smoke) options.maxTiles = quick ? 1 : 12;
+    if (smoke) options.maxTiles = quick || online ? 1 : 12;
     options.simulationDistance = 96;
     options.interiorDistance = 42;
     options.uploadBytes = 4u << 20;
@@ -153,7 +156,7 @@ int run(bool smoke, const char* capture,fs::path plugin={}) {
         ledger::Table table;
         table.folder = "town";
         table.origin = worldOrigin(seed);
-        if (!smoke && fs::exists(head)) {
+        if (!smoke && !online && fs::exists(head)) {
             const auto text = readFile(head, 64u << 20);
             const auto saved = ledger::Table::find(text);
             if (!saved || saved->origin != table.origin) throw std::runtime_error("Incompatible world save");
@@ -186,11 +189,12 @@ int run(bool smoke, const char* capture,fs::path plugin={}) {
         session.grip.drop();
         runtime.reset();
         ledger.reset();
-        if (!smoke) ledger = std::make_unique<ledger::Ledger>(dir, table, std::vector{head});
+        if (!smoke && !online) ledger = std::make_unique<ledger::Ledger>(dir, table, std::vector{head});
         runtime = std::make_unique<WorldRuntime>(options, &display, ledger.get());
         state = next;
     };
     load();
+    if(online && !remote.client.connect(ip,port)) throw std::runtime_error("Could not connect");
     window.show();
     bool walking = false;
     unsigned frames = 0;
@@ -214,6 +218,7 @@ int run(bool smoke, const char* capture,fs::path plugin={}) {
             }
             if (event.type != SDL_EVENT_KEY_DOWN || event.key.repeat || smoke) continue;
             action=event.key.key;
+            if(online && action!=SDLK_ESCAPE && action!=SDLK_F3 && action!=SDLK_F6) continue;
             switch (event.key.key) {
             case SDLK_ESCAPE: return 0;
             case SDLK_TAB: toggle = true; break;
@@ -239,7 +244,14 @@ int run(bool smoke, const char* capture,fs::path plugin={}) {
         const float s = std::sin(state.yaw), c = std::cos(state.yaw);
         const glm::vec3 forward{s*std::cos(state.pitch), std::sin(state.pitch), -c*std::cos(state.pitch)};
         character::Drive drive{movement, state.yaw, keys[SDL_SCANCODE_LSHIFT], keys[SDL_SCANCODE_LCTRL], jump};
-        if (!walking && !smoke && !state.initial) {
+        if(online) {
+            auto motion=glm::vec2(c,s)*movement.x+glm::vec2(s,-c)*movement.y;
+            if(!remote.update(w,dt,motion,state.position,forward,action,state.hand,session.prompt)) {
+                SDL_Delay(2);
+                continue;
+            }
+            state.initial=false;
+        } else if (!walking && !smoke && !state.initial) {
             const glm::dvec3 move = glm::vec3(c,0,s)*movement.x + forward*movement.y +
                 glm::vec3(0, float(keys[SDL_SCANCODE_SPACE] - keys[SDL_SCANCODE_LCTRL]), 0);
             state.position += move * dt * (drive.sprint ? 40. : 9.);
@@ -274,12 +286,12 @@ int run(bool smoke, const char* capture,fs::path plugin={}) {
                 if (w.ready(worldChunk(pt))) w.spawn(state.next++, pt, {"lamp", {}, {.14f,.4f,.14f}, physics::Motion::Fixed});
             }
         }
-        if (action==SDLK_G) {
+        if (!online && action==SDLK_G) {
             auto at=state.position+glm::dvec3(forward)*1.8;
             if(w.ready(worldChunk(at))) w.spawn(state.next++,at,{"crate",{},{.14f,.4f,.14f},physics::Motion::Free,3});
         }
         try {
-            session.update(w,state.position,forward,dt,action,state.hand,state.npc,logic);
+            if(!online) session.update(w,state.position,forward,dt,action,state.hand,state.npc,logic);
         } catch (const std::runtime_error& e) {
             if(smoke) throw;
             status=e.what();
@@ -305,6 +317,7 @@ int run(bool smoke, const char* capture,fs::path plugin={}) {
             lights.push_back(p+glm::vec3(0,.4f,0));
             lights.push_back(p+glm::vec3(0,1.2f,0));
         }
+        if(online) remote.markers(w,lights);
         if (lights != previousLights) {
             if (markers) renderer.removeChunk(*markers);
             markers.reset();
@@ -326,7 +339,7 @@ int run(bool smoke, const char* capture,fs::path plugin={}) {
             report = now;
             if(!smoke && logic.poll()) status="Logic "+std::to_string(logic.revision());
             if(!logic.error().empty()) status=logic.error();
-            window.setTitle(std::string("bEngine | ") + (walking ? "Walk" : "Fly") + " | Tab  E  F5  F9 | " +
+            window.setTitle(std::string("bEngine | ") + (online?"Online":walking ? "Walk" : "Fly") + (online?" | F L R T | ":" | Tab  F  E  F5  F9 | ") +
                 std::to_string(w.stats().tiles) + "/" + std::to_string(w.stats().desired) + " tiles | " +
                 std::to_string(w.stats().interiors) + " interiors | score "+std::to_string(int(std::clamp(logic.get("score"),-1e9,1e9)))+" | bag " + std::to_string(state.hand.count) +
                 " | "+session.prompt+" "+status+(session.debug?" | p95 "+std::to_string(int(session.profiler.percentile(.95)))+
@@ -340,6 +353,11 @@ int run(bool smoke, const char* capture,fs::path plugin={}) {
         view.exposureEV=float(std::clamp(logic.get("exposure"),-5.,5.));
         view.environment.enabled = true;
         view.environment.clouds = false;
+        if(online) {
+            auto sky=play::Clock{remote.client.state().tick}.sample();
+            view.solarHour=sky.hour;
+            view.environment.weather=sky.weather;
+        }
         view.lights = std::span(draws.lights).first(std::min<size_t>(8, draws.lights.size()));
         const auto rendered=Clock::now();
         if (!renderer.draw(view, smoke && frames == 2 ? capture : nullptr)) continue;
@@ -368,7 +386,12 @@ int run(bool smoke, const char* capture,fs::path plugin={}) {
 
 int main(int argc, char** argv) try {
     if (argc == 1) return run(false, nullptr);
+    if (argc==4 && (std::string_view(argv[1])=="--connect" || std::string_view(argv[1])=="--connect-test")) {
+        auto port=std::stoi(argv[3]);
+        if(port<1 || port>65535) throw std::invalid_argument("Invalid port");
+        return run(std::string_view(argv[1])=="--connect-test",nullptr,{},argv[2],static_cast<unsigned short>(port));
+    }
     if (argc==3 && std::string_view(argv[1])=="--plugin") return run(false,nullptr,fromUtf8(argv[2]));
     if (std::string_view(argv[1]) == "--smoke-test" && argc <= 3) return run(true, argc == 3 ? argv[2] : nullptr);
-    throw std::invalid_argument("Usage: bEngineWorldSandbox [--smoke-test [file.png] | --plugin path]");
+    throw std::invalid_argument("Usage: bEngineWorldSandbox [--smoke-test [file.png] | --plugin path | --connect IPv4 port]");
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
