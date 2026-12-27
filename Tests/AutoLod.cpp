@@ -115,12 +115,17 @@ void gpu(StaticScene& scene,const fs::path& bin,bool probeAsset) {
         Window window("LOD validation",probeAsset?Extent{1920,1080}:Extent{960,540},WindowApi::Vulkan);
         RendererOptions options{bin/"Shaders",bin/"Assets"/"Lighting.png","",true};
         Renderer r(window,*log,val,options,m);
+        // GPU culling reports its counts when the frame slot is reused.
+        // Hold the view through both in-flight frames and their readback.
+        const auto measure = [&](const SceneView& view) {
+            for (unsigned frame=0; frame<3; ++frame) expect(r.draw(view),"No frame");
+            return r.lodStats();
+        };
         if (probeAsset) {
             FreeCamera home(scene,window.pixelSize());
             auto first=home.view(window.pixelSize(),0,false);
             first.cameraCut=true;
-            expect(r.draw(first),"Asset camera frame failed");
-            const auto start=r.lodStats();
+            const auto start=measure(first);
             std::cout<<"home "<<window.pixelSize().width<<"x"<<window.pixelSize().height<<" draws:";
             for(auto n:start.draws) std::cout<<" "<<n;
             std::cout<<" triangles="<<start.submittedTriangles<<"/"<<start.sourceTriangles<<std::endl;
@@ -132,21 +137,19 @@ void gpu(StaticScene& scene,const fs::path& bin,bool probeAsset) {
                 v.eye+=center;
                 v.cameraView=glm::lookAtRH(v.eye,center,glm::vec3(0,1,0));
                 v.viewProjection=v.projection*v.cameraView;
-                expect(r.draw(v),"Asset frame failed");
-                const auto st=r.lodStats();
+                const auto st=measure(v);
                 std::cout<<"camera distance="<<(factor*radius)<<"m draws:";
                 for(auto n:st.draws) std::cout<<" "<<n;
                 std::cout<<" triangles="<<st.submittedTriangles<<"/"<<st.sourceTriangles<<std::endl;
                 expect(st.submittedTriangles<=st.sourceTriangles,"LOD increased the mesh");
                 v.lodPixelError=0;
-                expect(r.draw(v) && r.lodStats().submittedTriangles==st.sourceTriangles,"Full resolution override");
+                expect(measure(v).submittedTriangles==st.sourceTriangles,"Full resolution override");
             }
         } else for (int step=0;step<2;++step) {
             std::array<bool,4> used{};
             for (float dist:{2.f,5.f,7.6f,12.f,60.f,2.f}) {
                 auto v=camera(dist);v.cameraCut=true;
-                expect(r.draw(v),"No frame");
-                const auto stats=r.lodStats();
+                const auto stats=measure(v);
                 const auto expected=chooseLod(m.parts[0],v,window.pixelSize().height,0);
                 used[expected]=true;
                 const auto count=expected?m.parts[0].lods[expected-1].indexCount:m.parts[0].indexCount;

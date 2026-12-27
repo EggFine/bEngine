@@ -134,6 +134,7 @@ public:
     [[nodiscard]] DisplayOutput displayOutput() const;
     void displayChanged();
     [[nodiscard]] Extent renderSize() const;
+    // With GPU culling, counts come from the last completed frame slot.
     [[nodiscard]] LodStats lodStats() const;
     [[nodiscard]] FrameTimings timings() const;
     [[nodiscard]] MemoryUse memoryUse() const;
