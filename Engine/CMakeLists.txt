@@ -62,7 +62,7 @@ add_library(bEngine::Mixer ALIAS bEngineMixer)
 target_include_directories(bEngineMixer SYSTEM PRIVATE "${stb_SOURCE_DIR}")
 target_link_libraries(bEngineMixer PUBLIC bEngine::Files)
 bengine_target(bEngineMixer)
-if(BENGINE_3D OR BENGINE_MIXED)
+if(BENGINE_3D OR BENGINE_MIXED OR BENGINE_ENTITIES)
     add_library(bEngineScene3D STATIC Scene/Stage.cpp Renderer/Daylight.cpp Assets/ModelCache.cpp)
     add_library(bEngine::Scene3D ALIAS bEngineScene3D)
     target_include_directories(bEngineScene3D SYSTEM PRIVATE "${cgltf_SOURCE_DIR}")
@@ -99,16 +99,15 @@ if(BENGINE_2D)
     target_link_libraries(bEngineVisualNovel2D PUBLIC bEngine::VisualNovel bEngine::Renderer2D)
     bengine_target(bEngineVisualNovel2D)
 endif()
+if(BENGINE_3D OR BENGINE_WORLD_RUNTIME)
+    add_subdirectory(Modules/BuildingKit)
+endif()
+add_subdirectory(Runtime)
 if(NOT BENGINE_3D)
     return()
 endif()
-add_subdirectory(Modules/BuildingKit)
 add_subdirectory(Modules/Lettering)
 target_sources(bEngine PRIVATE
-    Assets/Gltf.cpp
-    Assets/AutoLod.cpp
-    Assets/TextureCook.cpp
-    Assets/Decoders.cpp
     Environment/Weather.cpp
     Environment/Climate.cpp
     Environment/CloudField.cpp
@@ -139,7 +138,7 @@ target_sources(bEngine PRIVATE
     RHI/Vulkan/Vma.cpp
 )
 target_include_directories(bEngine SYSTEM PRIVATE "${cgltf_SOURCE_DIR}" "${stb_SOURCE_DIR}")
-target_link_libraries(bEngine PUBLIC bEngine::Scene3D
+target_link_libraries(bEngine PUBLIC bEngine::Scene3D bEngine::SceneAssets
     PRIVATE Vulkan::Vulkan GPUOpen::VulkanMemoryAllocator meshoptimizer)
 target_compile_definitions(bEngine PRIVATE VMA_VULKAN_VERSION=1003000)
 target_compile_definitions(bEngine PRIVATE

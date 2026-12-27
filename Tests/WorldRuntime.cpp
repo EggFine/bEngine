@@ -1,0 +1,320 @@
+#include "Runtime/WorldRuntime.hpp"
+#include "Runtime/WorldBuild.hpp"
+#include "Core/File.hpp"
+#include <atomic>
+#include <set>
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+using namespace be;
+using namespace std::chrono_literals;
+namespace fs = std::filesystem;
+namespace {
+void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+constexpr glm::dvec3 home{32, 3, -32}, away{672, 3, -32};
+struct Folder {
+    fs::path path = fs::current_path() / ("world-check-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    ~Folder() { std::error_code ec; fs::remove_all(path, ec); }
+};
+struct Display final : WorldDisplay {
+    struct Page final : ResidentPage {
+        Display& display;
+        explicit Page(Display& d) : display(d) { ++display.live; }
+        ~Page() override { --display.live; }
+        void place(glm::vec3 p) override { ++display.published; display.last = p; }
+    };
+    size_t live{}, published{}, uploads{}, available = SIZE_MAX;
+    glm::vec3 last{};
+    std::unique_ptr<ResidentPage> upload(const WorldPage& p) override {
+        for (auto i : p.indices) check(i < p.vertices.size(), "Bad page index");
+        for (auto i : p.lodIndices) check(i < p.vertices.size(), "Bad LOD index");
+        for (const auto& d : p.parts) {
+            check(d.firstIndex + d.indexCount <= p.indices.size() && d.indexCount % 3 == 0, "Bad range");
+            for (const auto& l : d.lods) check(l.firstIndex + l.indexCount <= p.lodIndices.size(), "Bad LOD range");
+        }
+        ++uploads;
+        return std::make_unique<Page>(*this);
+    }
+    size_t availableBytes() const override { return available; }
+};
+
+WorldTile flat(WorldRequest r, std::stop_token) {
+    const glm::vec3 points[]{{0,0,0},{64,0,0},{64,0,-64},{0,0,-64}};
+    const uint32_t indices[]{0,1,2,0,2,3};
+    WorldTile t;
+    if (r.collision) {
+        character::CollisionModel m{points, indices};
+        character::Placement loc;
+        t.collision = character::Collision::cook({&m,1}, {&loc,1});
+    }
+    for (size_t i : {0,3}) {
+        WorldPage p;
+        for (auto pt : points) p.vertices.push_back({pt, {0,1,0}, glm::vec4(1)});
+        p.indices.assign(indices + i, indices + i + 3);
+        p.parts.push_back({0,3});
+        t.pages.push_back(std::move(p));
+    }
+    return t;
+}
+WorldOptions tiny() {
+    WorldOptions o;
+    o.seed = 20261221;
+    o.viewDistance = 16;
+    o.simulationDistance = 16;
+    o.interiorDistance = 8;
+    o.originDistance = 128;
+    o.uploadBytes = flat({}, {}).pages[0].bytes();
+    o.generate = flat;
+    return o;
+}
+void settle(WorldRuntime& w, glm::dvec3 p, size_t budget = SIZE_MAX) {
+    const auto until = std::chrono::steady_clock::now() + 60s;
+    do {
+        w.update(p, 0);
+        check(w.stats().uploadedBytes <= budget, "Upload budget overrun");
+        if (w.settled()) return;
+        std::this_thread::sleep_for(1ms);
+    } while (std::chrono::steady_clock::now() < until);
+    throw std::runtime_error("Stream timed out: " + w.stats().lastError);
+}
+void plan() {
+    WorldOptions o;
+    o.viewDistance = 1400;
+    const auto a = planWorld(o, {-1, 0, 1}, {240, 0, 0});
+    check(a.front().tile == world::mesh::Tile{0,-1,-1} && a.front().interiors, "Focus at negative coordinates");
+    check(worldChunk({-64,0,64}) == world::ChunkPos{-1,-1}, "Chunk boundary");
+    check(a == planWorld(o, {-1, 0, 1}, {240, 0, 0}), "Unstable priority");
+    check(a != planWorld(o, {-1, 0, 1}, {-240, 0, 0}), "No lookahead");
+    std::set<std::pair<int,int>> used;
+    bool shell = false, distant = false;
+    for (const auto& r : a) {
+        shell |= !r.interiors && r.tile.level == 0;
+        distant |= r.tile.level > 0;
+        const auto c = r.tile.origin();
+        for (int x = 0; x < world::mesh::Span[r.tile.level]; ++x)
+            for (int z = 0; z < world::mesh::Span[r.tile.level]; ++z)
+                check(used.emplace(c.x+x,c.z+z).second,"Overlapping LOD coverage");
+    }
+    check(shell && distant, "Missing detail tiers");
+}
+
+void jobs() {
+    Display display;
+    auto o = tiny();
+    std::atomic<bool> began{}, cancelled{};
+    o.generate = [&](WorldRequest r, std::stop_token stop) {
+        if (r.tile.x == 0) {
+            began = true;
+            while (!stop.stop_requested()) std::this_thread::sleep_for(1ms);
+            cancelled = true;
+        }
+        return flat(r, stop);
+    };
+    {
+        WorldRuntime w(o, &display);
+        w.update(home, 0);
+        for (int i = 0; i < 1000 && !began; ++i) std::this_thread::sleep_for(1ms);
+        check(began, "Worker not started");
+        settle(w, away, o.uploadBytes);
+        check(cancelled && w.stats().cancelled == 1 && display.uploads == 2 && display.live == 2, "Stale worker published");
+        check(w.ready({10,0}) && w.stats().tiles == 1 && w.stats().originShifts == 1, "Wrong tile");
+        check(w.absolute(w.local(away)) == away && display.last == glm::vec3(0), "Wrong page placement");
+        display.available = 0;
+        settle(w, {800,3,-32});
+        check(!w.ready({12,0}) && w.stats().rejected == 1 && display.live == 0, "Device budget");
+        display.available = SIZE_MAX;
+        w.retry();
+        settle(w, {800,3,-32});
+        check(w.ready({12,0}) && display.live == 2, "Retry");
+    }
+    check(!display.live, "Leaked page");
+    o = tiny();
+    o.gpuBytes = o.uploadBytes;
+    WorldRuntime limited(o, &display);
+    settle(limited, home);
+    check(limited.stats().rejected == 1 && !display.live, "Over-budget tile published");
+
+    o.gpuBytes = 2 * o.uploadBytes;
+    WorldRuntime tight(o, &display);
+    settle(tight, {62,3,-32}, o.uploadBytes);
+    check(tight.ready({0,0}) && !tight.ready({1,0}) && tight.stats().rejected == 1, "Budget priority");
+    settle(tight, {66,3,-32}, o.uploadBytes);
+    check(!tight.ready({0,0}) && tight.ready({1,0}) && tight.stats().gpuBytes == o.gpuBytes, "Focus did not evict neighbour");
+    settle(tight, {62,3,-32}, o.uploadBytes);
+    check(tight.ready({0,0}) && !tight.ready({1,0}) && display.live == 2, "Evicted tile stayed rejected");
+}
+
+void residency() {
+    auto o = tiny();
+    Display display;
+    {
+        WorldRuntime w(o, &display);
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (!display.live && std::chrono::steady_clock::now() < deadline) {
+            w.update(home, 0);
+            std::this_thread::sleep_for(1ms);
+        }
+        check(display.live == 1 && !display.published && !w.ready({0,0}), "Half a tile became visible");
+        settle(w, away, o.uploadBytes);
+        check(display.live == 2 && display.published == 2 && w.stats().cancelled == 1, "Staged page leaked");
+    }
+    o.viewDistance = 84;
+    o.simulationDistance = 80;
+    o.interiorDistance = 32;
+    o.originDistance = 64;
+    WorldRuntime w(o, &display);
+    settle(w, home, o.uploadBytes);
+    check(w.ready({0,0}) && w.ready({1,0}), "Missing neighbour collision");
+    auto id = w.spawn(41, {62,1,-32}, {"lamp", "on", glm::vec3(.2f), physics::Motion::Fixed});
+    auto body = w.scene().get<scene::RigidBody>(id)->id();
+    auto child = w.scene().create(0, {{0,1,0}}, id);
+    w.scene().set(id, {{66,1,-32}});
+    w.update(home, 0);
+    check(w.scene().chunk(child) == world::ChunkPos{1,0}, "Live attachment migration");
+    settle(w, {72,3,-32}, o.uploadBytes);
+    check(w.scene().alive(id) && w.scene().alive(child) && w.physics()->contains(body), "Rebase recycled a live entity");
+    check(w.absolute(w.physics()->get(body).position) == glm::dvec3(66,1,-32) &&
+          w.absolute(glm::vec3(w.scene().worldMatrix(child)[3])) == glm::dvec3(66,2,-32), "Origin shifted twice");
+    w.physics()->setMotion(body, physics::Motion::Free);
+    settle(w, away);
+    check(!w.scene().alive(id) && !w.physics()->contains(body), "Memory eviction");
+    settle(w, {72,3,-32});
+    auto back = w.scene().find(41);
+    check(back && w.scene().get<WorldObject>(back)->data == "on", "RAM backing store");
+    check(w.physics()->get(w.scene().get<scene::RigidBody>(back)->id()).motion == physics::Motion::Free, "Motion change lost");
+}
+
+void walkAcrossBoundary() {
+    auto o = tiny();
+    o.viewDistance = 75;
+    o.simulationDistance = 72;
+    o.originDistance = 64;
+    WorldRuntime w(o);
+    glm::dvec3 player{62,.05,-32};
+    settle(w, player);
+    w.motor().reset(w.local(player), 0);
+    character::Drive right;
+    right.movement = {1,0};
+    right.face = true;
+    for (int i = 0; i < 150; ++i) {
+        w.update(player, 1. / 60, &right);
+        const auto next = w.absolute(w.motor().state().feet);
+        check(glm::distance(player, next) < .3 && next.y > -.1, "Character jumped during rebase");
+        player = next;
+    }
+    check(player.x > 65 && w.stats().originShifts == 1 && w.motor().state().grounded, "Walk across streamed floors");
+}
+
+void saveAndTravel() {
+    Folder dir;
+    fs::create_directories(dir.path);
+    const auto head = dir.path / "slot";
+    auto o = tiny();
+    o.instantiate = [](scene::Registry& scene, scene::Entity e, const WorldObject& object) {
+        if (object.prefab == "crate") scene.emplace<scene::Light>(scene.create(0, {{0,1,0}}, e));
+    };
+    const std::string payload("changed\0contents",16);
+    constexpr uint64_t crate = 0xf13456789abcde00ull;
+    auto save = [&](WorldRuntime& w, ledger::Ledger& book) {
+        const auto id = w.save(head, [](const ledger::Table& t) { return "PLAYER\n" + t.text(); });
+        book.finish();
+        const auto notices = book.notices();
+        check(notices.size() == 1 && notices.front().request == id && notices.front().kind == ledger::Notice::Kind::Saved, "Save failed");
+    };
+    {
+        ledger::Table t;
+        t.origin = worldOrigin(o.seed);
+        t.folder = "world";
+        ledger::Ledger book(dir.path, t, {head});
+        WorldRuntime w(o, nullptr, &book);
+        settle(w, home);
+        check(w.ready({0,0}), "Home not loaded");
+        const auto e = w.spawn(crate, home, {"crate", "before", glm::vec3(.25f)});
+        const auto body = w.scene().get<scene::RigidBody>(e)->id();
+        w.physics()->setVelocity(body, {1,0,0});
+        for (int i = 0; i < 10; ++i) w.update(home, 1./60);
+        check(w.scene().local(e).position.y < home.y, "Simulation not running");
+        w.scene().get<WorldObject>(e)->data = payload;
+        const auto exact = w.physics()->get(body);
+        settle(w, away);
+        check(!w.scene().alive(e) && !w.physics()->contains(body) && w.scene().size()==0, "Unload left entity or collider");
+        settle(w, home);
+        const auto restored = w.scene().find(crate);
+        check(restored && restored != e && w.scene().size() == 2, "Identity or attachment lost");
+        auto now = w.scene().get<scene::RigidBody>(restored)->id();
+        const auto data = w.physics()->get(now);
+        check(glm::distance(data.position, exact.position) < 1e-4f && data.velocity == exact.velocity, "Physics snapshot");
+        check(w.scene().get<WorldObject>(restored)->data == payload, "Data lost");
+        save(w, book);
+        w.physics()->place(now, {{97,2,-32}, {1,0,0,0}});
+        w.update(home,0);
+        check(!w.scene().find(crate), "Crossing to unloaded chunk");
+        settle(w, {96,3,-32});
+        check(w.scene().find(crate) && w.scene().size()==2, "Migration failed");
+        save(w, book);
+    }
+    {
+        const auto table = ledger::Table::find(readFile(head, 1<<20));
+        check(table.has_value(), "Save head");
+        ledger::Ledger book(dir.path, *table, {head});
+        WorldRuntime w(o, nullptr, &book);
+        settle(w, home);
+        check(!w.scene().find(crate), "Ghost record after migration");
+        settle(w, {96,3,-32});
+        auto e = w.scene().find(crate);
+        check(e && w.scene().get<WorldObject>(e)->data == payload, "Reopened save lost entity");
+        w.erase(e);
+        settle(w, home);
+        settle(w, {96,3,-32});
+        check(!w.scene().find(crate), "Erased item returned");
+        auto other = o;
+        ++other.seed;
+        bool failed = false;
+        try { WorldRuntime wrong(other, nullptr, &book); } catch (const std::invalid_argument&) { failed = true; }
+        check(failed, "Wrong seed accepted");
+    }
+}
+
+void realTown() {
+    auto o = tiny();
+    o.generate = {};
+    o.uploadBytes = 1u << 20;
+    o.commitMilliseconds = 10;
+    world::Generator g(o.seed);
+    for (int r = 0; r < 20; ++r)
+        for (int z = -r; z <= r; ++z)
+            for (int x = -r; x <= r; ++x) {
+                if (std::max(std::abs(x), std::abs(z)) != r) continue;
+                for (const auto& place : g.settlements(x,z)) {
+                    if (place.kind != world::SettlementKind::Town) continue;
+                    const auto c = world::WorldPos::at(place.gx, place.gz).chunk;
+                    if (g.plots(c).empty()) continue;
+                    Display view;
+                    WorldRuntime w(o, &view);
+                    const glm::dvec3 point{c.x*64.+32, 0, -c.z*64.-32};
+                    settle(w, point, o.uploadBytes);
+                    if (!w.ready(c)) throw std::runtime_error("Town was not loaded: " + w.stats().lastError);
+                    check(w.stats().interiors && view.live && view.live == view.published, "Empty town");
+                    const auto p = w.local(point);
+                    const auto hit = w.physics()->cast(p + glm::vec3(0,2000,0), p - glm::vec3(0,2000,0), 0, physics::SeeLevel);
+                    check(bool(hit), "No ground collision");
+                    std::cout << "Town (" << c.x << ", " << c.z << "): " << w.stats().interiors << " interiors, "
+                              << view.live << " pages, " << w.stats().gpuBytes << " bytes\n";
+                    return;
+                }
+            }
+    throw std::runtime_error("No settlement for integration test");
+}
+} // namespace
+int main() try {
+    plan();
+    jobs();
+    residency();
+    walkAcrossBoundary();
+    saveAndTravel();
+    realTown();
+    std::cout << "World planning, streaming, collision, migration and saves passed\n";
+    return 0;
+} catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

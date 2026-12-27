@@ -15,6 +15,6 @@ target_link_libraries(bEngineWorldMap PRIVATE bEngine::World)
 bengine_target(bEngineWorldMap)
 
 # Meshes need glm and the renderer's vertex layout.
-if(BENGINE_3D)
+if(BENGINE_3D OR BENGINE_WORLD_RUNTIME)
     add_subdirectory(Mesh)
 endif()

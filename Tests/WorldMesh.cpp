@@ -485,10 +485,11 @@ void ponds(Generator& g) {
     int64_t banks = 0; // Ponds with a bank built.
     // Those between the fields, and those of villages.
     std::vector<Pond> all;
-    for (int64_t cell = 0; cell < 1600 && all.size() < 40; ++cell) all.append_range(g.ponds(cell % 40 - 20, cell / 40 - 20));
+    const auto append = [&](const auto& group) { all.insert(all.end(), group.begin(), group.end()); };
+    for (int64_t cell = 0; cell < 1600 && all.size() < 40; ++cell) append(g.ponds(cell % 40 - 20, cell / 40 - 20));
     for (int64_t cell = 0; cell < 81; ++cell)
         for (const Settlement& s : g.settlements(cell % 9 - 4, cell / 9 - 4))
-            if (s.kind == SettlementKind::Village) all.append_range(g.village(s).ponds);
+            if (s.kind == SettlementKind::Village) append(g.village(s).ponds);
     for (const Pond& p : all) {
         const int64_t cx = (p.x[0] + p.x[2]) / 2, cz = (p.z[0] + p.z[2]) / 2;
         const WorldPos centre = WorldPos::at(cx, cz);

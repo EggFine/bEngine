@@ -11,6 +11,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <spawn.h>
+#include <sys/wait.h>
+extern char** environ;
+#endif
 
 namespace {
 using namespace be::ledger;
@@ -85,6 +90,11 @@ void roundTrip(const fs::path& dir) {
     check(r && r->data.empty() && r->time == 102, "An empty record is not none");
     check(!book.find(at(7, 7)) && !book.find(at(5, 5, 1, 2, 3, 5)), "Something out of nothing");
     check(book.ready({0, 0}) && book.costs().waits == 2, "Read on the spot");
+    book.prefetch({16 * 40, 0});
+    book.prefetch({16 * 40, 0});
+    book.finish();
+    check(book.ready({16 * 40, 0}) && book.find(at(640 * 16 * 40, 0))->data == "far" && book.costs().waits == 2,
+          "Explicit prefetch did not collect a distant region");
 
     // The same again is no change: the time stays, and no file is written.
     book.put(at(5, 5, 1, 2, 3, 4), "cupboard", 900);
@@ -323,8 +333,17 @@ void cuts(const fs::path& dir, const std::string& program) {
     const fs::path head = dir / "slot.sav";
     int reached = 0, moved = 0;
     for (int run = 0; run < 6; ++run) {
+#ifdef _WIN32
         const std::string command = "\"\"" + program + "\" --cut \"" + be::pathText(dir) + "\" " + std::to_string(30 + run * 31) + "\"";
         check(std::system(command.c_str()) == 3, "The other program ended some other way");
+#else
+        std::string path = program, arg = "--cut", folder = be::pathText(dir), delay = std::to_string(30 + run * 31);
+        char* argv[] = {path.data(), arg.data(), folder.data(), delay.data(), nullptr};
+        pid_t child{};
+        check(posix_spawn(&child, path.c_str(), nullptr, nullptr, argv, environ) == 0, "Cannot start cut test");
+        int status{};
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 3, "Unexpected exit");
+#endif
         if (!fs::exists(head)) continue;
         const std::string text = be::readFile(head, 1 << 24);
         const int number = std::stoi(text);

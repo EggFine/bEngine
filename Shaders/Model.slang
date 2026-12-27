@@ -41,10 +41,11 @@ Varying vertexMain(Vertex v, uint id : SV_VulkanInstanceID)
     useDraw(id);
     Varying o;
     o.draw = id;
-    o.clip = mul(frame.viewProjection,float4(v.position,1));
-    o.world = v.position;
-    o.normal = v.normal;
-    o.tangent = v.tangent;
+    o.world = placedPosition(v.position);
+    o.clip = mul(frame.viewProjection,float4(o.world,1));
+    const bool placed = part.originHeight.w < 0;
+    o.normal = placed ? placedVector(v.normal) : v.normal;
+    o.tangent = float4(placed ? placedVector(v.tangent.xyz) : v.tangent.xyz, v.tangent.w);
     o.tex = float4(v.uv,v.uv1);
     o.color = v.color;
     return o;

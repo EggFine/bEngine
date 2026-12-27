@@ -758,9 +758,11 @@ struct Renderer::Impl {
         constexpr auto Tests=Stage::eEarlyFragmentTests|Stage::eLateFragmentTests;
         const auto& target=map.target();
         const bool fresh=map.step()==0;
+        // A camera cut can restart a cascade mid-update. Its last use may
+        // have been a depth store, even when we discard its contents now.
         transition(cmd,target.image->image(),Aspect::eDepth,fresh?Layout::eUndefined:Layout::eDepthStencilAttachmentOptimal,
-                   fresh?vk::PipelineStageFlags2(Stage::eFragmentShader):vk::PipelineStageFlags2(Tests),
-                   fresh?Mask::eNone:Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilAttachmentOptimal,Tests,
+                   fresh?(Tests|Stage::eFragmentShader):Tests,Mask::eDepthStencilAttachmentWrite,
+                   Layout::eDepthStencilAttachmentOptimal,Tests,
                    Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);
         beginShadow(cmd,*pipeline->rollingShadow,target.image->view(),map.size,fresh,target.matrix,params,glm::vec4(view.eye,target.seconds));
         if(driven)drawOutput(cmd,out);
@@ -1129,12 +1131,21 @@ struct Renderer::Impl {
             staging=std::make_unique<vulkan::Buffer>(ctx,uploadBytes[current],vk::BufferUsageFlagBits::eTransferSrc,vulkan::Access::Upload);
         }
         vk::DeviceSize at=0;
+        // Occlusion clears the entire visibility buffer each frame, including
+        // unused slots. Order those clears and culling writes before the
+        // fills that initialize visibility and LODs for newly streamed parts.
+        if ((store->visible && store->visible->pending()) || (store->levels && store->levels->pending())) {
+            const vk::MemoryBarrier2 before(Stage::eClear|Stage::eComputeShader,
+                Mask::eTransferWrite|Mask::eShaderStorageWrite,Stage::eClear,Mask::eTransferWrite);
+            cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(before));
+        }
         const bool stored=store->flush(cmd,*staging,at,frameCount);
         const bool lit=rooms->flush(cmd,*staging,at,frameCount);
         if(materials->flush(cmd,*staging,at,frameCount)||stored||lit){
             const vk::MemoryBarrier2 written(Stage::eCopy|Stage::eClear,Mask::eTransferWrite,
-                Stage::eVertexShader|Stage::eFragmentShader|Stage::eComputeShader|Stage::eDrawIndirect|Stage::eCopy|Stage::eClear,
-                Mask::eShaderStorageRead|Mask::eShaderStorageWrite|Mask::eIndirectCommandRead|Mask::eTransferRead|Mask::eTransferWrite);
+                Stage::eVertexInput|Stage::eVertexShader|Stage::eFragmentShader|Stage::eComputeShader|Stage::eDrawIndirect|Stage::eCopy|Stage::eClear,
+                Mask::eVertexAttributeRead|Mask::eIndexRead|Mask::eShaderStorageRead|Mask::eShaderStorageWrite|
+                    Mask::eIndirectCommandRead|Mask::eTransferRead|Mask::eTransferWrite);
             cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(written));
         }
         store->release(frameCount);

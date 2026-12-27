@@ -214,10 +214,20 @@ void Materials::resetShadows() {
 Materials::Materials(Context& ctx, const Mesh& mesh, vk::AccelerationStructureKHR acceleration):atmosphere(ctx,mesh),ctx_(ctx) {
     if (!ctx.bindless) throw std::runtime_error("Scene materials need descriptor indexing (partially bound sampled image arrays)");
     const auto limits = ctx.gpu.getProperties().limits;
-    // Leave room for the frame and UI sets, which share the per-stage sampler limit.
+    // A scene shares the fragment stage with shadows, UI, sky, cloud maps
+    // and (optionally) two mirror maps. Some bindless devices expose 64 samplers.
+    constexpr uint32_t reserved = SunMaps + 1 + 1 + std::tuple_size_v<decltype(atmosphere.descriptors())>
+#ifdef BENGINE_PLANAR
+        + 2
+#endif
+        ;
+    // Two scene buffers, four lighting buffers and an optional acceleration structure.
+    const uint32_t buffers = acceleration ? 7u : 6u;
+    const uint32_t resources = limits.maxPerStageResources;
     const uint32_t limit = std::min({limits.maxPerStageDescriptorSamplers,limits.maxPerStageDescriptorSampledImages,
-                                     limits.maxDescriptorSetSamplers,limits.maxDescriptorSetSampledImages,65536u});
-    textureLimit = limit>64 ? limit-64 : 0;
+                                     limits.maxDescriptorSetSamplers,limits.maxDescriptorSetSampledImages,
+                                     resources>buffers ? resources-buffers : 0u,65536u});
+    textureLimit = limit>reserved ? limit-reserved : 0;
     uploadTextures(ctx,*this,mesh);
     if (images.size()>textureLimit) throw std::runtime_error("Scene has more textures than the device can bind");
     const auto count = uint32_t(mesh.materials.size());

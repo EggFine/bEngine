@@ -1,0 +1,5 @@
+add_executable(bEngineWorldSandbox main.cpp)
+target_link_libraries(bEngineWorldSandbox PRIVATE bEngine::WorldRenderer SDL3::SDL3)
+add_dependencies(bEngineWorldSandbox bEngineShaders)
+bengine_target(bEngineWorldSandbox)
+install(TARGETS bEngineWorldSandbox RUNTIME DESTINATION .)

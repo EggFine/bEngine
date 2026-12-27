@@ -132,6 +132,9 @@ public:
     // Once a frame: reads the regions near a chunk ahead of time and lets go
     // of far ones, which are written first when they changed.
     void follow(world::ChunkPos);
+    // Also request a region outside follow()'s radius (e.g. a predicted
+    // destination). Duplicate requests coalesce. follow()/finish() collect it.
+    void prefetch(world::ChunkPos);
     bool ready(world::ChunkPos) const;
 
     // Hands everything that changed to the writing thread together with the

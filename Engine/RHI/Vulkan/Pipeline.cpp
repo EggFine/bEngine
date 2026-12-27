@@ -79,7 +79,13 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
     const vk::PushConstantRange constants(ShaderStages, 0, sizeof(Push));
     vk::PipelineLayoutCreateInfo layoutInfo;
     layoutInfo.setPushConstantRanges(constants);
-    const std::array descriptors{atlas ? atlas : materials, materials,lighting};
+    // Keep set 0 empty without UI. Reusing the scene layout here would
+    // count its entire bindless texture array twice against the device limits.
+    vk::UniqueDescriptorSetLayout empty;
+    if (materials && !atlas) {
+        empty = ctx.device->createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{});
+    }
+    const std::array descriptors{empty ? *empty : atlas, materials, lighting};
     if (materials) layoutInfo.setSetLayouts(descriptors);
     else if (atlas) layoutInfo.setSetLayouts(atlas);
     layout = ctx.device->createPipelineLayoutUnique(layoutInfo);

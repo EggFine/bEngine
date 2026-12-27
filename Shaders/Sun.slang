@@ -22,7 +22,7 @@ ShadowVertex vertexMain(ShadowInput v, uint id : SV_VulkanInstanceID)
     useDraw(id);
     ShadowVertex o;
     o.draw = id;
-    o.position = mul(pass.projection,float4(v.position,1));
+    o.position = mul(pass.projection,float4(placedPosition(v.position),1));
     o.texAlpha = float3(texCoords(float4(v.uv,v.uv1),0),v.color.a);
     return o;
 }

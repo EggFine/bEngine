@@ -152,6 +152,16 @@ Windows 上也可以双击 `Run.cmd` 构建并打开 3D 沙盒，或双击 `RunN
 
 ## 示例
 
+### 流式城镇
+
+[世界运行时示例](Docs/Runtime.md)支持飞行、步行、进入建筑和跨区块保存物体。按住鼠标左键转动视角，WASD 移动，Tab 切换步行和飞行。按 E 放灯，F5 保存，F9 重新载入。需要 Vulkan SDK。
+
+```sh
+cmake --preset release -DBENGINE_WORLD_RUNTIME=ON
+cmake --build --preset release --target bEngineWorldSandbox
+out/build/release/bin/bEngineWorldSandbox
+```
+
 ### 3D 沙盒
 
 沙盒（P3 阶段）使用 SDL3、Vulkan 1.3 和 Slang 渲染 glTF 2.0 静态场景。默认打开「日晷庭院」，可以走进回廊或飞到高处观察日照、材质和阴影。自由相机暂未加入碰撞和重力。
@@ -307,7 +317,11 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | --- | --- | --- |
 | `bEngine::Engine` | 始终提供，`BENGINE_3D` 默认开启 | 通用文件、日志、窗口、输入。启用 3D 时还包含场景导入和 Vulkan 渲染。 |
 | `bEngine::Files` | 始终提供 | C++23 文件读写与 UTF-8 路径，可脱离窗口单独使用。 |
-| `bEngine::Scene3D` | `BENGINE_MIXED` 或 `BENGINE_3D` | [场景与镜头](Docs/Mixed.md#交互场景)，含父子变换、路径、射线拾取、日照及静态 glTF 模型缓存。 |
+| `bEngine::Assets` | 按需链接 | 异步资源句柄、文件依赖、热重载、按预算回收缓存、离线打包工具 bEnginePack。 |
+| `bEngine::Entities` | `BENGINE_ENTITIES`、混合绘制或 3D | 层级变换、持久 ID、组件查询和绘制列表。可选 EntityPhysics、EntityAudio。 |
+| `bEngine::SceneAssets` | `BENGINE_WORLD_RUNTIME` 或 3D | 从文件或资源包异步导入 glTF、PNG 和 JPEG。 |
+| `bEngine::WorldRuntime` | `BENGINE_WORLD_RUNTIME` | 地块调度、近处室内与碰撞、浮动原点和世界账本。启用 3D 时可链接 WorldRenderer。 |
+| `bEngine::Scene3D` | `BENGINE_ENTITIES` / `BENGINE_MIXED` 或 `BENGINE_3D` | [场景与镜头](Docs/Mixed.md#交互场景)，含父子变换、路径、射线拾取、日照及静态 glTF 模型缓存。 |
 | `bEngine::Playback` | 按需链接 | [事件、时间轴与回放](Docs/Playback.md)，支持无窗口运行。 |
 | `bEngine::Network` | 按需链接 | 非阻塞 IPv4 消息通道与局域网房间广播。 |
 | `bEngine::Audio` | `BENGINE_AUDIO` 或 `BENGINE_2D` | `AudioDevice` 管理 SDL 设备，`AudioPlayer` 播放 WAV。可单独使用。 |
@@ -352,6 +366,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 
 | 文档 | 内容 |
 | --- | --- |
+| [运行时](Docs/Runtime.md) | 资源管理、实体与组件、流式世界、物理和存档 |
 | [环境渲染](Docs/Environment.md) | 天气循环、体积云、降雨和全局光照 |
 | [RTX 集成](Docs/RTX.md) | DLSS、FSR、帧生成、Reflex 和光追反射 |
 | [自动 LOD](Docs/AutoLOD.md) | LOD 的生成和选级方式 |

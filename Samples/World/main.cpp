@@ -1,0 +1,310 @@
+#include "Core/Log.hpp"
+#include "Platform/Paths.hpp"
+#include "Renderer/Perspective.hpp"
+#include "Renderer/Renderer.hpp"
+#include "Runtime/WorldRenderer.hpp"
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <thread>
+
+namespace {
+using namespace be;
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+constexpr uint64_t seed = 20261221;
+// Over the street at the north-east end of a row of shophouses.
+constexpr glm::dvec3 start{-83 * 64. + 60, 0, -21 * 64. - 61};
+
+Mesh materials(WorldMaterials& slots) {
+    Mesh mesh;
+    const auto add = [&](glm::vec3 color) {
+        Material m;
+        m.base = {color, 1};
+        m.metallic = 0;
+        m.doubleSided = true;
+        mesh.materials.push_back(m);
+        return uint32_t(mesh.materials.size() - 1);
+    };
+    using S = world::mesh::Surface;
+    using B = building::kit::Surface;
+    slots.ground.fill(add({.32f,.35f,.30f}));
+    for (auto s : {S::Grass, S::Field, S::Orchard, S::Jungle, S::Paddy}) slots.ground[size_t(s)] = add({.21f,.35f,.14f});
+    slots.ground[size_t(S::Asphalt)] = add({.1f,.11f,.12f});
+    slots.ground[size_t(S::Lane)] = add({.23f,.22f,.2f});
+    slots.ground[size_t(S::Water)] = add({.04f,.21f,.25f});
+    slots.buildings.fill(add({.68f,.62f,.51f}));
+    slots.buildings[size_t(B::Plinth)] = add({.32f,.31f,.28f});
+    slots.buildings[size_t(B::Concrete)] = add({.48f,.46f,.43f});
+    slots.buildings[size_t(B::Roof)] = add({.34f,.19f,.12f});
+    const auto metal = add({.12f,.16f,.18f});
+    for (auto s : {B::WindowFrame, B::Railing, B::Grille, B::Steel, B::DoorSteel, B::Handrail})
+        slots.buildings[size_t(s)] = metal;
+    slots.buildings[size_t(B::Shutter)] = add({.21f,.32f,.31f});
+    slots.buildings[size_t(B::Awning)] = add({.69f,.19f,.09f});
+    slots.buildings[size_t(B::Creeper)] = add({.18f,.34f,.11f});
+    slots.buildings[size_t(B::Rubber)] = add({.04f,.04f,.04f});
+    slots.buildings[size_t(B::Stain)] = add({.21f,.16f,.13f});
+    mesh.materials.back().alpha = AlphaMode::Blend;
+    slots.buildings[size_t(B::Pane)] = add({.09f,.16f,.2f});
+    slots.buildings[size_t(B::DoorWood)] = add({.40f,.21f,.09f});
+    slots.buildings[size_t(B::Glass)] = add({.5f,.8f,.95f});
+    mesh.materials.back().base.a = .24f;
+    mesh.materials.back().alpha = AlphaMode::Blend;
+    // The base scene contains the reusable beacon. Only its placed copies
+    // appear. Terrain and buildings arrive exclusively via WorldRenderer.
+    const auto marker = add({1,.42f,.05f});
+    mesh.materials.back().emissive = {3,1,.1f};
+    for (const int y : {-1,1}) for (const int z : {-1,1}) for (const int x : {-1,1}) {
+        const glm::vec3 n{float(x),float(y),float(z)};
+        mesh.vertices.push_back({n * glm::vec3(.14f,.4f,.14f), glm::normalize(n), glm::vec4(1)});
+    }
+    mesh.indices = {0,1,2,1,3,2, 4,6,5,5,6,7, 0,4,1,1,4,5, 2,3,6,3,7,6, 0,2,4,2,6,4, 1,5,3,3,5,7};
+    mesh.parts.push_back({0, uint32_t(mesh.indices.size()), false, marker});
+    mesh.parts[0].variant = 1;
+    // Sky is outside all streamed geometry in the floating coordinate frame.
+    const auto sky = add({.52f,.71f,.95f});
+    mesh.materials.back().environment = true;
+    const auto corners = uint32_t(mesh.vertices.size());
+    const auto first = uint32_t(mesh.indices.size());
+    for (uint32_t i = 0; i < corners; ++i) {
+        const auto n = mesh.vertices[i].normal;
+        mesh.vertices.push_back({glm::sign(n) * 2048.f, -n, glm::vec4(1)});
+    }
+    for (uint32_t i = 0; i < first; ++i) mesh.indices.push_back(corners + mesh.indices[i]);
+    mesh.parts.push_back({first, first, true, sky});
+    mesh.parts.back().skipShadow = true;
+    mesh.minimum = glm::vec3(-2048);
+    mesh.maximum = glm::vec3(2048);
+    mesh.nearShadowRadius = 18;
+    mesh.farShadowRadius = 240;
+    return mesh;
+}
+
+struct State {
+    glm::dvec3 position = start;
+    float yaw = -1.94f, pitch = -.13f;
+    uint64_t next = 1;
+    bool initial = true;
+    std::string write(const ledger::Table& table) const {
+        std::ostringstream out;
+        out << std::setprecision(17) << "WALK1 " << position.x << ' ' << position.y << ' ' << position.z << ' '
+            << yaw << ' ' << pitch << ' ' << next << '\n' << table.text();
+        return out.str();
+    }
+};
+
+int run(bool smoke, const char* capture) {
+    VideoSystem video;
+    const auto dir = prefPath("WorldSandbox");
+    const auto head = dir / "town.sav";
+    auto log = makeLogger(dir / "World.log");
+    const bool quick = smoke && !capture;
+    Window window("bEngine | Streaming town", quick ? Extent{640,360} : Extent{1280,720}, WindowApi::Vulkan);
+    WorldOptions options;
+    options.seed = seed;
+    options.viewDistance = smoke ? 100 : 220;
+    if (smoke) options.maxTiles = quick ? 1 : 12;
+    options.simulationDistance = 96;
+    options.interiorDistance = 42;
+    options.uploadBytes = 4u << 20;
+    options.instantiate = [](scene::Registry& scene, scene::Entity e, const WorldObject&) {
+        scene.emplace<scene::Light>(e, scene::Light{{1,.45f,.12f}, 4, 8});
+    };
+    const auto base = materials(options.materials);
+    RendererOptions config;
+    config.shaderDirectory = basePath() / "Shaders";
+    config.atlas = basePath() / "Assets/Lighting.png";
+    config.maxSamples = 1;
+    config.streamedParts = 32768;
+    config.streamedVertices = 262144;
+    config.streamedIndices = 1048576;
+    config.applicationName = "bEngine World Sandbox";
+    config.validation = smoke;
+    ValidationLog validation;
+    Renderer renderer(window, *log, validation, config, base);
+    WorldRenderer display(renderer);
+    std::unique_ptr<ledger::Ledger> ledger;
+    std::unique_ptr<WorldRuntime> runtime;
+    std::optional<uint32_t> markers;
+    std::vector<glm::vec3> previousLights;
+    State state;
+    const auto load = [&] {
+        if (ledger && ledger->saving()) ledger->finish();
+        State next;
+        ledger::Table table;
+        table.folder = "town";
+        table.origin = worldOrigin(seed);
+        if (!smoke && fs::exists(head)) {
+            const auto text = readFile(head, 64u << 20);
+            const auto saved = ledger::Table::find(text);
+            if (!saved || saved->origin != table.origin) throw std::runtime_error("Incompatible world save");
+            std::istringstream in(text);
+            std::string tag;
+            auto& p = next.position;
+            if (!(in >> tag >> p.x >> p.y >> p.z >> next.yaw >> next.pitch >> next.next) || tag != "WALK1")
+                throw std::runtime_error("Invalid camera save");
+            next.initial = false;
+            table = *saved;
+        }
+        runtime.reset();
+        ledger.reset();
+        if (!smoke) ledger = std::make_unique<ledger::Ledger>(dir, table, std::vector{head});
+        runtime = std::make_unique<WorldRuntime>(options, &display, ledger.get());
+        state = next;
+    };
+    load();
+    window.show();
+    bool walking = false;
+    unsigned frames = 0;
+    const auto began = Clock::now();
+    auto last = began;
+    auto report = began;
+    std::string status;
+    while (true) {
+        const auto now = Clock::now();
+        const double dt = std::min(.05, std::chrono::duration<double>(now - last).count());
+        last = now;
+        if (smoke && now - began > std::chrono::seconds(100)) throw std::runtime_error("Town smoke test timed out");
+        SDL_Event event;
+        bool jump = false, toggle = false, place = false, save = false;
+        while (window.pollEvent(event)) {
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return 0;
+            if (event.type == SDL_EVENT_MOUSE_MOTION && (event.motion.state & SDL_BUTTON_LMASK)) {
+                state.yaw += event.motion.xrel * .004f;
+                state.pitch = std::clamp(state.pitch - event.motion.yrel * .004f, -1.5f, 1.5f);
+            }
+            if (event.type != SDL_EVENT_KEY_DOWN || event.key.repeat || smoke) continue;
+            switch (event.key.key) {
+            case SDLK_ESCAPE: return 0;
+            case SDLK_TAB: toggle = true; break;
+            case SDLK_SPACE: jump = true; break;
+            case SDLK_E: place = true; break;
+            case SDLK_F5: save = true; break;
+            case SDLK_F9: load(); walking = false; break;
+            case SDLK_HOME: {
+                const auto next = state.next;
+                state = {};
+                state.next = next;
+                walking = false;
+                break;
+            }
+            default: break;
+            }
+        }
+        auto& w = *runtime;
+        const bool* keys = SDL_GetKeyboardState(nullptr);
+        const glm::vec2 movement{float(keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]),
+                                 float(keys[SDL_SCANCODE_W] - keys[SDL_SCANCODE_S])};
+        const float s = std::sin(state.yaw), c = std::cos(state.yaw);
+        const glm::vec3 forward{s*std::cos(state.pitch), std::sin(state.pitch), -c*std::cos(state.pitch)};
+        character::Drive drive{movement, state.yaw, keys[SDL_SCANCODE_LSHIFT], keys[SDL_SCANCODE_LCTRL], jump};
+        if (!walking && !smoke && !state.initial) {
+            const glm::dvec3 move = glm::vec3(c,0,s)*movement.x + forward*movement.y +
+                glm::vec3(0, float(keys[SDL_SCANCODE_SPACE] - keys[SDL_SCANCODE_LCTRL]), 0);
+            state.position += move * dt * (drive.sprint ? 40. : 9.);
+        }
+        const auto focus = worldChunk(state.position);
+        const auto previous = w.origin();
+        w.update(state.position, dt, walking ? &drive : nullptr);
+        if (w.settled() && w.stats().rejected && !w.ready(focus)) throw std::runtime_error(w.stats().lastError);
+        if (state.initial && w.ready(focus)) {
+            const auto p = w.local(state.position);
+            const auto hit = w.physics()->cast(p + glm::vec3(0,1800,0), p - glm::vec3(0,1800,0), 0, physics::SeeLevel);
+            if (!hit) throw std::runtime_error("Missing town surface");
+            state.position.y = hit.point.y + 7.5;
+            state.initial = false;
+        }
+        if (state.initial || (smoke && !w.settled())) { SDL_Delay(2); continue; }
+        if (smoke && (w.stats().rejected || !w.stats().interiors || !renderer.streamedParts()))
+            throw std::runtime_error("Incomplete streamed scene: " + w.stats().lastError);
+        if (toggle && w.ready(focus)) {
+            if (!walking) {
+                const auto p = w.local(state.position);
+                const auto hit = w.physics()->cast(p, p - glm::vec3(0,1000,0), 0, physics::SeeLevel);
+                if (hit) { w.motor().reset(hit.point + glm::vec3(0,.04f,0), state.yaw); walking = true; }
+            } else walking = false;
+        }
+        if (walking) state.position = w.absolute(w.motor().state().feet + glm::vec3(0,1.55f,0));
+        const auto eye = w.local(state.position);
+        if (place || (quick && frames == 1 && state.next == 1)) {
+            const auto hit = w.physics()->cast(eye, eye + forward * 100.f, 0, physics::SeeLevel);
+            if (hit) {
+                const auto pt = w.absolute(hit.point + glm::vec3(0,.41f,0));
+                if (w.ready(worldChunk(pt))) w.spawn(state.next++, pt, {"lamp", {}, {.14f,.4f,.14f}, physics::Motion::Fixed});
+            }
+        }
+        if (save && ledger) {
+            w.save(head, [&](const auto& table) { return state.write(table); });
+            status = "Saving";
+        }
+        if (ledger) for (const auto& n : ledger->notices()) {
+            status = n.kind == ledger::Notice::Kind::Saved ? "Saved" : n.reason;
+            log->info("{}", status);
+        }
+        scene::DrawList draws;
+        w.scene().gather(draws);
+        std::vector<glm::vec3> lights;
+        for (const auto& light : draws.lights) lights.emplace_back(light.positionRadius);
+        if (lights != previousLights) {
+            if (markers) renderer.removeChunk(*markers);
+            markers.reset();
+            std::vector<DrawRange> parts;
+            for (auto p : lights) {
+                auto d = base.parts.front();
+                d.variant = 0;
+                d.originHeight = {p, -1};
+                d.center = p;
+                d.radius = .5f;
+                d.drawDistance = 120;
+                d.placement = {1,0};
+                parts.push_back(d);
+            }
+            if (!parts.empty()) markers = renderer.addChunk(parts);
+            previousLights = std::move(lights);
+        }
+        if (now - report > std::chrono::milliseconds(250)) {
+            report = now;
+            window.setTitle(std::string("bEngine | ") + (walking ? "Walk" : "Fly") + " | Tab  E  F5  F9 | " +
+                std::to_string(w.stats().tiles) + "/" + std::to_string(w.stats().desired) + " tiles | " +
+                std::to_string(w.stats().interiors) + " interiors | " + status);
+        }
+        const auto size = window.pixelSize();
+        if (window.isMinimized() || size.width <= 0 || size.height <= 0) { SDL_Delay(16); continue; }
+        auto view = perspectiveView(size, eye, eye + forward, 1.f, .05f, 8000.f, std::chrono::duration<float>(now - began).count());
+        view.cameraCut = !frames || previous != w.origin();
+        view.solarHour = 8.5f;
+        view.environment.enabled = true;
+        view.environment.clouds = false;
+        view.lights = std::span(draws.lights).first(std::min<size_t>(8, draws.lights.size()));
+        if (!renderer.draw(view, smoke && frames == 2 ? capture : nullptr)) continue;
+        ++frames;
+        // Exercise changes while previous draws are in flight. The quick
+        // test adds a lamp, then reloads the starting tile without a save.
+        if (quick && frames == 2) {
+            if (previousLights.size() != 1) throw std::runtime_error("Could not place the test lamp");
+            load();
+            continue;
+        }
+        if (smoke && frames == 3) {
+            if (quick && !previousLights.empty()) throw std::runtime_error("Stale lamp after reload");
+            if (validation.errors.load()) throw std::runtime_error("Vulkan validation error");
+            std::cout << w.stats().tiles << " tiles, " << w.stats().buildings << " buildings, " << w.stats().interiors << " interiors, "
+                      << renderer.streamedParts() << " parts\n";
+            break;
+        }
+    }
+    return 0;
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    if (argc == 1) return run(false, nullptr);
+    if (std::string_view(argv[1]) == "--smoke-test" && argc <= 3) return run(true, argc == 3 ? argv[2] : nullptr);
+    throw std::invalid_argument("Usage: bEngineWorldSandbox [--smoke-test [file.png]]");
+} catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

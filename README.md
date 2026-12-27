@@ -152,6 +152,16 @@ On Windows you can also double-click `Run.cmd` to build and open the 3D sandbox,
 
 ## Samples
 
+### Streaming town
+
+[Explore a generated town](Docs/Runtime.md) on foot or in flight. Drag with the left mouse button to look around, move with WASD and switch modes with Tab. Press E to place a lamp, F5 to save and F9 to reload. Requires the Vulkan SDK.
+
+```sh
+cmake --preset release -DBENGINE_WORLD_RUNTIME=ON
+cmake --build --preset release --target bEngineWorldSandbox
+out/build/release/bin/bEngineWorldSandbox
+```
+
 ### 3D sandbox
 
 The sandbox (milestone P3) renders static glTF 2.0 scenes with SDL3, Vulkan 1.3 and Slang. It opens the "Sun Court" by default. Walk into the cloister or fly up to look at sunlight, materials and shadows. The free camera has no collision or gravity yet.
@@ -307,7 +317,11 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | --- | --- | --- |
 | `bEngine::Engine` | Always. `BENGINE_3D` is on by default | Files, logging, windows and input. With 3D it also includes scene import and Vulkan rendering. |
 | `bEngine::Files` | Always | C++23 file I/O and UTF-8 paths. Usable without a window. |
-| `bEngine::Scene3D` | `BENGINE_MIXED` or `BENGINE_3D` | [Scene nodes and camera](Docs/Mixed.md#交互场景), path sampling, ray picking, daylight and static glTF caching. |
+| `bEngine::Assets` | On demand | Async handles, file dependencies, hot reload, budgeted eviction and the bEnginePack tool. |
+| `bEngine::Entities` | `BENGINE_ENTITIES`, mixed rendering or 3D | Transforms, persistent IDs, component queries and draw lists. Optional EntityPhysics and EntityAudio adapters. |
+| `bEngine::SceneAssets` | `BENGINE_WORLD_RUNTIME` or 3D | Async glTF, PNG and JPEG import from files or packs. |
+| `bEngine::WorldRuntime` | `BENGINE_WORLD_RUNTIME` | Tile scheduling, nearby interiors and collision, floating origin and saved changes. Link WorldRenderer for Vulkan. |
+| `bEngine::Scene3D` | `BENGINE_ENTITIES` / `BENGINE_MIXED` or `BENGINE_3D` | [Scene nodes and camera](Docs/Mixed.md#交互场景), path sampling, ray picking, daylight and static glTF caching. |
 | `bEngine::Playback` | On demand | [Events, timelines and state replay](Docs/Playback.md), usable without a window. |
 | `bEngine::Network` | On demand | Nonblocking framed IPv4 connections and LAN announcements. |
 | `bEngine::Audio` | `BENGINE_AUDIO` or `BENGINE_2D` | `AudioDevice` manages the SDL device and `AudioPlayer` plays WAV files. Usable on its own. |
@@ -354,6 +368,7 @@ The detailed guides are in Simplified Chinese.
 
 | Guide | Covers |
 | --- | --- |
+| [Runtime](Docs/Runtime.md) | Resources, scene entities, streamed worlds, physics and saves |
 | [Environment](Docs/Environment.md) | Weather cycles, volumetric clouds, rain and global illumination |
 | [RTX](Docs/RTX.md) | DLSS, FSR, frame generation, Reflex and ray-traced reflections |
 | [Automatic LOD](Docs/AutoLOD.md) | How LOD levels are generated and chosen |

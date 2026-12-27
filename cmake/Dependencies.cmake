@@ -40,7 +40,7 @@ install(FILES "${sdl3_SOURCE_DIR}/LICENSE.txt" DESTINATION Licenses RENAME SDL3.
 install(FILES "${spdlog_SOURCE_DIR}/LICENSE" DESTINATION Licenses RENAME spdlog.txt)
 install(FILES "${spdlog_SOURCE_DIR}/include/spdlog/fmt/bundled/fmt.license.rst"
         DESTINATION Licenses RENAME fmt.txt)
-if(NOT BENGINE_3D AND NOT BENGINE_PHYSICS AND NOT BENGINE_MIXED)
+if(NOT BENGINE_3D AND NOT BENGINE_PHYSICS AND NOT BENGINE_MIXED AND NOT BENGINE_ENTITIES)
     return()
 endif()
 
@@ -53,7 +53,7 @@ bengine_dependency(glm glm-1.0.3.tar.gz
 )
 FetchContent_MakeAvailable(glm)
 install(FILES "${glm_SOURCE_DIR}/copying.txt" DESTINATION Licenses RENAME glm.txt)
-if(BENGINE_3D OR BENGINE_MIXED)
+if(BENGINE_3D OR BENGINE_MIXED OR BENGINE_ENTITIES)
     bengine_dependency(cgltf cgltf-85cd6238.tar.gz
         https://codeload.github.com/jkuhlmann/cgltf/tar.gz/85cd62382dfea638278962690cf515023f33ed00
         793aba47e4bbe7a1a4c5822313e0b187c07cdb0a610d1ff65dcbd0619e90a65b

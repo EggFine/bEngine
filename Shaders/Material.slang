@@ -174,6 +174,18 @@ void useDraw(uint id)
 #define aoMap sceneTextures[NonUniformResourceIndex(material.maps.w)]
 #define emissionMap sceneTextures[NonUniformResourceIndex(material.moreMaps.x)]
 
+// Placed geometry uses the same rotation and scale as the cluster bounds
+// in Cull.slang. Both the main pass and the sun pass need the translation.
+float3 placedVector(float3 v)
+{
+    const float2 cs = part.placement;
+    return float3(v.x*cs.x+v.z*cs.y, v.y*length(cs), v.z*cs.x-v.x*cs.y);
+}
+float3 placedPosition(float3 v)
+{
+    return part.originHeight.w < 0 ? placedVector(v) + part.originHeight.xyz : v;
+}
+
 // Parts that grow do so instead of dissolving where nothing takes their place.
 bool grows() { return (part.flags&2)!=0; }
 

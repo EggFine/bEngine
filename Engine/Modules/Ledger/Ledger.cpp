@@ -13,6 +13,7 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace be::ledger {
 
@@ -128,6 +129,7 @@ struct Ledger::Impl {
         }
         wake.notify_one();
     }
+    void prefetch(RegionPos);
     void collect();
     void settle(Result&&);
     void damaged(RegionPos, uint32_t number, const std::string& reason);
@@ -389,6 +391,21 @@ bool Ledger::ready(world::ChunkPos chunk) const {
     return impl_->held.contains(r) || !impl_->numbers.contains(r);
 }
 
+void Ledger::Impl::prefetch(RegionPos r) {
+    if (const auto it = held.find(r); it != held.end()) {
+        it->second.leaving = false;
+        return;
+    }
+    const auto file = numbers.find(r);
+    if (file == numbers.end() || !asked.insert(r).second) return;
+    Job job;
+    job.read = r;
+    job.number = file->second;
+    send(std::move(job), true);
+}
+
+void Ledger::prefetch(world::ChunkPos chunk) { impl_->prefetch(RegionPos::of(chunk)); }
+
 void Ledger::follow(world::ChunkPos chunk) {
     Impl& m = *impl_;
     m.collect();
@@ -399,16 +416,7 @@ void Ledger::follow(world::ChunkPos chunk) {
         for (int32_t x = here.x - 1; x <= here.x + 1; ++x) {
             const RegionPos r{x, z};
             if (chunksTo(r, chunk) > Near) continue;
-            if (const auto it = m.held.find(r); it != m.held.end()) {
-                it->second.leaving = false;
-                continue;
-            }
-            const auto file = m.numbers.find(r);
-            if (file == m.numbers.end() || !m.asked.insert(r).second) continue;
-            Impl::Job job;
-            job.read = r;
-            job.number = file->second;
-            m.send(std::move(job), true);
+            m.prefetch(r);
         }
     Impl::Job job;
     for (auto it = m.held.begin(); it != m.held.end();) {

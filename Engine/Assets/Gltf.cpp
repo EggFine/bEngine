@@ -1,4 +1,5 @@
 #include "Assets/Gltf.hpp"
+#include "Assets/SceneAssets.hpp"
 #include "Core/File.hpp"
 #include "Assets/AutoLod.hpp"
 #include "Assets/TextureCook.hpp"
@@ -44,12 +45,23 @@ std::vector<uint8_t> readFile(const fs::path& path) {
     return data;
 }
 
+struct Resources {
+    fs::path root;
+    const AssetSource* source{};
+    std::vector<uint8_t> read(std::string_view name) const {
+        const auto relative = relativeFile({}, name);
+        if (!source) return readFile(root / relative);
+        const auto bytes = source->read(pathText(relative));
+        return {bytes.begin(), bytes.end()};
+    }
+};
+
 // The buffer callback keeps Windows Unicode paths intact. cgltf already decoded the URI.
 cgltf_result readBuffer(const cgltf_memory_options*, const cgltf_file_options* options,
                         const char* path, cgltf_size* size, void** out) noexcept {
     try {
-        const auto& root = *static_cast<const fs::path*>(options->user_data);
-        auto data = readFile(relativeFile(root,path));
+        const auto& root = *static_cast<const Resources*>(options->user_data);
+        auto data = root.read(path);
         if (data.size() < *size) return cgltf_result_data_too_short;
         *out = std::malloc(data.size());
         if (!*out) return cgltf_result_out_of_memory;
@@ -66,7 +78,7 @@ void check(cgltf_result result, const char* action) {
         throw std::runtime_error(std::string("glTF ") + action + " failed (" + std::to_string(int(result)) + ")");
 }
 
-std::vector<uint8_t> imageBytes(const fs::path& root, const cgltf_image& source) {
+std::vector<uint8_t> imageBytes(const Resources& root, const cgltf_image& source) {
     if (source.buffer_view) {
         const uint8_t* p = cgltf_buffer_view_data(source.buffer_view);
         if (!p) throw std::runtime_error("Missing embedded glTF image");
@@ -76,7 +88,7 @@ std::vector<uint8_t> imageBytes(const fs::path& root, const cgltf_image& source)
     std::string uri(source.uri);
     if (!uri.starts_with("data:")) {
         uri.resize(cgltf_decode_uri(uri.data()));
-        return readFile(relativeFile(root,uri));
+        return root.read(uri);
     }
     const auto mark = uri.find(";base64,");
     if (mark == std::string::npos) throw std::runtime_error("Expected base64 image URI");
@@ -135,7 +147,7 @@ struct Loader {
     StaticScene scene;
     const cgltf_skin* skin{};
     std::vector<SkinTarget>* targets{};
-    fs::path root;
+    Resources root;
     std::map<std::pair<const cgltf_texture*,TextureUse>,int> textures;
     struct Job {
         const cgltf_texture* texture;
@@ -438,10 +450,15 @@ struct Loader {
 } // namespace
 
 static StaticScene loadScene(const fs::path& path,TextureProgress progress,SkinBinding* binding,
-                             std::vector<SkinTarget>* targets=nullptr) {
-    auto bytes = readFile(path);
+                             std::vector<SkinTarget>* targets=nullptr, const AssetSource* source=nullptr) {
     Loader loader;
-    loader.root = fs::absolute(path).parent_path();
+    loader.root.source = source;
+    if (!source) loader.root.root = fs::absolute(path).parent_path();
+    std::vector<uint8_t> bytes;
+    if (source) {
+        const auto data = source->read();
+        bytes.assign(data.begin(), data.end());
+    } else bytes = readFile(path);
     cgltf_options options{};
     options.file.user_data = &loader.root;
     options.file.read = readBuffer;
@@ -509,6 +526,30 @@ StaticScene loadSkinnedGltf(const fs::path& path,SkinBinding& joints,TextureProg
     if(targets)*targets=std::move(unpacked);
     joints=std::move(binding);
     return result;
+}
+
+void assets::registerScenes(AssetManager& manager) {
+    manager.loader<StaticScene>([](const AssetSource& src) {
+        auto scene = loadScene({}, {}, nullptr, nullptr, &src);
+        const auto& m = scene.mesh;
+        size_t size = sizeof(scene) + m.vertices.capacity() * sizeof(Vertex) + m.parts.capacity() * sizeof(DrawRange)
+                    + (m.indices.capacity() + m.lodIndices.capacity()) * sizeof(uint32_t)
+                    + m.materials.capacity() * sizeof(Material) + m.textures.capacity() * sizeof(Texture);
+        for (const auto& tex : m.textures) {
+            size += tex.rgba.capacity();
+            for (const auto& level : tex.levels) size += level.capacity();
+        }
+        return Decoded<StaticScene>{std::move(scene), size};
+    });
+    manager.loader<Texture>([](const AssetSource& src) {
+        Texture result;
+        result.srgb = true;
+        result.name = src.name();
+        const auto data = src.read();
+        decodePixels({data.begin(), data.end()}, result);
+        const auto size = sizeof(result) + result.rgba.capacity();
+        return Decoded<Texture>{std::move(result), size};
+    });
 }
 
 } // namespace be
