@@ -1,3 +1,17 @@
+if(TARGET bEngineEditor)
+    add_test(NAME editor.smoke COMMAND bEngineEditor --smoke-test)
+    set_tests_properties(editor.smoke PROPERTIES TIMEOUT 30
+        ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_RENDER_DRIVER=software")
+endif()
+
+if(TARGET bEngineGuard)
+    add_executable(bEngineLogicTests Logic.cpp)
+    target_link_libraries(bEngineLogicTests PRIVATE bEngine::Logic)
+    bengine_target(bEngineLogicTests)
+    add_dependencies(bEngineLogicTests bEngineGuard)
+    add_test(NAME engine.logic COMMAND bEngineLogicTests "$<TARGET_FILE:bEngineGuard>" "${PROJECT_SOURCE_DIR}/Samples/World/Assets/Town.be")
+endif()
+
 if(TARGET bEngine::SceneAssets)
     add_executable(bEngineSceneAssetTests SceneAssets.cpp)
     target_link_libraries(bEngineSceneAssetTests PRIVATE bEngine::SceneAssets)
@@ -201,10 +215,4 @@ if(BENGINE_GPU_TESTS)
         set_tests_properties(sandbox.dlss sandbox.performance sandbox.capabilities PROPERTIES LABELS "gpu;nvidia" TIMEOUT 90
             ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
     endif()
-endif()
-
-if(TARGET bEngineEditor)
-    add_test(NAME editor.smoke COMMAND bEngineEditor --smoke-test)
-    set_tests_properties(editor.smoke PROPERTIES TIMEOUT 30
-        ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_RENDER_DRIVER=software")
 endif()

@@ -93,17 +93,20 @@ struct State {
     uint64_t next = 1;
     inventory::Item hand;
     std::optional<play::Agent> npc;
+    play::Variables variables;
     bool initial = true;
     std::string write(const ledger::Table& table) const {
         std::ostringstream out;
-        out << std::setprecision(17) << "WALK2 " << position.x << ' ' << position.y << ' ' << position.z << ' '
+        out << std::setprecision(17) << "WALK3 " << position.x << ' ' << position.y << ' ' << position.z << ' '
             << yaw << ' ' << pitch << ' ' << next << ' ' << hand.count
-            << ' ' << std::quoted(npc?npc->save():"") << '\n' << table.text();
+            << ' ' << std::quoted(npc?npc->save():"") << ' ' << variables.size();
+        for(auto& [key,value]:variables) out << ' ' << key << ' ' << value;
+        out << '\n' << table.text();
         return out.str();
     }
 };
 
-int run(bool smoke, const char* capture) {
+int run(bool smoke, const char* capture,fs::path plugin={}) {
     VideoSystem video;
     const auto dir = prefPath("WorldSandbox");
     const auto head = dir / "town.sav";
@@ -141,6 +144,8 @@ int run(bool smoke, const char* capture) {
     std::vector<glm::vec3> previousLights;
     State state;
     Interaction session;
+    play::Logic logic(basePath()/"Assets"/"Town.be",std::move(plugin));
+    if(!logic.poll()) throw std::runtime_error(logic.error());
     if (!smoke) session.sound=std::make_unique<audio::Output>(session.mixer);
     const auto load = [&] {
         if (ledger && ledger->saving()) ledger->finish();
@@ -155,18 +160,29 @@ int run(bool smoke, const char* capture) {
             std::istringstream in(text);
             std::string tag;
             auto& p = next.position;
-            if (!(in >> tag >> p.x >> p.y >> p.z >> next.yaw >> next.pitch >> next.next) || (tag != "WALK1" && tag != "WALK2"))
+            if (!(in >> tag >> p.x >> p.y >> p.z >> next.yaw >> next.pitch >> next.next) || (tag != "WALK1" && tag != "WALK2" && tag != "WALK3"))
                 throw std::runtime_error("Invalid camera save");
-            if (tag=="WALK2") {
+            if (tag=="WALK2" || tag=="WALK3") {
                 std::string guard;
                 int count{};
                 if (!(in>>count>>std::quoted(guard)) || count<0 || count>99) throw std::runtime_error("Invalid inventory");
                 if (count) next.hand={0,count,0,{}};
                 if (!guard.empty()) next.npc=play::Agent::load(guard);
             }
+            if(tag=="WALK3") {
+                size_t entries{};
+                if(!(in>>entries) || entries>1024) throw std::runtime_error("Invalid script save");
+                for(size_t i=0;i<entries;++i) {
+                    std::string key;
+                    double value{};
+                    if(!(in>>key>>value)) throw std::runtime_error("Invalid variable");
+                    next.variables[key]=value;
+                }
+            }
             next.initial = false;
             table = *saved;
         }
+        logic.restore(next.variables);
         session.grip.drop();
         runtime.reset();
         ledger.reset();
@@ -262,8 +278,14 @@ int run(bool smoke, const char* capture) {
             auto at=state.position+glm::dvec3(forward)*1.8;
             if(w.ready(worldChunk(at))) w.spawn(state.next++,at,{"crate",{},{.14f,.4f,.14f},physics::Motion::Free,3});
         }
-        session.update(w,state.position,forward,dt,action,state.hand,state.npc);
+        try {
+            session.update(w,state.position,forward,dt,action,state.hand,state.npc,logic);
+        } catch (const std::runtime_error& e) {
+            if(smoke) throw;
+            status=e.what();
+        }
         if (save && ledger) {
+            state.variables=logic.variables();
             w.save(head, [&](const auto& table) { return state.write(table); });
             status = "Saving";
         }
@@ -302,9 +324,11 @@ int run(bool smoke, const char* capture) {
         }
         if (now - report > std::chrono::milliseconds(250)) {
             report = now;
+            if(!smoke && logic.poll()) status="Logic "+std::to_string(logic.revision());
+            if(!logic.error().empty()) status=logic.error();
             window.setTitle(std::string("bEngine | ") + (walking ? "Walk" : "Fly") + " | Tab  E  F5  F9 | " +
                 std::to_string(w.stats().tiles) + "/" + std::to_string(w.stats().desired) + " tiles | " +
-                std::to_string(w.stats().interiors) + " interiors | bag " + std::to_string(state.hand.count) +
+                std::to_string(w.stats().interiors) + " interiors | score "+std::to_string(int(std::clamp(logic.get("score"),-1e9,1e9)))+" | bag " + std::to_string(state.hand.count) +
                 " | "+session.prompt+" "+status+(session.debug?" | p95 "+std::to_string(int(session.profiler.percentile(.95)))+
                 "ms | "+std::to_string(w.stats().gpuBytes>>20)+" MiB | "+std::to_string(w.physics()->stats().bodies)+" bodies":""));
         }
@@ -313,6 +337,7 @@ int run(bool smoke, const char* capture) {
         auto view = perspectiveView(size, eye, eye + forward, 1.f, .05f, 8000.f, std::chrono::duration<float>(now - began).count());
         view.cameraCut = !frames || previous != w.origin();
         view.solarHour = 8.5f;
+        view.exposureEV=float(std::clamp(logic.get("exposure"),-5.,5.));
         view.environment.enabled = true;
         view.environment.clouds = false;
         view.lights = std::span(draws.lights).first(std::min<size_t>(8, draws.lights.size()));
@@ -343,6 +368,7 @@ int run(bool smoke, const char* capture) {
 
 int main(int argc, char** argv) try {
     if (argc == 1) return run(false, nullptr);
+    if (argc==3 && std::string_view(argv[1])=="--plugin") return run(false,nullptr,fromUtf8(argv[2]));
     if (std::string_view(argv[1]) == "--smoke-test" && argc <= 3) return run(true, argc == 3 ? argv[2] : nullptr);
-    throw std::invalid_argument("Usage: bEngineWorldSandbox [--smoke-test [file.png]]");
+    throw std::invalid_argument("Usage: bEngineWorldSandbox [--smoke-test [file.png] | --plugin path]");
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

@@ -1,5 +1,7 @@
 add_executable(bEngineWorldSandbox main.cpp)
-target_link_libraries(bEngineWorldSandbox PRIVATE bEngine::WorldRenderer bEngine::Gameplay bEngine::Audio SDL3::SDL3)
+target_link_libraries(bEngineWorldSandbox PRIVATE bEngine::WorldRenderer bEngine::Gameplay bEngine::Logic bEngine::Audio SDL3::SDL3)
 add_dependencies(bEngineWorldSandbox bEngineShaders)
 bengine_target(bEngineWorldSandbox)
 install(TARGETS bEngineWorldSandbox RUNTIME DESTINATION .)
+configure_file(Assets/Town.be "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Assets/Town.be" COPYONLY)
+install(FILES Assets/Town.be DESTINATION Assets)
