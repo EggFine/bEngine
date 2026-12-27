@@ -4,6 +4,7 @@
 #include "Modules/Ledger/Ledger.hpp"
 #include "Modules/World/Mesh/Mesh.hpp"
 #include "Scene/EntityPhysics.hpp"
+#include "Runtime/Town.hpp"
 #include <stop_token>
 
 namespace be {
@@ -24,6 +25,7 @@ struct WorldTile {
     std::vector<WorldPage> pages;
     character::Collision collision;
     size_t buildings{}, interiors{};
+    std::shared_ptr<play::District> district;
     size_t bytes() const;
 };
 
@@ -60,6 +62,7 @@ struct WorldOptions {
     size_t uploadBytes = 16u << 20, gpuBytes = 512u << 20;
     double commitMilliseconds = 2; // Soft main-thread limit, checked between uploads.
     WorldMaterials materials;
+    bool interactive = false; // Generate interaction targets, furniture and navigation.
     // Called on the owning thread for new and restored roots. Add visual
     // children, assets, custom shapes or other game-specific components here.
     std::function<void(scene::Registry&, scene::Entity, const WorldObject&)> instantiate;
@@ -102,6 +105,7 @@ public:
     glm::vec3 local(glm::dvec3 absolute) const { return glm::vec3(absolute - origin()); }
     glm::dvec3 absolute(glm::vec3 p) const { return origin() + glm::dvec3(p); }
     scene::Registry& scene();
+    play::Town& town();
     character::Motor& motor();
     std::shared_ptr<physics::World> physics() const;
 

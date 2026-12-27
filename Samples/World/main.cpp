@@ -1,4 +1,5 @@
 #include "Core/Log.hpp"
+#include "Interaction.hpp"
 #include "Platform/Paths.hpp"
 #include "Renderer/Perspective.hpp"
 #include "Renderer/Renderer.hpp"
@@ -90,11 +91,14 @@ struct State {
     glm::dvec3 position = start;
     float yaw = -1.94f, pitch = -.13f;
     uint64_t next = 1;
+    inventory::Item hand;
+    std::optional<play::Agent> npc;
     bool initial = true;
     std::string write(const ledger::Table& table) const {
         std::ostringstream out;
-        out << std::setprecision(17) << "WALK1 " << position.x << ' ' << position.y << ' ' << position.z << ' '
-            << yaw << ' ' << pitch << ' ' << next << '\n' << table.text();
+        out << std::setprecision(17) << "WALK2 " << position.x << ' ' << position.y << ' ' << position.z << ' '
+            << yaw << ' ' << pitch << ' ' << next << ' ' << hand.count
+            << ' ' << std::quoted(npc?npc->save():"") << '\n' << table.text();
         return out.str();
     }
 };
@@ -108,12 +112,14 @@ int run(bool smoke, const char* capture) {
     Window window("bEngine | Streaming town", quick ? Extent{640,360} : Extent{1280,720}, WindowApi::Vulkan);
     WorldOptions options;
     options.seed = seed;
+    options.interactive = true;
     options.viewDistance = smoke ? 100 : 220;
     if (smoke) options.maxTiles = quick ? 1 : 12;
     options.simulationDistance = 96;
     options.interiorDistance = 42;
     options.uploadBytes = 4u << 20;
-    options.instantiate = [](scene::Registry& scene, scene::Entity e, const WorldObject&) {
+    options.instantiate = [](scene::Registry& scene, scene::Entity e, const WorldObject& obj) {
+        if (obj.prefab != "lamp") return;
         scene.emplace<scene::Light>(e, scene::Light{{1,.45f,.12f}, 4, 8});
     };
     const auto base = materials(options.materials);
@@ -134,6 +140,8 @@ int run(bool smoke, const char* capture) {
     std::optional<uint32_t> markers;
     std::vector<glm::vec3> previousLights;
     State state;
+    Interaction session;
+    if (!smoke) session.sound=std::make_unique<audio::Output>(session.mixer);
     const auto load = [&] {
         if (ledger && ledger->saving()) ledger->finish();
         State next;
@@ -147,11 +155,19 @@ int run(bool smoke, const char* capture) {
             std::istringstream in(text);
             std::string tag;
             auto& p = next.position;
-            if (!(in >> tag >> p.x >> p.y >> p.z >> next.yaw >> next.pitch >> next.next) || tag != "WALK1")
+            if (!(in >> tag >> p.x >> p.y >> p.z >> next.yaw >> next.pitch >> next.next) || (tag != "WALK1" && tag != "WALK2"))
                 throw std::runtime_error("Invalid camera save");
+            if (tag=="WALK2") {
+                std::string guard;
+                int count{};
+                if (!(in>>count>>std::quoted(guard)) || count<0 || count>99) throw std::runtime_error("Invalid inventory");
+                if (count) next.hand={0,count,0,{}};
+                if (!guard.empty()) next.npc=play::Agent::load(guard);
+            }
             next.initial = false;
             table = *saved;
         }
+        session.grip.drop();
         runtime.reset();
         ledger.reset();
         if (!smoke) ledger = std::make_unique<ledger::Ledger>(dir, table, std::vector{head});
@@ -172,6 +188,7 @@ int run(bool smoke, const char* capture) {
         last = now;
         if (smoke && now - began > std::chrono::seconds(100)) throw std::runtime_error("Town smoke test timed out");
         SDL_Event event;
+        SDL_Keycode action{};
         bool jump = false, toggle = false, place = false, save = false;
         while (window.pollEvent(event)) {
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return 0;
@@ -180,17 +197,19 @@ int run(bool smoke, const char* capture) {
                 state.pitch = std::clamp(state.pitch - event.motion.yrel * .004f, -1.5f, 1.5f);
             }
             if (event.type != SDL_EVENT_KEY_DOWN || event.key.repeat || smoke) continue;
+            action=event.key.key;
             switch (event.key.key) {
             case SDLK_ESCAPE: return 0;
             case SDLK_TAB: toggle = true; break;
             case SDLK_SPACE: jump = true; break;
             case SDLK_E: place = true; break;
+            case SDLK_F3: session.debug=!session.debug; break;
+            case SDLK_F6: writeFileReplacing(dir/"frames.csv",session.profiler.csv()); status="frames.csv"; break;
             case SDLK_F5: save = true; break;
             case SDLK_F9: load(); walking = false; break;
             case SDLK_HOME: {
-                const auto next = state.next;
-                state = {};
-                state.next = next;
+                state.position=start;
+                state.initial=true;
                 walking = false;
                 break;
             }
@@ -239,6 +258,11 @@ int run(bool smoke, const char* capture) {
                 if (w.ready(worldChunk(pt))) w.spawn(state.next++, pt, {"lamp", {}, {.14f,.4f,.14f}, physics::Motion::Fixed});
             }
         }
+        if (action==SDLK_G) {
+            auto at=state.position+glm::dvec3(forward)*1.8;
+            if(w.ready(worldChunk(at))) w.spawn(state.next++,at,{"crate",{},{.14f,.4f,.14f},physics::Motion::Free,3});
+        }
+        session.update(w,state.position,forward,dt,action,state.hand,state.npc);
         if (save && ledger) {
             w.save(head, [&](const auto& table) { return state.write(table); });
             status = "Saving";
@@ -251,6 +275,14 @@ int run(bool smoke, const char* capture) {
         w.scene().gather(draws);
         std::vector<glm::vec3> lights;
         for (const auto& light : draws.lights) lights.emplace_back(light.positionRadius);
+        w.scene().each<WorldObject>([&](scene::Entity e,const WorldObject& o) {
+            if (o.prefab=="crate") lights.push_back(w.scene().local(e).position);
+        });
+        if (state.npc && w.ready(worldChunk(state.npc->feet))) {
+            auto p=w.local(state.npc->feet);
+            lights.push_back(p+glm::vec3(0,.4f,0));
+            lights.push_back(p+glm::vec3(0,1.2f,0));
+        }
         if (lights != previousLights) {
             if (markers) renderer.removeChunk(*markers);
             markers.reset();
@@ -272,7 +304,9 @@ int run(bool smoke, const char* capture) {
             report = now;
             window.setTitle(std::string("bEngine | ") + (walking ? "Walk" : "Fly") + " | Tab  E  F5  F9 | " +
                 std::to_string(w.stats().tiles) + "/" + std::to_string(w.stats().desired) + " tiles | " +
-                std::to_string(w.stats().interiors) + " interiors | " + status);
+                std::to_string(w.stats().interiors) + " interiors | bag " + std::to_string(state.hand.count) +
+                " | "+session.prompt+" "+status+(session.debug?" | p95 "+std::to_string(int(session.profiler.percentile(.95)))+
+                "ms | "+std::to_string(w.stats().gpuBytes>>20)+" MiB | "+std::to_string(w.physics()->stats().bodies)+" bodies":""));
         }
         const auto size = window.pixelSize();
         if (window.isMinimized() || size.width <= 0 || size.height <= 0) { SDL_Delay(16); continue; }
@@ -282,7 +316,11 @@ int run(bool smoke, const char* capture) {
         view.environment.enabled = true;
         view.environment.clouds = false;
         view.lights = std::span(draws.lights).first(std::min<size_t>(8, draws.lights.size()));
+        const auto rendered=Clock::now();
         if (!renderer.draw(view, smoke && frames == 2 ? capture : nullptr)) continue;
+        const auto ms=[](auto duration){return std::chrono::duration<double,std::milli>(duration).count();};
+        session.profiler.record({ms(Clock::now()-now),ms(rendered-now),ms(Clock::now()-rendered),
+            w.stats().commitMilliseconds,w.stats().tiles,w.stats().queued,w.stats().gpuBytes,w.physics()->stats().bodies});
         ++frames;
         // Exercise changes while previous draws are in flight. The quick
         // test adds a lamp, then reloads the starting tile without a save.

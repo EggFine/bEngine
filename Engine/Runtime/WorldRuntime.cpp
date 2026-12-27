@@ -43,6 +43,7 @@ class Worker {
     std::mutex lock_;
     std::condition_variable_any wake_;
     std::optional<WorldRequest> job_;
+    play::Changes changes_;
     std::optional<Product> result_;
     std::stop_source cancel_;
     std::jthread thread_;
@@ -54,12 +55,13 @@ public:
             Product done;
             done.request = *job_;
             job_.reset();
+            auto changes = std::move(changes_);
             const auto stop = cancel_.get_token();
             guard.unlock();
             try {
                 if (!stop.stop_requested()) {
                     if (options.generate) done.tile = options.generate(done.request, stop);
-                    else done.tile = builder.build(done.request, stop);
+                    else done.tile = builder.build(done.request, stop, changes);
                 }
             } catch (const std::exception& e) {
                 done.error = e.what();
@@ -76,10 +78,11 @@ public:
         wake_.notify_one();
     }
     // start, cancel and take are only called by the owning thread.
-    void start(WorldRequest req) {
+    void start(WorldRequest req, play::Changes changes) {
         std::lock_guard guard(lock_);
         cancel_ = std::stop_source{};
         job_ = req;
+        changes_ = std::move(changes);
         wake_.notify_one();
     }
     bool cancel() { return cancel_.request_stop(); }
@@ -100,6 +103,8 @@ struct WorldRuntime::Impl {
     std::shared_ptr<physics::World> physical = std::make_shared<physics::World>();
     character::Motor motor{physical};
     world::Objects objects;
+    play::Town town;
+    world::Chunks rebuilding;
     WorldStats stats;
     std::map<Tile, Resident, Order> resident;
     struct Rejection { WorldRequest request; std::optional<size_t> required; };
@@ -116,7 +121,7 @@ struct WorldRuntime::Impl {
     Worker worker; // Destroy/join first, while all the options are still alive.
 
     Impl(WorldOptions o, WorldDisplay* display_, ledger::Ledger* ledger_)
-        : options(std::move(o)), display(display_), ledger(ledger_), objects(physical, options, ledger), worker(options) {
+        : options(std::move(o)), display(display_), ledger(ledger_), objects(physical, options, ledger), town(ledger), worker(options) {
         if (ledger && ledger->origin() != worldOrigin(options.seed)) throw std::invalid_argument("Incompatible world save");
         if (!options.commitsPerFrame || !options.uploadBytes || !options.gpuBytes ||
             !(options.originDistance >= world::ChunkMetres && std::isfinite(options.originDistance)) ||
@@ -131,12 +136,15 @@ struct WorldRuntime::Impl {
     }
     bool missing(const WorldRequest& r) const {
         const auto it = resident.find(r.tile);
-        return (it == resident.end() || it->second.request != r) && !rejected.contains(r.tile);
+        return (it == resident.end() || it->second.request != r ||
+                (r.interiors && rebuilding.contains(r.tile.origin()))) && !rejected.contains(r.tile);
     }
     void remove(Tile key) {
         auto it = resident.find(key);
         auto& old = it->second;
         if (old.region) {
+            town.retire(key.origin());
+            rebuilding.erase(key.origin());
             active.erase(key.origin());
             motor.unload(old.region);
         }
@@ -201,6 +209,15 @@ struct WorldRuntime::Impl {
         for (auto& [key, tile] : resident) tile.place(origin);
         ++stats.originShifts;
     }
+    void invalidate() {
+        for (const auto c : town.changed()) {
+            const Tile tile{0,c.x,c.z};
+            if (running && running->tile == tile && worker.cancel()) ++stats.cancelled;
+            if (pending && pending->request.tile == tile) { pending.reset(); ++stats.cancelled; }
+            rejected.erase(tile);
+            if (active.contains(c)) rebuilding.insert(c);
+        }
+    }
     void schedule() {
         stats.queued = 0;
         for (const auto& r : plan) {
@@ -208,8 +225,14 @@ struct WorldRuntime::Impl {
             ++stats.queued;
             if (!running && (!pending || pending->request != r)) {
                 if (ledger && r.collision) ledger->prefetch(r.tile.origin());
+                play::Changes changes;
+                if (options.interactive && r.interiors) {
+                    if (ledger && !ledger->ready(r.tile.origin())) continue;
+                    try { changes = town.snapshot(r.tile.origin()); }
+                    catch (const std::exception& e) { reject(r,e.what()); continue; }
+                }
                 running = r;
-                worker.start(r);
+                worker.start(r,std::move(changes));
             }
         }
     }
@@ -273,6 +296,7 @@ struct WorldRuntime::Impl {
         }
         if (resident.contains(tile)) remove(tile);
         if (r.region) active.insert(chunk);
+        if (p.tile.district) town.publish(std::move(p.tile.district));
         stats.gpuBytes += r.bytes;
         stats.buildings += r.buildings;
         stats.interiors += r.interiors;
@@ -352,6 +376,7 @@ void WorldRuntime::update(glm::dvec3 p, double dt, const character::Drive* input
     ++m.tick;
     m.rebase(p, focus);
     if (m.ledger) m.ledger->follow(focus);
+    m.invalidate();
     m.commit();
     if (ready(focus)) {
         m.objects.scene.animate(dt);
@@ -362,7 +387,7 @@ void WorldRuntime::update(glm::dvec3 p, double dt, const character::Drive* input
 }
 bool WorldRuntime::ready(world::ChunkPos chunk) const { return impl_->active.contains(chunk); }
 bool WorldRuntime::settled() const {
-    return impl_->started && !impl_->stats.queued && !impl_->pending && !impl_->running;
+    return impl_->started && !impl_->town.pending() && !impl_->stats.queued && !impl_->pending && !impl_->running;
 }
 void WorldRuntime::retry() {
     impl_->rejected.clear();
@@ -373,6 +398,7 @@ void WorldRuntime::retry() {
 const WorldStats& WorldRuntime::stats() const { return impl_->stats; }
 glm::dvec3 WorldRuntime::origin() const { return impl_->origin; }
 scene::Registry& WorldRuntime::scene() { return impl_->objects.scene; }
+play::Town& WorldRuntime::town() { return impl_->town; }
 character::Motor& WorldRuntime::motor() { return impl_->motor; }
 std::shared_ptr<physics::World> WorldRuntime::physics() const { return impl_->physical; }
 scene::Entity WorldRuntime::spawn(scene::PersistentId id, glm::dvec3 p, WorldObject obj) {

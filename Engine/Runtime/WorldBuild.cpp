@@ -1,4 +1,5 @@
 #include "Runtime/WorldBuild.hpp"
+#include "Runtime/District.hpp"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -70,18 +71,21 @@ struct Houses {
     struct House { kit::Frame frame; std::vector<kit::Instance> pieces; };
     std::vector<House> houses;
 
-    void add(const mesh::Placement& plot, bool inside, WorldTile& result) {
+    void add(const mesh::Placement& plot, bool inside, WorldTile& result, const play::Changes& changes) {
         if (plot.plot.building == BuildingType::None) return;
         const auto req = request(plot.plot);
         if (req) {
-            const auto b = building::generate(*req);
+            auto b = building::generate(*req);
             if (!b.empty()) {
-                auto pieces = kit::assemble(library, b, {.shell = !inside});
-                // Walkthrough default: hinged leaves stand open. Drawing and
-                // collision below use the very same transforms.
-                if (inside) for (auto& piece : pieces)
-                    if (piece.swing != 0) piece.turn = kit::turned(piece.turn, {std::cos(piece.swing), std::sin(piece.swing)});
-                houses.push_back({{plot.corner, plot.turn}, std::move(pieces)});
+                auto corner = plot.corner;
+                corner.y += kit::metres(kit::plinth(b));
+                const kit::Frame frame{corner,plot.turn};
+                // The kit authors hinged leaves open. Only shut leaves
+                // receive the closing rotation, before cooking collision.
+                auto pieces = inside && result.district
+                    ? play::populate(*result.district,changes,library,b,frame)
+                    : kit::assemble(library,b,{.shell = !inside});
+                houses.push_back({frame,std::move(pieces)});
                 ++result.buildings;
                 result.interiors += inside;
                 return;
@@ -96,8 +100,8 @@ struct Houses {
 
 } // namespace
 
-TileBuilder::TileBuilder(const WorldOptions& o) : seed_(o.seed), materials_(o.materials), pageBytes_(o.uploadBytes) {}
-WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop) {
+TileBuilder::TileBuilder(const WorldOptions& o) : seed_(o.seed), materials_(o.materials), pageBytes_(o.uploadBytes), interactive_(o.interactive) {}
+WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop, const play::Changes& changes) {
     if (req.tile.level < 0 || req.tile.level >= mesh::Levels) throw std::invalid_argument("Unknown tile level");
     const auto c = req.tile.origin();
     if (!generator_ || std::abs(int64_t(c.x) - base_.x) > 256 || std::abs(int64_t(c.z) - base_.z) > 256) {
@@ -110,6 +114,11 @@ WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop) {
     auto terrain = mesher_->build(req.tile);
     if (stop.stop_requested()) return {};
     WorldTile result;
+    if (interactive_ && req.collision) {
+        result.district = std::make_shared<play::District>();
+        result.district->chunk = c;
+        play::streets(*result.district,terrain);
+    }
     std::vector<glm::vec3> points;
     std::vector<uint32_t> solid;
     std::vector<character::CollisionModel> models;
@@ -145,7 +154,7 @@ WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop) {
     Houses block;
     for (const auto& plot : terrain.plots) {
         if (stop.stop_requested()) return {};
-        block.add(plot, req.interiors, result);
+        block.add(plot, req.interiors, result, changes);
     }
     // Shared kit geometry, one placement per occurrence, including collision.
     const auto& shapes = block.library.shapes();

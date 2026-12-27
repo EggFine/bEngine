@@ -6,12 +6,13 @@ namespace be::world {
 class TileBuilder {
 public:
     explicit TileBuilder(const WorldOptions&);
-    WorldTile build(WorldRequest, std::stop_token = {});
+    WorldTile build(WorldRequest, std::stop_token = {}, const play::Changes& = {});
 
 private:
     uint64_t seed_;
     WorldMaterials materials_;
     size_t pageBytes_;
+    bool interactive_;
     ChunkPos base_{};
     std::unique_ptr<Generator> generator_;
     std::unique_ptr<mesh::Mesher> mesher_;
