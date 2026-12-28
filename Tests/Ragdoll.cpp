@@ -166,6 +166,48 @@ void testWallClearance(){
     check(height>.015f,"wrists and ankles stay clear under compression",height);
     check(open<1e-4f,"limbs stay connected through the fall",open);
 }
+// On a grazing chest impact a convex hull can be paired with the bottom
+// of a thick slab. An inverted normal used to drive the chest down and
+// flip the attached head upwards for one step despite a small velocity.
+void testSlabContact(){
+    const auto body=person();
+    const auto& chest=body->limbs()[Human::Chest].shape;
+    const auto centre=.5f*(chest.low()+chest.high());
+    float fastest=0,low=9;
+    bool contact=false,inverted=false;
+    for(int sample:{20,281,600}){
+        World w({.threads=0,.bodies=256});
+        const auto floor=block(w,{-20,-1,-20},{20,0,20});
+        const auto start=reaching(*body,{0,.002f+.0015f*27,0});
+        Ragdoll r(w,body,start,start,float(frame));
+        r.strike(Human::Chest,{-.6f+.001f*float(sample-600),0,60},on(start[Human::Chest],centre));
+        r.release(.12f,Human::slump(Human::Chest,23));
+        w.setTracing(true);
+        Poses last=start;
+        for(int i=0;i<120;++i){
+            w.update(frame);
+            Poses p;
+            r.pose(start,p);
+            for(size_t k=0;k<N;++k){
+                const auto& s=body->limbs()[k].shape;
+                const auto m=.5f*(s.low()+s.high());
+                fastest=std::max(fastest,glm::distance(on(p[k],m),on(last[k],m))/float(frame));
+            }
+            last=p;
+            for(const auto& step:w.traces())for(const auto& c:step.contacts){
+                if(c.a!=floor&&c.b!=floor)continue;
+                const auto id=c.a==floor?c.b:c.a;
+                if(r.limb(id)!=Human::Chest)continue;
+                contact=true;
+                if((c.a==floor?c.normal.y:-c.normal.y)<0)inverted=true;
+                const auto b=w.get(id);
+                low=std::min(low,(b.position+b.rotation*centre).y);
+            }
+        }
+    }
+    check(contact&&!inverted&&low>0,"the chest lands on the top face of a thick slab",low);
+    check(fastest<9,"a grazing impact does not launch a joint",fastest);
+}
 void testFalls(){
     const auto body=person();
     struct Case {const char* name;std::function<void(World&)> scene;Poses from;int limb;glm::vec3 blow;float floor;};
@@ -796,7 +838,7 @@ int main(int argc,char** argv){
     if(argc>1&&std::string_view(argv[1])=="--bench-get-up"){benchGetUp();return 0;}
     if(argc>1&&std::string_view(argv[1])=="--bench"){bench();return 0;}
     if(argc>2&&std::string_view(argv[1])=="--trace")trace=open(argv[2]);
-    testFalls();testWallClearance();testMany();testBlows();testRecovery();testGetUp();testImpactDuringGetUp();testAssistedRise();testMovingStance();testPacked();testHeap();
+    testFalls();testWallClearance();testSlabContact();testMany();testBlows();testRecovery();testGetUp();testImpactDuringGetUp();testAssistedRise();testMovingStance();testPacked();testHeap();
     if(trace)std::fclose(trace);
     std::printf("%s\n",fails?"FAILED":"All ragdoll tests passed");
     return fails!=0;

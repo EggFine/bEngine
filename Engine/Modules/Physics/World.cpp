@@ -459,6 +459,27 @@ struct World::Impl final : Scene,JPH::ContactListener {
         if(friction)s->factors|=ContactFriction;
     }
 
+    // Near a coplanar hull/box contact the support faces can be clipped
+    // against the far side of the box. The reported depth is still small,
+    // but the position solver uses the distance between the two points.
+    // Only reject an inverted convex pair when that distance also exceeds
+    // both the reported depth and an upper bound on the translation needed
+    // to separate their world bounds. Compound centres need not be inside.
+    static bool inverted(const JPH::Body& a,const JPH::Body& b,const JPH::ContactManifold& m){
+        if(m.mRelativeContactPointsOn1.empty()||m.mRelativeContactPointsOn2.empty())return false;
+        const auto delta=m.mRelativeContactPointsOn1[0]-m.mRelativeContactPointsOn2[0];
+        const float depth=delta.Dot(m.mWorldSpaceNormal);
+        constexpr float margin=.025f; // Also allow for speculative contacts and face clipping.
+        if(depth<=std::max(0.f,m.mPenetrationDepth)+margin)return false;
+        if(a.GetShape()->GetType()!=JPH::EShapeType::Convex||b.GetShape()->GetType()!=JPH::EShapeType::Convex)return false;
+        const auto centres=JPH::Vec3(b.GetCenterOfMassPosition()-a.GetCenterOfMassPosition());
+        if(centres.Dot(m.mWorldSpaceNormal)>=0)return false;
+        const auto& x=a.GetWorldSpaceBounds();
+        const auto& y=b.GetWorldSpaceBounds();
+        const float bound=JPH::Vec3::sMin(x.mMax-y.mMin,y.mMax-x.mMin).ReduceMin();
+        return depth>bound+margin;
+    }
+
     // Called from worker threads. Jolt can create a manifold up to 2 cm
     // before the shapes touch. Revisit only these speculative pairs until
     // they can close the gap in this step. A near miss simply expires.
@@ -466,6 +487,10 @@ struct World::Impl final : Scene,JPH::ContactListener {
         // Let a walker pass loose props pinched against a wall.
         if((a.GetObjectLayer()==layer::walker||b.GetObjectLayer()==layer::walker)&&m.mPenetrationDepth>.07f)settings.mIsSensor=true;
         if(settings.mIsSensor)return;
+        if(inverted(a,b,m)){
+            settings.mIsSensor=true;
+            return;
+        }
         const JPH::SubShapeIDPair pair(a.GetID(),m.mSubShapeID1,b.GetID(),m.mSubShapeID2);
         const bool quiet=persisted&&!std::binary_search(approaching.begin(),approaching.end(),pair);
         const bool track=trace||!tenants.empty();
