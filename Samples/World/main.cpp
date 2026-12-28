@@ -1,5 +1,7 @@
 #include "Core/Log.hpp"
+#include "Autoplay.hpp"
 #include "Interaction.hpp"
+#include "Palette.hpp"
 #include "Remote.hpp"
 #include "Runtime/PrefabView.hpp"
 #include "Platform/Paths.hpp"
@@ -25,43 +27,10 @@ constexpr uint64_t seed = 20261221;
 constexpr glm::dvec3 start{-83 * 64. + 60, 0, -21 * 64. - 61};
 
 Mesh materials(WorldMaterials& slots) {
-    Mesh mesh;
-    const auto add = [&](glm::vec3 color) {
-        Material m;
-        m.base = {color, 1};
-        m.metallic = 0;
-        m.doubleSided = true;
-        mesh.materials.push_back(m);
-        return uint32_t(mesh.materials.size() - 1);
-    };
-    using S = world::mesh::Surface;
-    using B = building::kit::Surface;
-    slots.ground.fill(add({.32f,.35f,.30f}));
-    for (auto s : {S::Grass, S::Field, S::Orchard, S::Jungle, S::Paddy}) slots.ground[size_t(s)] = add({.21f,.35f,.14f});
-    slots.ground[size_t(S::Asphalt)] = add({.1f,.11f,.12f});
-    slots.ground[size_t(S::Lane)] = add({.23f,.22f,.2f});
-    slots.ground[size_t(S::Water)] = add({.04f,.21f,.25f});
-    slots.buildings.fill(add({.68f,.62f,.51f}));
-    slots.buildings[size_t(B::Plinth)] = add({.32f,.31f,.28f});
-    slots.buildings[size_t(B::Concrete)] = add({.48f,.46f,.43f});
-    slots.buildings[size_t(B::Roof)] = add({.34f,.19f,.12f});
-    const auto metal = add({.12f,.16f,.18f});
-    for (auto s : {B::WindowFrame, B::Railing, B::Grille, B::Steel, B::DoorSteel, B::Handrail})
-        slots.buildings[size_t(s)] = metal;
-    slots.buildings[size_t(B::Shutter)] = add({.21f,.32f,.31f});
-    slots.buildings[size_t(B::Awning)] = add({.69f,.19f,.09f});
-    slots.buildings[size_t(B::Creeper)] = add({.18f,.34f,.11f});
-    slots.buildings[size_t(B::Rubber)] = add({.04f,.04f,.04f});
-    slots.buildings[size_t(B::Stain)] = add({.21f,.16f,.13f});
-    mesh.materials.back().alpha = AlphaMode::Blend;
-    slots.buildings[size_t(B::Pane)] = add({.09f,.16f,.2f});
-    slots.buildings[size_t(B::DoorWood)] = add({.40f,.21f,.09f});
-    slots.buildings[size_t(B::Glass)] = add({.5f,.8f,.95f});
-    mesh.materials.back().base.a = .24f;
-    mesh.materials.back().alpha = AlphaMode::Blend;
+    auto mesh=town::palette(slots);
     // The base scene contains the reusable beacon. Only its placed copies
     // appear. Terrain and buildings arrive exclusively via WorldRenderer.
-    const auto marker = add({1,.42f,.05f});
+    const auto marker = town::addMaterial(mesh,{1,.42f,.05f});
     mesh.materials.back().emissive = {3,1,.1f};
     for (const int y : {-1,1}) for (const int z : {-1,1}) for (const int x : {-1,1}) {
         const glm::vec3 n{float(x),float(y),float(z)};
@@ -71,7 +40,7 @@ Mesh materials(WorldMaterials& slots) {
     mesh.parts.push_back({0, uint32_t(mesh.indices.size()), false, marker});
     mesh.parts[0].variant = 1;
     // Sky is outside all streamed geometry in the floating coordinate frame.
-    const auto sky = add({.52f,.71f,.95f});
+    const auto sky = town::addMaterial(mesh,{.52f,.71f,.95f});
     mesh.materials.back().environment = true;
     const auto corners = uint32_t(mesh.vertices.size());
     const auto first = uint32_t(mesh.indices.size());
@@ -108,7 +77,7 @@ struct State {
     }
 };
 
-int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},unsigned short port=0,fs::path prefab={}) {
+int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},unsigned short port=0,fs::path prefab={},bool ai=false) {
     VideoSystem video;
     const auto dir = prefPath("WorldSandbox");
     const auto head = dir / "town.sav";
@@ -116,7 +85,8 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
     const bool online=!ip.empty();
     const bool quick = smoke && !capture && !online;
     Remote remote;
-    Window window("bEngine | Streaming town", quick ? Extent{640,360} : Extent{1280,720}, WindowApi::Vulkan);
+    Window window("bEngine | Streaming town", ai ? (smoke ? Extent{640,480} : Extent{960,720}) :
+                  quick ? Extent{640,360} : Extent{1280,720}, WindowApi::Vulkan);
     WorldOptions options;
     options.seed = seed;
     options.interactive = true;
@@ -143,6 +113,11 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
     ValidationLog validation;
     Renderer renderer(window, *log, validation, config, base);
     WorldRenderer display(renderer);
+    if (ai) {
+        int result=town::autoplay(window,renderer,display,options.materials,smoke,capture);
+        if (validation.errors.load()) throw std::runtime_error("Vulkan validation error");
+        return result;
+    }
     if(quick) prefab=basePath()/"Assets"/"Lantern.beprefab";
     std::unique_ptr<AssetManager> library;
     AssetHandle<play::Prefab> model;
@@ -393,14 +368,7 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
             item.effect.w=-1;
             hud.push_back(item);
         };
-        if(!smoke || quick) {
-            auto x=size.width*.5f,y=size.height*.5f;
-            glm::vec4 tint=session.prompt.empty()?glm::vec4(.95f):glm::vec4(.15f,1,.76f,1);
-            for (float q:{-9.f,3.f}) {
-                rect(x+q,y-1,6,2,tint);
-                rect(x-1,y+q,2,6,tint);
-            }
-        }
+        if(!smoke || quick) town::crosshair(size,!session.prompt.empty(),rect);
         if(session.debug) {
             rect(15,15,250,86,{0,.02f,.04f,.76f});
             auto& profile=session.profiler;
@@ -441,6 +409,9 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
 
 int main(int argc, char** argv) try {
     if (argc == 1) return run(false, nullptr);
+    if (argc==2 && std::string_view(argv[1])=="--ai-playtest") return run(false,nullptr,{},{},0,{},true);
+    if (argc<=3 && std::string_view(argv[1])=="--ai-smoke-test")
+        return run(true,argc==3?argv[2]:nullptr,{},{},0,{},true);
     if (argc==4 && (std::string_view(argv[1])=="--connect" || std::string_view(argv[1])=="--connect-test")) {
         auto port=std::stoi(argv[3]);
         if(port<1 || port>65535) throw std::invalid_argument("Invalid port");
@@ -449,5 +420,5 @@ int main(int argc, char** argv) try {
     if (argc==3 && std::string_view(argv[1])=="--prefab") return run(false,nullptr,{},{},0,fromUtf8(argv[2]));
     if (argc==3 && std::string_view(argv[1])=="--plugin") return run(false,nullptr,fromUtf8(argv[2]));
     if (std::string_view(argv[1]) == "--smoke-test" && argc <= 3) return run(true, argc == 3 ? argv[2] : nullptr);
-    throw std::invalid_argument("Usage: bEngineWorldSandbox [--smoke-test [file.png] | --plugin path | --prefab file | --connect IPv4 port]");
+    throw std::invalid_argument("Usage: bEngineWorldSandbox [--smoke-test [file.png] | --ai-playtest | --ai-smoke-test [file.png] | --plugin path | --prefab file | --connect IPv4 port]");
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

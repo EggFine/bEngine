@@ -2,7 +2,7 @@
 #include "Audio/Impact.hpp"
 #include "Audio/Output.hpp"
 #include "Runtime/Actors.hpp"
-#include "Runtime/Playtest.hpp"
+#include "Runtime/PlayerControl.hpp"
 #include <SDL3/SDL.h>
 
 namespace {
@@ -21,8 +21,7 @@ struct Interaction {
         using namespace play;
         auto& t=w.town();
         const auto eye=w.local(camera);
-        const auto hit=w.physics()->cast(eye,eye+forward*3.f,0,physics::SeeObstacles);
-        auto id=t.select(camera,forward,std::min(3.,3.*hit.fraction+.18));
+        auto id=pick(w,camera,forward);
         prompt.clear();
         if (key==SDLK_Q) {
             if (grip.holding()) grip.drop();
