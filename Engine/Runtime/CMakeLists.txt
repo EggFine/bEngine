@@ -103,7 +103,8 @@ if(PROJECT_IS_TOP_LEVEL AND TARGET bEngineSession)
     bengine_target(bEngineDestruction)
     install(TARGETS bEngineDestruction RUNTIME DESTINATION .)
     install(FILES "${PROJECT_SOURCE_DIR}/Docs/Destruction.md" "${PROJECT_SOURCE_DIR}/Docs/Physics.md"
-                  "${PROJECT_SOURCE_DIR}/Docs/PhysicsRoadmap.md" DESTINATION Docs)
+                  "${PROJECT_SOURCE_DIR}/Docs/PhysicsRoadmap.md" "${PROJECT_SOURCE_DIR}/Docs/PhysicsTelemetry.md"
+                  DESTINATION Docs)
     add_executable(bEngineBenchmark ../../Tools/Benchmark.cpp)
     target_link_libraries(bEngineBenchmark PRIVATE bEngine::Session)
     bengine_target(bEngineBenchmark)

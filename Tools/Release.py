@@ -68,6 +68,9 @@ def tool(folder, name):
 
 
 def smoke(folder, gpu):
+    for guide in ("Physics", "PhysicsTelemetry", "Destruction", "PhysicsRoadmap"):
+        if not (folder / "Docs" / (guide + ".md")).is_file():
+            raise ValueError(f"Missing installed guide {guide}.md")
     env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIO_DRIVER="dummy")
     for app, args in (("bEngineEditor", ["--smoke-test"]),
                       ("bEngineBenchmark", ["--quick"]),
