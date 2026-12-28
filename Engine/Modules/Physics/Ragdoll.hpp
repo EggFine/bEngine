@@ -90,6 +90,12 @@ public:
     void strike(int limb,glm::vec3 impulse,glm::vec3 at,float daze=1);
     // Lets go of the animation over this time. After that each joint gives way in its own.
     void release(float seconds=.15f,std::span<const Give> ={});
+    // Wake a released figure and ease back to a nearby animation without replacing its bodies.
+    // Pick a clear target. Keep existing contacts until the animation takes over.
+    // Positive seconds. Short requests may be extended to respect limb speed limits.
+    // Returns false if already following. Keep calling follow() for a moving target.
+    bool recover(std::span<const Pose> animation,float seconds=.65f);
+    bool recovering() const; // Regaining control. After this, idle() reports when all sway is gone.
     void rest();                        // Stops where it is and falls asleep.
     bool released() const;
     bool idle() const;    // Follows, and has got over every blow: no different from the animation any more.

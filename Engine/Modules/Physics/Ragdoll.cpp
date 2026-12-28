@@ -178,6 +178,7 @@ constexpr float HandOver=.12f;          // Seconds from the animation to the fal
 constexpr float Down=.55f,Flat=2.8f;    // Seconds after the release between which limbs unfold.
 constexpr float Slide=1.5f;             // How fast at most, in radians a second.
 constexpr float Long=10;                // Seconds that one who starts asleep counts as having lain there.
+constexpr float MaxSpeed=14,MaxSpin=22; // Limits of a limb, in m/s and radians/s.
 }
 struct Ragdoll::Impl final : Tenant {
     struct Part {
@@ -199,6 +200,14 @@ struct Ragdoll::Impl final : Tenant {
     float letting=0;            // Seconds over which it lets go.
     float age=0,calm=0,slept=0; // Seconds since released, since it nearly stopped, and since it came to rest.
     float spent=0;              // The clock of the joints. Once it has come to rest they are limp for good, whatever wakes it.
+    struct Rise {
+        glm::quat local; // Initial rotation relative to the parent.
+        Pose driven;     // Spring target at the last step.
+    };
+    std::vector<Rise> rising;
+    glm::vec3 riseOrigin{};
+    float elapsed=0,duration=0;
+    bool relaxed=false;
 
     Impl(World& w,std::shared_ptr<const Anatomy> a,std::span<const Pose> now,std::span<const Pose> before,float seconds,uint64_t tag)
         :world(w),scene(Access::scene(w)),made(std::move(a)),about(*made->impl){
@@ -222,7 +231,7 @@ struct Ragdoll::Impl final : Tenant {
                 p.id=world.add(b);p.body=Access::body(p.id);
                 auto& api=scene.system.GetBodyInterface();
                 api.SetCollisionGroup(p.body,JPH::CollisionGroup(about.kin,0x80000000u|parts[0].body.GetIndex(),JPH::uint32(i)));
-                api.SetMaxLinearVelocity(p.body,14);api.SetMaxAngularVelocity(p.body,22);
+                api.SetMaxLinearVelocity(p.body,MaxSpeed);api.SetMaxAngularVelocity(p.body,MaxSpin);
                 // A thin rod spins about itself at a touch, which the joints then have to stop.
                 auto* motion=body(p).GetMotionProperties();
                 const auto ease=motion->GetInverseInertiaDiagonal();
@@ -290,7 +299,7 @@ struct Ragdoll::Impl final : Tenant {
             parts[i].give=give[i];
             if(give[i].hold<.15f)parts[i].daze=1; // Not even the animation holds it.
         }
-        loose=true;letting=std::max(seconds,0.f);age=calm=slept=spent=0;
+        loose=true;relaxed=false;letting=std::max(seconds,0.f);age=calm=slept=spent=0;
         // An arm that reached through a wall would stay in it for good.
         const auto from=on(now(body(parts[0])),about.centres[0]);
         for(size_t i=1;i<parts.size();++i)
@@ -298,6 +307,61 @@ struct Ragdoll::Impl final : Tenant {
         relayer(layer::limb);
         asleep=!body(parts[0]).IsActive();
         if(asleep){age=std::max(letting,Long);spent=Flat;}
+    }
+    bool recover(std::span<const Pose> target,float seconds){
+        if(!loose)return false;
+        need(seconds>0&&std::isfinite(seconds)&&target.size()>=parts.size(),"Invalid recovery");
+        // Check the whole pose before waking anyone or changing a joint.
+        for(size_t i=0;i<parts.size();++i){
+            const auto length=glm::length(target[i].rotation);
+            need(finite(target[i].position)&&length>1e-6f&&std::isfinite(length),"Invalid recovery pose");
+        }
+        rising.resize(parts.size());
+        riseOrigin=on(now(body(parts[0])),about.limbs[0].at);
+        elapsed=0;duration=seconds;
+        for(size_t i=0;i<parts.size();++i){
+            auto& p=parts[i];
+            const auto& l=about.limbs[i];
+            const auto at=now(body(p));
+            rising[i]={i?glm::conjugate(rising[size_t(l.parent)].driven.rotation)*at.rotation:at.rotation,at};
+            p.goal=p.last=p.now={target[i].position,glm::normalize(target[i].rotation)};
+            // The peak speed of smoothstep is 1.5 times its mean. Give even a
+            // very short request enough time to cover the distance and turn.
+            const auto c=about.centres[i];
+            const float distance=glm::distance(on(at,c),on(p.now,c));
+            const float angle=glm::length(turning(p.now.rotation*glm::conjugate(at.rotation)));
+            duration=std::max(duration,1.5f*std::max(distance/MaxSpeed,angle/MaxSpin));
+            // Limbs temporarily hidden behind a wall stay non-colliding until
+            // the animation takes over. release() checks the wall anew.
+            p.through=false;p.daze=0;p.give={};
+            if(p.joint){
+                p.joint->SetSwingMotorState(JPH::EMotorState::Off);
+                // The drive supplies damping. Dry friction would leave a
+                // wrist or ankle stuck at the angle at which it landed.
+                p.joint->SetMaxFrictionTorque(0.f);
+            }
+        }
+        wake();
+        loose=roused=false;
+        relaxed=true;
+        letting=age=calm=slept=spent=0;
+        shown=1;
+        return true;
+    }
+    // Blend about joints, not model origins. Children follow their parent's
+    // rotation even when getting up facing a different direction.
+    Pose rise(size_t i,float t) const {
+        const auto& l=about.limbs[i];
+        const auto& goal=parts[i].now;
+        if(!i){
+            const auto q=glm::slerp(rising[i].local,goal.rotation,t);
+            return {glm::mix(riseOrigin,on(goal,l.at),t)-q*l.at,q};
+        }
+        const auto parent=size_t(l.parent);
+        const auto& up=rising[parent].driven;
+        const auto local=glm::conjugate(parts[parent].now.rotation)*goal.rotation;
+        const auto q=glm::normalize(up.rotation*glm::slerp(rising[i].local,local,t));
+        return {on(up,l.at)-q*l.at,q};
     }
     void rest(){
         std::vector<BodyID> all;
@@ -314,6 +378,8 @@ struct Ragdoll::Impl final : Tenant {
         if(loose&&std::ranges::none_of(parts,[&](const Part& p){return body(p).IsActive();})){asleep=true;slept+=h;spent=std::max(spent,Flat);return;}
         if(loose&&asleep)wake(); // Something ran into it.
         const float hold=!loose?1.f:letting>0?std::max(0.f,1-age/letting):0.f;
+        if(!rising.empty())elapsed+=h;
+        const float progress=rising.empty()?0.f:glm::smoothstep(0.f,duration,elapsed);
         if(hold>0)for(size_t i=0;i<parts.size();++i){
             auto& p=parts[i];
             p.last=p.now;
@@ -326,15 +392,30 @@ struct Ragdoll::Impl final : Tenant {
             const float under=1/(1+2*damp*w*h+w*w*h*h);
             const auto pull=[&](glm::vec3 speed,glm::vec3 wanted,glm::vec3 off){return wanted+(speed-wanted+off*(w*w*h))*under;};
             const auto at=now(b);
-            const auto was=on(p.last,about.centres[i]);
-            b.SetLinearVelocityClamped(j(pull(g(b.GetLinearVelocity()),(on(p.now,about.centres[i])-was)/h,was-on(at,about.centres[i]))));
-            b.SetAngularVelocityClamped(j(pull(g(b.GetAngularVelocity()),turning(p.now.rotation*glm::conjugate(p.last.rotation))/h,
-                                               turning(p.last.rotation*glm::conjugate(at.rotation)))));
+            // Keep the animation samples intact for pose(). A new release
+            // fades the pull from here, without aiming at the final pose.
+            const auto& last=rising.empty()?p.last:rising[i].driven;
+            const auto aim=rising.empty()?p.now:rise(i,progress);
+            const auto was=on(last,about.centres[i]);
+            b.SetLinearVelocityClamped(j(pull(g(b.GetLinearVelocity()),(on(aim,about.centres[i])-was)/h,was-on(at,about.centres[i]))));
+            b.SetAngularVelocityClamped(j(pull(g(b.GetAngularVelocity()),turning(aim.rotation*glm::conjugate(last.rotation))/h,
+                                               turning(last.rotation*glm::conjugate(at.rotation)))));
+            if(!rising.empty())rising[i].driven=aim;
             if(!loose)b.AddForce(-scene.system.GetGravity()*about.limbs[i].mass*(1-.5f*slack)); // It carries itself.
             p.daze=std::max(0.f,p.daze-h/Recovery);
         }
+        if(!rising.empty()&&(elapsed>=duration||hold<=0)){
+            rising.clear();
+            // Keep the limbs colliding as they rise so that turning hips
+            // cannot swing the feet through the floor.
+            if(!loose)relayer(layer::anchor);
+        }
         if(!loose){
-            if(std::ranges::none_of(parts,[](const Part& p){return p.daze>0;}))shown=std::max(0.f,shown-h/Fade);
+            if(rising.empty()&&std::ranges::none_of(parts,[](const Part& p){return p.daze>0;}))shown=std::max(0.f,shown-h/Fade);
+            if(relaxed&&shown==0){
+                for(size_t i=1;i<parts.size();++i)parts[i].joint->SetMaxFrictionTorque(about.limbs[i].stiff);
+                relaxed=false;
+            }
             return;
         }
         // Somebody who is shot does not fold up like a puppet. They topple, and go limp on the way. Once they
@@ -392,7 +473,11 @@ struct Ragdoll::Impl final : Tenant {
         calm=fastest<(age>5?.35f:.12f)?calm+h:0;
         if(calm>.4f&&age>1.2f)rest();
     }
-    void shift(glm::vec3 by) override {for(auto& p:parts)for(auto* q:{&p.goal,&p.last,&p.now})q->position+=by;}
+    void shift(glm::vec3 by) override {
+        for(auto& p:parts)for(auto* q:{&p.goal,&p.last,&p.now})q->position+=by;
+        riseOrigin+=by;
+        for(auto& r:rising)r.driven.position+=by;
+    }
 
     void pose(std::span<const Pose> animation,std::span<Pose> out) const {
         need(out.size()>=parts.size(),"Too few poses");
@@ -432,6 +517,8 @@ void Ragdoll::follow(std::span<const Pose> p){
 }
 void Ragdoll::strike(int limb,glm::vec3 impulse,glm::vec3 at,float daze){impl->strike(limb,impulse,at,daze);}
 void Ragdoll::release(float seconds,std::span<const Give> give){impl->release(seconds,give);}
+bool Ragdoll::recover(std::span<const Pose> animation,float seconds){return impl->recover(animation,seconds);}
+bool Ragdoll::recovering() const {return !impl->loose&&!impl->rising.empty();}
 void Ragdoll::rest(){impl->rest();}
 bool Ragdoll::released() const {return impl->loose;}
 bool Ragdoll::idle() const {return !impl->loose&&impl->shown<=0;}

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -212,6 +214,104 @@ void testBlows(){
         check(until*frame<1.2,"and is over soon",until*frame);
     }
 }
+void testRecovery(){
+    World w({.threads=0});
+    ground(w);
+    const auto body=person();
+    const auto distance=[&](const Poses& a,const Poses& b){
+        float far=0;
+        for(size_t i=0;i<N;++i){
+            const auto& l=body->limbs()[i];
+            for(auto v:{l.at,l.shape.low(),l.shape.high()}){
+                const float d=glm::distance(on(a[i],v),on(b[i],v));
+                if(!std::isfinite(d))return 1.e6f;
+                far=std::max(far,d);
+            }
+        }
+        return far;
+    };
+    auto target=standing({0,.01f,0});
+    Ragdoll r(w,body,target);
+    check(!r.recover(target)&&r.idle(),"a following figure does not recover again");
+    r.strike(Human::Chest,{0,0,-45},{0,1.3f,0});
+    r.release(.12f,Human::slump(Human::Chest,1));
+    for(int i=0;i<360;++i)w.update(frame);
+    Poses down,p;
+    r.pose({},down);
+    check(r.resting()&&r.still()>0&&r.centre().y<.3f,"recovery starts from rest");
+    const auto invalid=[&](std::span<const Pose> goal,float seconds){
+        try{r.recover(goal,seconds);}
+        catch(const std::invalid_argument&){return r.resting()&&r.still()>0;}
+        return false;
+    };
+    const float nan=std::numeric_limits<float>::quiet_NaN();
+    auto bad=target;
+    bad.back().rotation={0,0,0,0};
+    check(invalid({},1)&&invalid(target,0)&&invalid(target,nan)&&invalid(bad,1),"invalid recovery leaves sleep intact");
+    target=standing({r.centre().x,.01f,r.centre().z},.6f);
+    const auto visible=[&]{
+        const glm::vec3 up{0,2,0};
+        return w.cast(r.centre()+up,r.centre()-up,0,SeeLimbs).body;
+    };
+    const auto id=visible();
+    check(r.recover(target)&&r.recovering()&&!r.idle()&&!r.released()&&!r.resting()&&r.still()==0,
+          "recover wakes a sleeping figure");
+    r.pose(target,p);
+    check(distance(down,p)<1.e-4f&&r.limb(id)>=0&&visible()==id,"recovery preserves the pose and bodies",distance(down,p));
+    float fastest=0,open=0,low=99;
+    int rising=0;
+    for(int i=0;i<70;++i){
+        if(i==15){
+            const glm::vec3 by{64,0,-32};
+            w.shift(by);
+            for(auto* poses:{&target,&p})for(auto& limb:*poses)limb.position+=by;
+        }
+        for(auto& limb:target)limb.position.x+=.003f;
+        r.follow(target);
+        w.update(frame);
+        Poses next;
+        r.pose(target,next);
+        open=std::max(open,gap(*body,next));
+        fastest=std::max(fastest,distance(p,next)/float(frame));
+        low=std::min(low,lowest(*body,next));
+        rising+=r.recovering();
+        p=next;
+        write("rise",i*frame,p);
+    }
+    check(open<1.e-4f&&fastest<10,"recovery stays joined across an origin shift",fastest);
+    check(low>.01f,"recovery clears the floor",low);
+    check(rising>=37&&rising<=40&&r.idle()&&distance(p,target)<1.e-4f,"recovery reaches the moving animation",rising);
+    check(w.contains(id)&&visible()==Id::None,"recovered limbs return to the animation layer");
+    // Compare against ordinary following: joint limits may prevent the
+    // actual bodies from reaching every angle of the animation exactly.
+    World reference({.threads=0});
+    Ragdoll other(reference,body,target);
+    for(int i=0;i<70;++i)reference.update(frame);
+    Poses steady;
+    other.pose({},steady);
+    r.pose({},p);
+    check(distance(p,steady)<.02f,"the bodies have followed too",distance(p,steady));
+
+    // Start again, recover in flight and interrupt it before reaching the goal.
+    r.strike(Human::Head,{0,0,-15},on(target[Human::Head],{0,1.65f,0}));
+    r.release(0,Human::slump(Human::Head,3));
+    for(int i=0;i<45;++i)w.update(frame);
+    check(!r.resting()&&r.centre().y<.8f&&r.recover(target,1),"recover while falling",r.centre().y);
+    for(int i=0;i<10;++i)w.update(frame);
+    r.pose(target,p);
+    r.strike(Human::Chest,{0,0,-18},on(p[Human::Chest],{0,1.3f,0}));
+    r.release();
+    Poses interrupted;
+    r.pose(target,interrupted);
+    check(r.released()&&!r.recovering()&&visible()!=Id::None&&distance(interrupted,p)<1.e-4f,
+          "another fall interrupts recovery in place");
+    for(int i=0;i<360;++i)w.update(frame);
+    check(r.resting()&&r.centre().y<.3f,"the second fall comes to rest",r.centre().y);
+    check(r.recover(target),"a second recovery can start");
+    for(int i=0;i<35;++i)w.update(2*frame);
+    r.pose({},p);
+    check(r.idle()&&distance(p,steady)<.02f,"recovery also works over multiple steps",distance(p,steady));
+}
 void testPacked(){
     const auto body=person();
     const auto f=fall("packed",ground,standing({3,.01f,-2},1),Human::Chest,{20,0,-40});
@@ -312,7 +412,7 @@ void bench(){
 int main(int argc,char** argv){
     if(argc>1&&std::string_view(argv[1])=="--bench"){bench();return 0;}
     if(argc>2&&std::string_view(argv[1])=="--trace")trace=open(argv[2]);
-    testFalls();testMany();testBlows();testPacked();testHeap();
+    testFalls();testMany();testBlows();testRecovery();testPacked();testHeap();
     if(trace)std::fclose(trace);
     std::printf("%s\n",fails?"FAILED":"All ragdoll tests passed");
     return fails!=0;
