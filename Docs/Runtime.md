@@ -119,6 +119,8 @@ scene.gather(frame);
 
 ## 世界运行时
 
+可选的[隔墙破坏](Destruction.md)由 `WorldOptions::partitionsPerTile` 控制，默认值为 0。开启后，在有室内细节和碰撞的区块中，通过 `runtime.walls()` 枚举稳定键，`runtime.wall(key)` 获取当前实例。保留键即可，更新世界后要重新获取指针。远景仍用建筑外形，碎块随原墙所在区块卸载。
+
 ```cpp
 #include "Runtime/WorldRuntime.hpp"
 be::WorldOptions options;
@@ -144,4 +146,4 @@ if (runtime.ready(be::worldChunk(playerPosition))) {
 6. 渲染时在 Renderer 之后构造 WorldRenderer，作为第二个参数传给 WorldRuntime。初始化 Renderer 时用带材质的基础场景并设置正的 streamedParts。用 WorldOptions::materials 指向该场景的材质。所有页退场前保留 Renderer 和原场景。第三个参数是可选的 Ledger，省略时只在内存中保留改动。
 7. `spawn` 创建的根实体由运行时管理。生成全局唯一的非零 ID，保存下一个可用 ID。卸载时存储绝对位置、旋转、缩放、盒形刚体信息、速度、角速度、休眠状态、碰撞检测模式和 WorldObject 的 prefab、data。物体越界时把记录移到新区域。用 `erase` 同时移除实体和记录。自定义组件、子树、关节和形状要由游戏将状态写入 data，并在 instantiate 中重建。直接加入 Registry 的其他实体由游戏管理。
    `WorldObject::collision` 决定根刚体的[碰撞检测方式](Physics.md#高速移动与连续碰撞)。`instantiate` 创建自定义碰撞体时也会应用这个设置。卸载和保存时以实际刚体当前的设置为准。默认模式继续使用第 1 版对象记录，显式选择离散或连续模式的物体使用第 2 版记录。新版本可以加载旧存档，旧版本无法读取第 2 版对象记录。
-8. `runtime.save(head, compose)` 将活动对象和已经卸载的对象一起提交。等待 Ledger 的 Saved 通知再报告完成。加载时解析存档头的 Table，校验种子和两个生成器版本，传给新的 Ledger。运行时保留记录类型 `0x42454f31`。存档槽共享和损坏恢复参见 [世界账本](Ledger.md)。
+8. `runtime.save(head, compose)` 将活动对象和已经卸载的对象一起提交。等待 Ledger 的 Saved 通知再报告完成。加载时解析存档头的 Table，校验种子和两个生成器版本，传给新的 Ledger。运行时保留对象记录类型 `0x42454f31` 和墙体记录类型 `0x42455731`。存档槽共享和损坏恢复参见 [世界账本](Ledger.md)。

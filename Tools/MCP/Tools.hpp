@@ -62,4 +62,5 @@ Catalog catalog(Project& project);
 void addSceneTools(Catalog&, Project&);
 void addPlayerTools(Catalog&, Project&);
 void addTownTools(Catalog&, Project&);
+void addWallTools(Catalog&);
 } // namespace be::mcp

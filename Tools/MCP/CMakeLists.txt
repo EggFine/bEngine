@@ -16,10 +16,10 @@ foreach(skill IN ITEMS bengine-scene bengine-logic bengine-playtest bengine-play
 endforeach()
 configure_file(Prompts.hpp.in Prompts.hpp @ONLY)
 
-add_executable(bEngineMCP Main.cpp Tools.cpp Project.cpp Player.cpp PlayerTest.cpp PlayerTools.cpp PlayerView.cpp Preview.cpp Scene.cpp Town.cpp)
+add_executable(bEngineMCP Main.cpp Tools.cpp Project.cpp Player.cpp PlayerTest.cpp PlayerTools.cpp PlayerView.cpp Preview.cpp Scene.cpp Town.cpp Walls.cpp)
 bengine_target(bEngineMCP)
 target_include_directories(bEngineMCP PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${PROJECT_SOURCE_DIR}/Samples/World")
-target_link_libraries(bEngineMCP PRIVATE bEngine::Playtest SDL3::SDL3 nlohmann_json::nlohmann_json)
+target_link_libraries(bEngineMCP PRIVATE bEngineWallView bEngine::Playtest SDL3::SDL3 nlohmann_json::nlohmann_json)
 install(TARGETS bEngineMCP RUNTIME DESTINATION .)
 install(FILES "${PROJECT_SOURCE_DIR}/Docs/AI.md" "${PROJECT_SOURCE_DIR}/Docs/Gameplay.md" DESTINATION Docs)
 install(FILES "${PROJECT_SOURCE_DIR}/Samples/World/Tests/Collect.json" DESTINATION Tests)

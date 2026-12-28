@@ -40,6 +40,7 @@ Codex 可从项目的 [`.agents/skills`](../.agents/skills) 发现下列四份�
 | [bengine-scene](../.agents/skills/bengine-scene/SKILL.md) | 查看层级、创建场景、局部修改和盒体预览 | `scene_read`、`scene_write`、`scene_patch`、`scene_preview` |
 | [bengine-logic](../.agents/skills/bengine-logic/SKILL.md) | 编译脚本、回放事件和验证状态 | `logic_read`、`logic_test`、`logic_write` |
 | [bengine-playtest](../.agents/skills/bengine-playtest/SKILL.md) | 检查门锁、物品、导航和守卫行为 | `town_start`、`town_observe`、`town_route`、`town_act`、`town_step` |
+| [bengine-playtest](../.agents/skills/bengine-playtest/SKILL.md) | 试打墙段、观察坍塌与起身、定位回放分歧 | `wall_list`、`wall_run`、`wall_test`、`wall_observe`、`wall_replay` |
 | [bengine-player](../.agents/skills/bengine-player/SKILL.md) | 操作角色、观察第一视角、自动试玩、回放并复测 | `player_start`、`player_observe`、`player_clock`、`player_input`、`player_goal`、`player_trace`、`player_test`、`player_replay`、`player_retest` |
 
 通用工具 `project_inspect` 列出文件、权限和限制，和资源 `bengine://project/manifest` 的内容相同。`project_undo` 用于撤销单个文件的最近一次写入。实际参数见 `tools/list` 的 JSON Schema。只读模式隐藏并禁用四个写入工具，仍可进行内存模拟。
@@ -94,6 +95,23 @@ Codex 可从项目的 [`.agents/skills`](../.agents/skills) 发现下列四份�
 5. `town_step` 传入 `{"ticks":30}`，以 30 Hz 推进一秒，单次最多 300 帧。用 guard、signals、variables 和 hand 核对实际结果。脚本运行出错会结束该次试玩。
 
 C++ 游戏可链接 `bEngine::Playtest`，用 `be::play::Playtest(world.town(), spawn, source)` 复制任意已加载城镇的布局和状态。接着调用 act、advance 和 route。测试使用独立的背包、脚本变量和守卫，复用样例的事件分派和听觉规则，依据导航图移动，不推进完整玩家物理或访问线上游戏。MCP 目前只提供内置示例地块。
+
+### 墙体破坏与回放
+
+使用只读服务即可。墙体工具与城镇试玩、玩家会话、磁盘存档互相独立。每次成功的 `wall_test` 或 `wall_run` 会替换本进程的上一条墙体记录。观察、回放和参数错误均保留原记录。完整物理和存档约定见[破坏系统说明](Destruction.md)。
+
+| 调用 | 参数示例 | 要检查的结果 |
+| --- | --- | --- |
+| `wall_list` | `{}` | 标准墙和示例城镇生成的墙段，保留字符串形式的 `wall` |
+| `wall_test` | `{"case":"impact"}` | `passed`、`reason` 和 `events`。另有 `supports`、`knockdown` 和 `determinism` |
+| `wall_observe` | `{"step":30,"preview":true}` | 该步的墙块、连接、已发生事件和可选的 800 × 450 PNG。省略步号时读取末步 |
+| `wall_replay` | `{"workers":2}` | 从相同输入重跑，检查 `matched` |
+| `wall_replay` | `{"override":{"bond":38,"strength":1000}}` | 在标准贯穿用例中加固连接，检查 `difference` 的 `step`、`cell`、`field`、`expected` 和 `actual` |
+| `wall_run` | `{"wall":"1/0/0","steps":120,"hits":[{"step":1,"point":[0.25,1.25,0],"impulse":[0,0,160]}]}` | 自定义受击。检查未命中序号 `missed` 和每个事件的 `error`，以及 `groups` 中的 `grounded` 和 `sleeping` |
+
+`wall_run` 会复制所选墙段的几何尺寸和连接到独立平地。底边中心为原点，X 向右、Y 向上、Z 垂直墙面，单位米。冲量为三维向量，单位 N·s，不能是零向量。步号从 1 开始，每秒 60 步。最多运行 600 步，最多 64 次命中，允许同一步内多次命中，按步号升序提交。`missed` 从 1 开始计数。墙块和连接编号从 0 开始，锚点的第二端为 null。运行时也可以指定 `override` 和 `preview`。
+
+`knockdown` 的 `actor` 包括首次击倒、净空受阻、重新请求起身和站稳的步号，0 表示尚未发生。测试装置会主动移开横梁和脚边的碎块。观察站稳之前的帧不会提前显示之后的事件。回放只保存到当前进程结束，复测时应保留输入参数。
 
 ## 驱动玩家并自动试玩
 

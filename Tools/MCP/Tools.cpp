@@ -141,6 +141,7 @@ Catalog catalog(Project& project) {
     }
     addSceneTools(tools,project);
     addTownTools(tools,project);
+    addWallTools(tools);
     addPlayerTools(tools,project);
     return tools;
 }

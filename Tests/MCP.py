@@ -83,7 +83,7 @@ class MCP(unittest.TestCase):
         return data["content"][0]["text"]
 
     def test_protocol(self):
-        self.assertEqual(len(self.tools), 23)
+        self.assertEqual(len(self.tools), 28)
         self.assertTrue(self.tools["scene_preview"]["annotations"]["readOnlyHint"])
         self.assertTrue(self.tools["logic_write"]["annotations"]["destructiveHint"])
         for msg in ["{", "[" * 90 + "]" * 90, "x" * 1048577]:
@@ -232,7 +232,7 @@ class MCP(unittest.TestCase):
 
     def test_player_controls(self):
         self.start("--read-only")
-        self.assertEqual(len(self.tools), 19)
+        self.assertEqual(len(self.tools), 24)
         self.rejected("player_observe")
         self.rejected("player_retest")
         initial = self.call("player_start", script=SCRIPT)
@@ -346,6 +346,64 @@ class MCP(unittest.TestCase):
             self.assertEqual(test.returncode, code, test.stderr)
             if code == 2:
                 self.assertEqual(json.loads(test.stdout)["failure"]["actual"], "no_target")
+
+    def test_wall_trials(self):
+        self.start("--read-only")
+        self.rejected("wall_observe")
+        self.rejected("wall_replay")
+        self.rejected("wall_test", case="unknown")
+        for case in ("determinism", "supports", "knockdown", "impact"):
+            run = self.call("wall_test", case=case)
+            self.assertTrue(run["passed"], run["reason"])
+            self.assertTrue(self.call("wall_replay")["matched"])
+            if case == "supports":
+                self.assertEqual([(e["step"], e["anchors"]) for e in run["events"]], [(12, 2), (58, 1), (108, 0)])
+                self.assertEqual(self.call("wall_observe", step=107)["supported"], 41)
+                self.assertEqual(run["groups"][-1]["cells"], list(range(8, 48)))
+            if case == "knockdown":
+                actor = run["actor"]
+                steps = [actor[k] for k in ("knocked", "blocked", "restarted", "stood")]
+                self.assertTrue(0 < steps[0] < steps[1] < steps[2] < steps[3])
+                self.assertTrue(actor["standing"])
+                blocked = self.call("wall_observe", step=steps[1])["actor"]
+                self.assertFalse(blocked["recovering"])
+                self.assertEqual(blocked["stood"], 0)
+        self.assertEqual(run["events"][0]["detached"], [[20]])
+        self.assertTrue(run["groups"][0]["grounded"])
+        self.assertTrue(self.call("wall_replay", workers=2)["matched"])
+        self.assertFalse(self.call("wall_observe", step=1)["broken"])
+        frame = self.tool("wall_observe", step=30, preview=True)
+        png = base64.b64decode(frame["content"][1]["data"])
+        self.assertEqual(struct.unpack(">II", png[16:24]), (800, 450))
+        state = frame["structuredContent"]
+        self.assertEqual(len(state["bonds"]), 84)
+        self.assertEqual(len(state["cells"]), 48)
+        self.assertFalse(state["cells"][20]["attached"])
+        bond = next(b for b in state["bonds"] if b["a"] == 20 and b["broken"])
+        diff = self.call("wall_replay", override={"bond": bond["id"], "strength": 1000})["difference"]
+        self.assertEqual((diff["step"], diff["cell"]), (2, 20))
+        self.assertNotEqual(diff["expected"], diff["actual"])
+        self.assertTrue(self.call("wall_replay")["matched"])
+        self.rejected("wall_observe", step=121)
+        self.rejected("wall_replay", override={"bond": 84, "strength": 1})
+
+    def test_wall_project(self):
+        self.start("--read-only")
+        walls = self.call("wall_list")["walls"]
+        self.assertGreater(len(walls), 1)
+        self.assertEqual(walls[0]["wall"], "1/0/0")
+        part = walls[1]
+        x, y, _ = part["size"]
+        hit = {"step": 2, "point": [x/16, y*2.5/6, 0], "impulse": [0, 0, 160]}
+        result = self.call("wall_run", wall=part["wall"], steps=60, hits=[hit, dict(hit, step=3)])
+        self.assertEqual(result["wall"], part["wall"])
+        self.assertEqual(result["events"][0]["detached"], [[20]])
+        self.assertEqual(result["missed"], [2])
+        self.assertEqual(self.call("wall_observe", step=2)["missed"], [])
+        self.rejected("wall_run", wall="missing", steps=60, hits=[hit])
+        for hits in ([dict(hit, step=10), hit], [dict(hit, step=61)], [dict(hit, impulse=[0, 0, 0])], [hit]*65):
+            self.rejected("wall_run", wall=part["wall"], steps=60, hits=hits)
+        self.assertEqual(self.call("wall_observe")["wall"], part["wall"])
 
     def test_town(self):
         self.rejected("town_step", ticks=30)

@@ -71,6 +71,7 @@ def smoke(folder, gpu):
     env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIO_DRIVER="dummy")
     for app, args in (("bEngineEditor", ["--smoke-test"]),
                       ("bEngineBenchmark", ["--quick"]),
+                      ("bEngineDestruction", ["--smoke-test"]),
                       ("bEngineServer", ["--compact", "--port", "0", "--ticks", "3"])):
         subprocess.run([tool(folder, app), *args], cwd=folder, env=env, check=True, timeout=120)
     server = tool(folder, "bEngineMCP")
@@ -85,11 +86,14 @@ def smoke(folder, gpu):
                             clientInfo={"name": "release", "version": "1"})
                     + request(None, "notifications/initialized")
                     + request(2, "prompts/list")
-                    + request(3, "tools/call", name="scene_preview", arguments={"path": "Lantern.beprefab"}))
+                    + request(3, "tools/call", name="scene_preview", arguments={"path": "Lantern.beprefab"})
+                    + request(4, "tools/call", name="wall_test", arguments={"case": "impact"})
+                    + request(5, "tools/call", name="wall_replay", arguments={"workers": 2}))
         response = subprocess.run([server, "--project", folder / "Assets", "--read-only"],
                                   input=messages, stdout=subprocess.PIPE, check=True, timeout=30, encoding="utf-8")
-        init, skills, preview = [json.loads(line)["result"] for line in response.stdout.splitlines()]
+        init, skills, preview, wall, replay = [json.loads(line)["result"] for line in response.stdout.splitlines()]
         if (init["serverInfo"]["name"] != "bengine" or preview["isError"] or
+                not wall["structuredContent"]["passed"] or not replay["structuredContent"]["matched"] or
                 preview["content"][1]["mimeType"] != "image/png" or len(skills["prompts"]) != 4):
             raise ValueError("Installed MCP server failed its smoke test")
         for skill in skills["prompts"]:
@@ -100,7 +104,7 @@ def smoke(folder, gpu):
         result = json.loads(test.stdout)
         if not result["passed"] or result["state"]["variables"]["loot"] != 2:
             raise ValueError("Installed player scenario failed")
-        print("Verified the installed MCP server, skills, preview and player scenario")
+        print("Verified the installed MCP server, skills, preview, wall replay and player scenario")
     if gpu:
         subprocess.run([tool(folder, "bEngineWorldSandbox"), "--smoke-test"],
                        cwd=folder, check=True, timeout=150)
