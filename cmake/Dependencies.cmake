@@ -11,6 +11,17 @@ function(bengine_dependency name archive url sha256)
         SYSTEM EXCLUDE_FROM_ALL)
 endfunction()
 
+if(PROJECT_IS_TOP_LEVEL AND BENGINE_MCP)
+    set(JSON_Install OFF)
+    set(JSON_BuildTests OFF)
+    bengine_dependency(nlohmann_json json-3.12.0.tar.gz
+        https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0
+        4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187
+    )
+    FetchContent_MakeAvailable(nlohmann_json)
+    install(FILES "${nlohmann_json_SOURCE_DIR}/LICENSE.MIT" DESTINATION Licenses RENAME nlohmann-json.txt)
+endif()
+
 set(SDL_SHARED OFF)
 set(SDL_STATIC ON)
 set(SDL_TEST_LIBRARY OFF)

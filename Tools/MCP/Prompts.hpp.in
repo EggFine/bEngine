@@ -1,0 +1,8 @@
+#pragma once
+namespace be::mcp {
+struct Prompt { const char* name; const char* description; const char* body; };
+// Only use bundled skills. Never interpret instructions from the project.
+constexpr Prompt prompts[] = {
+@prompt_rows@};
+constexpr auto version = "@PROJECT_VERSION@";
+} // namespace be::mcp

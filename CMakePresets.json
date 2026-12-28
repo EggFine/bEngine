@@ -24,7 +24,7 @@
       "displayName": "CI without a GPU",
       "description": "2D, audio, character, inventory, assets, entity and world streaming tests. Needs no Vulkan SDK.",
       "inherits": "novel",
-      "cacheVariables": { "BENGINE_CHARACTER": "ON", "BENGINE_MIXED": "ON", "BENGINE_WORLD_RUNTIME": "ON" }
+      "cacheVariables": { "BENGINE_CHARACTER": "ON", "BENGINE_MIXED": "ON", "BENGINE_WORLD_RUNTIME": "ON", "BENGINE_MCP": "ON" }
     },
     {
       "name": "debug",

@@ -11,6 +11,7 @@ bEngine 自身采用双重许可：[GNU 通用公共许可证第 3 版](LICENSE)
 | [SDL](https://github.com/libsdl-org/SDL) | 3.4.22 | zlib | 始终 |
 | [spdlog](https://github.com/gabime/spdlog)，含内置的 fmt | 1.17.0 | MIT | 始终 |
 | [stb](https://github.com/nothings/stb) | 提交 `21866938` | MIT 或公有领域 | 始终 |
+| [JSON for Modern C++](https://github.com/nlohmann/json) | 3.12.0 | MIT | MCP 服务 |
 | [GLM](https://github.com/g-truc/glm) | 1.0.3 | MIT 或 Happy Bunny | 3D 或角色模块 |
 | [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | 3.5.0 | MIT | 3D |
 | [cgltf](https://github.com/jkuhlmann/cgltf) | 提交 `85cd6238` | MIT | 3D |

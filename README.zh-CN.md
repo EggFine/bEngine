@@ -71,6 +71,10 @@
 - 用于服装的 XPBD 布料。
 - 背包模块，按格子存放物品。容器无论放到哪里都带着里面的东西。支持拖拽移动、世界中的物品堆和文本存档，不依赖渲染。
 
+**AI 开发工具**
+- [本地 MCP 服务和 Agent Skills](Docs/AI.md)支持查看项目、编辑预制体、预览物理效果、测试玩法脚本和城镇交互。服务通过标准输入输出通信，无需 GPU 或模型密钥。
+- Codex 可直接发现[三份技能](.agents/skills)，其他客户端也可通过 MCP 提示模板使用。写入支持试运行、版本检查和会话内撤销。
+
 **工程**
 - 依赖固定版本，配置时按 SHA-256 校验，第三方内容不进版本库。
 - 自动测试不需要显卡。可选的 GPU 测试会开启 Vulkan 验证层。
@@ -149,6 +153,16 @@ cmake --workflow --preset release
 ```
 
 Windows 上也可以双击 `Run.cmd` 构建并打开 3D 沙盒，或双击 `RunNovel.cmd` 打开视觉小说。
+
+### 连接 AI 客户端
+
+`ci` 预设会构建 `bEngineMCP`，运行测试需要 Python 3.9 以上版本。其他顶层构建可加 `-DBENGINE_MCP=ON`。在仓库根目录运行下列命令，生成只读的示例项目配置。
+
+```sh
+out/build/ci/bin/bEngineMCP --project Samples/World/Assets --read-only --print-config codex
+```
+
+支持 `mcpServers` 的客户端可用 `--print-config json`。Windows 使用 `bEngineMCP.exe`。要允许写入，请改用自己的资源目录并移除 `--read-only`。详见[接入、限制和示例](Docs/AI.md)。
 
 ## 示例
 
@@ -325,6 +339,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::WorldRuntime` | `BENGINE_WORLD_RUNTIME` | 地块调度、近处室内与碰撞、浮动原点和世界账本。启用 3D 时可链接 WorldRenderer。 |
 | `bEngine::Gameplay` | `BENGINE_WORLD_RUNTIME` | [交互与编辑器](Docs/Gameplay.md)、预制体、NPC 感知和寻路、动画控制器、帧耗时记录。 |
 | `bEngine::Logic` | `BENGINE_WORLD_RUNTIME` | 事件脚本和支持热重载的原生插件接口。 |
+| `bEngine::Playtest` | `BENGINE_WORLD_RUNTIME` | 在独立的城镇副本中测试导航、守卫感知、背包和脚本。 |
 | `bEngine::Session` | `BENGINE_WORLD_RUNTIME` | 天气、居民日程、固定步长服务端、客户端快照和插值。 |
 | `bEngine::Scene3D` | `BENGINE_ENTITIES` / `BENGINE_MIXED` 或 `BENGINE_3D` | [场景与镜头](Docs/Mixed.md#交互场景)，含父子变换、路径、射线拾取、日照及静态 glTF 模型缓存。 |
 | `bEngine::Playback` | 按需链接 | [事件、时间轴与回放](Docs/Playback.md)，支持无窗口运行。 |

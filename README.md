@@ -71,6 +71,10 @@ Each part builds as its own module, so a 2D game never pulls in Vulkan and a hea
 - XPBD cloth for garments.
 - An inventory module with slot-based storage, containers that keep their contents wherever they go, drag-and-drop moves, item piles in the world and text saves. It has no rendering dependency.
 
+**AI tools**
+- [Local MCP server and Agent Skills](Docs/AI.md) for inspecting projects, editing prefabs, previewing physics, testing numeric gameplay scripts and exercising town interactions. The server uses standard I/O and needs no GPU or model key.
+- Use the three [bundled skills](.agents/skills) directly in Codex or as MCP prompts. Changes support dry runs, revision checks and per-session undo.
+
 **Tooling**
 - Dependencies are pinned and verified by SHA-256 at configure time. Nothing third-party is committed.
 - Automated tests run without a GPU, and optional GPU tests run with Vulkan validation.
@@ -149,6 +153,16 @@ cmake --workflow --preset release
 ```
 
 On Windows you can also double-click `Run.cmd` to build and open the 3D sandbox, or `RunNovel.cmd` for the visual novel.
+
+### Connect an AI client
+
+The `ci` preset builds `bEngineMCP` and uses Python 3.9+ to run its tests. For other top-level builds, pass `-DBENGINE_MCP=ON`. Print a read-only configuration for the sample project from the repository root.
+
+```sh
+out/build/ci/bin/bEngineMCP --project Samples/World/Assets --read-only --print-config codex
+```
+
+Use `--print-config json` for clients with an `mcpServers` configuration. On Windows, use `bEngineMCP.exe`. To edit, point the server at your own asset directory and omit `--read-only`. See [setup, limits and examples](Docs/AI.md).
 
 ## Samples
 
@@ -325,6 +339,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::WorldRuntime` | `BENGINE_WORLD_RUNTIME` | Tile scheduling, nearby interiors and collision, floating origin and saved changes. Link WorldRenderer for Vulkan. |
 | `bEngine::Gameplay` | `BENGINE_WORLD_RUNTIME` | [Interaction and editing](Docs/Gameplay.md), prefabs, NPC perception and routing, animation and frame profiling. |
 | `bEngine::Logic` | `BENGINE_WORLD_RUNTIME` | Numeric event scripts and reloadable native modules. |
+| `bEngine::Playtest` | `BENGINE_WORLD_RUNTIME` | Isolated town, navigation, guard perception, inventory and script tests. |
 | `bEngine::Session` | `BENGINE_WORLD_RUNTIME` | Weather, resident schedules, fixed-step server and interpolated client snapshots. |
 | `bEngine::Scene3D` | `BENGINE_ENTITIES` / `BENGINE_MIXED` or `BENGINE_3D` | [Scene nodes and camera](Docs/Mixed.md#交互场景), path sampling, ray picking, daylight and static glTF caching. |
 | `bEngine::Playback` | On demand | [Events, timelines and state replay](Docs/Playback.md), usable without a window. |
