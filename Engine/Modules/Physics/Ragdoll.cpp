@@ -102,6 +102,19 @@ Anatomy::Hit Anatomy::cast(std::span<const Pose> poses,glm::vec3 from,glm::vec3 
 
 // People. Shares of the mass after de Leva, 1996. Angles are what a body
 // allows without any will of its own, in degrees.
+Human Human::adult(){
+    Human h;
+    h.waist={0,1.05f,-.03f};h.chest={0,1.17f,-.035f};h.neck={0,1.51f,.004f};
+    h.pelvis={{-.175f,.84f,-.125f},{.175f,1.05f,.13f}};h.belly={{-.165f,1.f,-.125f},{.165f,1.19f,.14f}};
+    h.ribs={{-.185f,1.17f,-.13f},{.185f,1.5f,.145f}};h.head={{-.083f,1.55f,-.065f},{.083f,1.785f,.145f}};
+    for(int i=0;i<2;++i){
+        const float s=i?-1.f:1.f;
+        h.sides[size_t(i)]={{.19f*s,1.404f,.011f},{.359f*s,1.211f,.008f},{.494f*s,1.084f,.199f},{.553f*s,.99f,.32f},
+                            {.11f*s,.938f,-.016f},{.155f*s,.51f,.019f},{.195f*s,.089f,.009f},
+                            {i?glm::vec3(-.245f,0,-.05f):glm::vec3(.15f,0,-.05f),i?glm::vec3(-.15f,.09f,.2f):glm::vec3(.245f,.09f,.2f)}};
+    }
+    return h;
+}
 std::shared_ptr<const Anatomy> Human::build() const {
     using glm::vec3;using glm::radians;
     const auto rounded=[](const Block& b){
@@ -201,6 +214,7 @@ struct Ragdoll::Impl final : Tenant {
     std::vector<Part> parts;
     bool loose=false,asleep=false;
     bool roused=false;          // Woken, but nothing has moved it much yet.
+    float knockdown{};
     float shown=0;              // How much of the blows is drawn while it follows.
     float letting=0;            // Seconds over which it lets go.
     float age=0,calm=0,slept=0; // Seconds since released, since it nearly stopped, and since it came to rest.
@@ -453,7 +467,7 @@ struct Ragdoll::Impl final : Tenant {
             rising.clear();getUp.reset();
             // Keep the limbs colliding as they rise so that turning hips
             // cannot swing the feet through the floor.
-            if(!loose)relayer(layer::anchor);
+            if(!loose)relayer(knockdown>0?layer::target:layer::anchor);
         }
         if(!loose){
             if(rising.empty()&&std::ranges::none_of(parts,[](const Part& p){return p.daze>0;}))shown=std::max(0.f,shown-h/Fade);
@@ -493,7 +507,18 @@ struct Ragdoll::Impl final : Tenant {
             }else b.SetLinearVelocityClamped(b.GetLinearVelocity()*.7f+j(glm::normalize(from-to)*1.1f));
         }
     }
-    void after(float h) override {
+    void after(float h,uint64_t step,std::span<const Contact> contacts) override {
+        if(!loose&&rising.empty()&&knockdown>0){
+            for(const auto& c:contacts){
+                if(c.impulse<knockdown)continue;
+                const auto hit=std::ranges::find_if(parts,[&](const Part& p){return p.id==c.a||p.id==c.b;});
+                if(hit==parts.end())continue;
+                // Jolt already transferred the impulse.
+                if(about.human)release(0,Human::slump(int(hit-parts.begin()),uint32_t(step)));
+                else release(0,{});
+                break;
+            }
+        }
         if(!loose)return;
         if(asleep){
             if(std::ranges::none_of(parts,[&](const Part& p){return body(p).IsActive();}))return;
@@ -562,6 +587,11 @@ const Anatomy& Ragdoll::anatomy() const {return *impl->made;}
 void Ragdoll::follow(std::span<const Pose> p){
     need(p.size()>=impl->parts.size(),"Too few poses");
     for(size_t i=0;i<impl->parts.size();++i)impl->parts[i].goal={p[i].position,glm::normalize(p[i].rotation)};
+}
+void Ragdoll::fallOnImpact(float minimum){
+    need(std::isfinite(minimum)&&minimum>=0,"Invalid fall threshold");
+    impl->knockdown=minimum;
+    if(!released()&&!recovering())impl->relayer(minimum>0?layer::target:layer::anchor);
 }
 void Ragdoll::strike(int limb,glm::vec3 impulse,glm::vec3 at,float daze){impl->strike(limb,impulse,at,daze);}
 void Ragdoll::release(float seconds,std::span<const Give> give){impl->release(seconds,give);}

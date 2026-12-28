@@ -35,7 +35,7 @@ constexpr unsigned bit(JPH::ObjectLayer l){return 1u<<l;}
 // What each layer touches.
 constexpr unsigned touches[]{
     /*level */bit(layer::solid)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
-    /*solid */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
+    /*solid */bit(layer::target)|bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
     /*leaf  */bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
     /*loose */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::walker)|bit(layer::limb),
     /*held  */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
@@ -43,9 +43,10 @@ constexpr unsigned touches[]{
     /*anchor*/0,
     /*wade  */bit(layer::level)|bit(layer::solid)|bit(layer::leaf),
     /*limb  */bit(layer::level)|bit(layer::solid)|bit(layer::leaf)|bit(layer::loose)|bit(layer::held)|bit(layer::limb),
+    /*target*/bit(layer::solid), // Opt-in knockdown while following an animation.
 };
 // Broad phase trees: the level, what stops characters, what does not, characters.
-constexpr unsigned trees[]{0,1,1,2,2,3,3,1,2};
+constexpr unsigned trees[]{0,1,1,2,2,3,3,1,2,2};
 unsigned seenLayers(uint32_t seen){
     unsigned mask=0;
     if(seen&SeeLevel)mask|=bit(layer::level);
@@ -110,7 +111,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
         uint64_t listed{};
         float mass{};
         unsigned joints{};
-        bool held{};
+        bool held{},owned{};
         Pose goal;float force{};
     };
     struct Link {
@@ -138,7 +139,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
     std::vector<Drive> drives;
     std::mutex listening;
     std::vector<Blow> blows;
-    std::vector<Contact> contacts;
+    std::vector<Contact> contacts,stepContacts;
     std::vector<Joint> gave;
     std::vector<Id> moved;
     std::vector<Stop> stops;
@@ -517,7 +518,11 @@ struct World::Impl final : Scene,JPH::ContactListener {
         steer(h,left);
         ++count;
         const auto awake=system.GetNumActiveBodies(JPH::EBodyType::RigidBody);
-        if(!awake)return; // Nothing moves, so nothing is spent.
+        if(!awake){
+            for(auto* t:tenants)t->after(h,count-1,{});
+            return;
+        }
+        const size_t first=blows.size();
         const auto* active=system.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
         before.assign(active,active+awake);
         JPH::JobSystem* jobs=&alone;
@@ -527,10 +532,15 @@ struct World::Impl final : Scene,JPH::ContactListener {
         active=system.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody); // Some were hit while asleep.
         for(JPH::uint32 i=0,n=system.GetNumActiveBodies(JPH::EBodyType::RigidBody);i<n;++i)follow(active[i]);
         tend(options.step);
-        for(auto* t:tenants)t->after(h);
+        if(!tenants.empty()){
+            stepContacts.clear();
+            collect(first,stepContacts);
+            for(auto* t:tenants)t->after(h,count-1,stepContacts);
+        }
     }
     void update(double seconds){
         ++updates;
+        for(auto* t:tenants)t->begin();
         blows.clear();contacts.clear();gave.clear();stops.clear();touched.clear();
         accumulator+=std::max(0.,seconds);
         int steps=int(std::min(1e6,(accumulator+1e-9)/options.step));
@@ -556,17 +566,21 @@ struct World::Impl final : Scene,JPH::ContactListener {
         std::erase_if(moved,[&](Id id){return !find(Access::body(id));});
         std::ranges::sort(moved);
         moved.erase(std::unique(moved.begin(),moved.end()),moved.end());
-        // Threads report in any order.
+        collect(0,contacts);
+        stats.bodies=bodies;stats.awake=0;
+        const auto* active=system.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
+        for(JPH::uint32 i=0,n=system.GetNumActiveBodies(JPH::EBodyType::RigidBody);i<n;++i)stats.awake+=find(active[i])!=nullptr;
+    }
+    // Threads report in any order. Keep the strongest hit per body pair
+    // both within a fixed step and, for World::contacts(), across the frame.
+    void collect(size_t first,std::vector<Contact>& out){
         const auto key=[](const Blow& b){
             const auto& c=b.contact;
             return std::tuple(b.a,b.b,-c.impulse,-c.speed,c.point.x,c.point.y,c.point.z);
         };
-        std::ranges::sort(blows,[&](const Blow& x,const Blow& y){return key(x)<key(y);});
-        for(size_t i=0;i<blows.size();++i)
-            if(!i||blows[i].a!=blows[i-1].a||blows[i].b!=blows[i-1].b)contacts.push_back(blows[i].contact);
-        stats.bodies=bodies;stats.awake=0;
-        const auto* active=system.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
-        for(JPH::uint32 i=0,n=system.GetNumActiveBodies(JPH::EBodyType::RigidBody);i<n;++i)stats.awake+=find(active[i])!=nullptr;
+        std::ranges::sort(std::span(blows).subspan(first),{},key);
+        for(size_t i=first;i<blows.size();++i)
+            if(i==first||blows[i].a!=blows[i-1].a||blows[i].b!=blows[i-1].b)out.push_back(blows[i].contact);
     }
 
     // Areas.
@@ -583,7 +597,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
         std::vector<uint32_t> place(slots.size(),~0u);
         std::vector<Id> gone;
         for(uint32_t i=0;i<slots.size();++i){
-            if(slots[i].body.IsInvalid()||slots[i].about.role==Role::Limb)continue;
+            if(slots[i].body.IsInvalid()||slots[i].owned||slots[i].about.role==Role::Limb)continue;
             const auto p=slots[root(i)].now.position;
             if(glm::any(glm::lessThan(p,low))||glm::any(glm::greaterThanEqual(p,high)))continue;
             place[i]=uint32_t(out.bodies.size());
@@ -739,6 +753,7 @@ void World::setVelocity(Id id,glm::vec3 v,glm::vec3 w){
         api.SetLinearAndAngularVelocity(s.body,j(v),j(w));
     }
 }
+void Access::reserveForOwner(World& w,Id id){w.impl->at(id).owned=true;}
 void World::push(Id id,glm::vec3 impulse){
     need(finite(impulse),"Invalid impulse");
     if(auto& s=impl->at(id);s.about.motion==Motion::Free)impl->system.GetBodyInterface().AddImpulse(s.body,j(impulse));

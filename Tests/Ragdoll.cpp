@@ -22,17 +22,7 @@ constexpr size_t N=Human::Count;
 using Poses=std::array<Pose,N>;
 glm::vec3 on(const Pose& p,glm::vec3 v){return p.position+p.rotation*v;}
 std::shared_ptr<const Anatomy> person(){
-    Human h;
-    h.waist={0,1.05f,-.03f};h.chest={0,1.17f,-.035f};h.neck={0,1.51f,.004f};
-    h.pelvis={{-.175f,.84f,-.125f},{.175f,1.05f,.13f}};h.belly={{-.165f,1.f,-.125f},{.165f,1.19f,.14f}};
-    h.ribs={{-.185f,1.17f,-.13f},{.185f,1.5f,.145f}};h.head={{-.083f,1.55f,-.065f},{.083f,1.785f,.145f}};
-    for(int i=0;i<2;++i){
-        const float s=i?-1.f:1.f;
-        h.sides[size_t(i)]={{.19f*s,1.404f,.011f},{.359f*s,1.211f,.008f},{.494f*s,1.084f,.199f},{.553f*s,.99f,.32f},
-                            {.11f*s,.938f,-.016f},{.155f*s,.51f,.019f},{.195f*s,.089f,.009f},
-                            {i?glm::vec3(-.245f,0,-.05f):glm::vec3(.15f,0,-.05f),i?glm::vec3(-.15f,.09f,.2f):glm::vec3(.245f,.09f,.2f)}};
-    }
-    return h.build();
+    return Human::adult().build();
 }
 Poses standing(glm::vec3 feet,float facing=0){
     Poses p;

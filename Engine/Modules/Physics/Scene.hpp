@@ -21,7 +21,7 @@ void startJolt();
 // Who touches whom. A walker is the outline by which a character moves loose
 // things; what stops the character is asked of the world with `wade`.
 namespace layer {
-inline constexpr JPH::ObjectLayer level=0,solid=1,leaf=2,loose=3,held=4,walker=5,anchor=6,wade=7,limb=8;
+inline constexpr JPH::ObjectLayer level=0,solid=1,leaf=2,loose=3,held=4,walker=5,anchor=6,wade=7,limb=8,target=9;
 }
 struct Layers final : JPH::BroadPhaseLayerInterface,JPH::ObjectVsBroadPhaseLayerFilter,JPH::ObjectLayerPairFilter {
     JPH::uint GetNumBroadPhaseLayers() const override{return 4;}
@@ -35,7 +35,8 @@ struct Layers final : JPH::BroadPhaseLayerInterface,JPH::ObjectVsBroadPhaseLayer
 // Something made of bodies that has a say in every step of the world.
 struct Tenant {
     virtual void before(float h,int left)=0; // `left` counts the steps of the update still to go, this one included.
-    virtual void after(float h)=0;
+    virtual void begin() {}
+    virtual void after(float h,uint64_t step,std::span<const Contact>)=0;
     virtual void shift(glm::vec3 by)=0;      // The world has moved its origin.
 protected:
     ~Tenant()=default;
@@ -55,6 +56,7 @@ protected:
 };
 struct Access {
     static Scene& scene(World&);
+    static void reserveForOwner(World&,Id); // Exclude the body from World::take.
     static const JPH::Shape* shape(const Shape&);
     static JPH::BodyID body(Id id){return JPH::BodyID(uint32_t(id));}
 };

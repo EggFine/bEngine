@@ -208,7 +208,7 @@ public:
     std::span<const Stop> stops() const;       // Hinges hung from the world that hit an end.
     std::span<const Id> moved() const;         // Bodies whose pose changed, once more when they come to rest.
 
-    // Everything but level collision and characters whose position lies in the
+    // Unowned bodies (excluding level collision, limbs and walls) inside the
     // box. Bodies joined together go together, by the position of the first.
     // Take movable things out before the level below them goes.
     Parcel take(glm::vec3 low,glm::vec3 high);

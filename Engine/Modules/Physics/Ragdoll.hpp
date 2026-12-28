@@ -63,6 +63,7 @@ struct Human {
     std::array<Side,2> sides;         // Left and right.
     float arm=.06f,forearm=.045f,hand=.035f,thigh=.08f,calf=.055f; // Radii.
     float mass=75;
+    static Human adult(); // Reference 1.785 m figure for games and tests.
     std::shared_ptr<const Anatomy> build() const; // Limbs in the order above.
     // How somebody goes down who was hit in that limb. Arms and neck let go first. Hit in the
     // head they drop at once, and in a leg to that side. `seed` makes each fall its own.
@@ -86,6 +87,9 @@ public:
     const Anatomy& anatomy() const;
 
     void follow(std::span<const Pose>); // Where the animation has the limbs by the end of the next update.
+    // Opt in to falling on solid-body hits while following. Zero disables it.
+    // Positive values are a minimum estimated contact impulse in Ns.
+    void fallOnImpact(float minimum);
     // A blow in Ns at a point of the world. `daze` from 0 to 1 is how much of
     // its strength the limb loses, and those around it less and less.
     void strike(int limb,glm::vec3 impulse,glm::vec3 at,float daze=1);
