@@ -57,9 +57,16 @@ int main() try {
     controls.begin();
     CHECK(!controls.focus());
     be::net::Channel listener, client;
-    CHECK(listener.listen(0, 4, true));
     be::net::Beacon room, browser;
-    CHECK(browser.listen(listener.port()));
+    // The OS chooses a free TCP port, but the same UDP number may already
+    // be in use. Reserve both before starting either end of the test.
+    bool bound = false;
+    for (int attempt = 0; attempt < 8 && !bound; ++attempt) {
+        CHECK(listener.listen(0, 4, true));
+        bound = browser.listen(listener.port());
+        if (!bound) listener.close();
+    }
+    CHECK(bound);
     CHECK(!room.announce(listener.port(), std::string(513, 'x'), true));
     CHECK(room.announce(listener.port(), "loopback", true));
     std::optional<be::net::Announcement> announcement;
