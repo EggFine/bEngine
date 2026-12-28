@@ -12,7 +12,7 @@ namespace {
 using namespace be::play;
 constexpr int width=960,height=540,top=44,bottom=62;
 constexpr be::Extent resolution{768,432};
-constexpr std::string_view scenarios[]{"impact","supports","knockdown","sandbox"};
+constexpr std::string_view scenarios[]{"impact","supports","knockdown","sandbox","fatigue","cascade","room","pressure","budget"};
 
 struct Player {
     int scene{};
@@ -28,6 +28,20 @@ struct Player {
         cursor=1;
         paused=scene==3;
     }
+    void lift(){
+        if(scene!=7||trace.trial.liftStep||step()<trace.blocked)return;
+        auto plan=trace.trial;
+        plan.liftStep=step()+1;
+        plan.steps=std::max(plan.steps,plan.liftStep+340);
+        trace=runWall(plan);
+        paused=false;
+    }
+    void material(){
+        if(scene!=3)return;
+        auto plan=trace.trial;
+        plan.wall.preset(be::physics::WallMaterial((int(plan.wall.material)+1)%3));
+        trace=runWall(plan);
+    }
     void seek(double position){
         cursor=std::clamp(position,1.,double(trace.trial.steps));
         paused=true;
@@ -40,7 +54,7 @@ struct Player {
         // Branch at the displayed step when the user rewinds and fires.
         std::erase_if(plan.hits,[&](const auto& h){return h.step>step();});
         if(plan.hits.size()>=128)return;
-        plan.hits.push_back({step()+1,plan.wall.cellCentre(*cell),{0,0,light?55.f:160.f}});
+        plan.hits.push_back({step()+1,plan.wall.cellCentre(*cell),{0,0,light?(plan.wall.fatigue.rate>0?80.f:55.f):160.f}});
         trace=runWall(plan);
         ++cursor;
         paused=false;
@@ -54,19 +68,28 @@ struct Player {
         SDL_FRect target{0,top,width,height};
         SDL_RenderTexture(r,texture,nullptr,&target);
         SDL_SetRenderDrawColor(r,243,247,250,255);
-        const auto status=f.rising?"RISING":f.resting?"RESTING":f.released?"FALLING":f.idle?"STANDING":"";
+        const char* reasons[]{"","PINNED","NO CLEARANCE","NO FOOTING","NO HANDHOLD","HIT","UNSETTLED"};
+        const char* phases[]{"","WAITING","ROLLING","BRACING","RISING","STANDING"};
+        const auto status=f.rise.reason!=be::physics::RiseBlock::None?reasons[int(f.rise.reason)]:
+                          f.rise.phase!=be::physics::RisePhase::None?phases[int(f.rise.phase)]:f.rising?"RISING":f.resting?"RESTING":f.released?"FALLING":f.idle?"STANDING":"";
         SDL_RenderDebugTextFormat(r,24,18,"bEngine    /    %s     %03u / %03u     %s    %s",scenarios[scene].data(),
                                   step(),trace.trial.steps,paused?"PAUSED":slow?"0.25x":"1.00x",status);
         SDL_RenderDebugTextFormat(r,594,18,"ANCHORS %u    ATTACHED %02u   LOOSE GROUPS %02u",
                                   f.anchors,f.supported,unsigned(f.debris.size()));
         SDL_RenderDebugText(r,24,top+height+20,
-            "1  Impact     2  Supports     3  Knockdown     4  Sandbox        Space  Pause    Arrows  Step    S  Slow    R  Restart");
+            "1 Impact  2 Supports  3 Knockdown  4 Sandbox  5 Fatigue  6 Cascade  7 Room  8 Rescue  9 Budget   Space Pause  R Reset");
         SDL_SetRenderDrawColor(r,82,212,202,255);
         SDL_FRect progress{0,top+height,width*float(cursor/trace.trial.steps),5};
         SDL_RenderFillRect(r,&progress);
-        SDL_RenderDebugText(r,24,top+height+40,scene==3 ?
-            "Click a block to strike it. Right click for a light tap. Rewind and click to try a different hit." :
-            "Drag the timeline to inspect a step. Cyan marks supports. Orange marks detached blocks. Press 4 to try your own hits.");
+        const char* presets[]{"Classic","Brick","Wood"};
+        if(scene==3)SDL_RenderDebugTextFormat(r,24,top+height+40,
+            "M Material [%s]   Left Strong hit   Right Tap   Damaged seams %zu   Arrows Step   S Slow",
+            presets[int(trace.trial.wall.material)],f.damage.size());
+        else if(scene==7&&!trace.trial.liftStep)SDL_RenderDebugText(r,24,top+height+40,
+            "E Lift the beam once pinned     Drag to rewind     Arrows Step     S Slow");
+        else SDL_RenderDebugTextFormat(r,24,top+height+40,
+            "Damaged seams %zu    Waiting splits %zu    Blocker %llu    Drag to seek    Arrows Step    S Slow",
+            f.damage.size(),f.pending.size(),static_cast<unsigned long long>(f.rise.tag));
         SDL_RenderPresent(r);
     }
 };
@@ -95,9 +118,17 @@ int show(bool smoke){
         p.seek(1);
         p.hit(width/2,top+height/2,true);
         if(!p.trace.events.empty())throw std::runtime_error("Rewind failed");
+        p.material();
+        p.hit(width/2,top+height/2,true);
+        if(p.trace.frames[2].damage.empty())throw std::runtime_error("Material selection failed");
+        p.start(7);
+        p.seek(270);
+        p.lift();
+        if(!p.trace.stood)throw std::runtime_error("Interactive lift failed");
+        p.draw(r,texture.get());
         return 0;
     }
-    p.start(1);
+    p.start(6);
     bool dragging=false;
     auto last=SDL_GetTicksNS();
     for(;;){
@@ -112,7 +143,9 @@ int show(bool smoke){
                 if(k==SDLK_ESCAPE)return 0;
                 if(k==SDLK_LEFT||k==SDLK_RIGHT)p.seek(p.step()+(k==SDLK_LEFT?-1.:1.));
                 if(e.key.repeat)continue;
-                if(k>=SDLK_1&&k<=SDLK_4)p.start(int(k-SDLK_1));
+                if(k>=SDLK_1&&k<=SDLK_9)p.start(int(k-SDLK_1));
+                if(k==SDLK_E)p.lift();
+                if(k==SDLK_M)p.material();
                 if(k==SDLK_R)p.start(p.scene);
                 if(k==SDLK_S)p.slow=!p.slow;
                 if(k==SDLK_SPACE){
@@ -146,20 +179,22 @@ int main(int argc,char** argv) try {
     using namespace be::play;
     if(argc==1||(argc==2&&std::string_view(argv[1])=="--smoke-test"))return show(argc==2);
     if(argc!=2&&argc!=4){
-        std::cerr<<"Usage: bEngineDestruction impact|supports|knockdown|determinism [step out.png]\n"
+        std::cerr<<"Usage: bEngineDestruction impact|supports|knockdown|fatigue|cascade|room|pressure|budget|determinism [step out.png]\n"
                     "       Use all instead of a step and a directory for an entire sequence.\n";
         return 2;
     }
     const auto trace=runWall(wallCase(argv[1]));
     if(auto why=checkWall(argv[1],trace);!why.empty())throw std::runtime_error(why);
     for(const auto& e:trace.events){
-        std::cout<<"step "<<e.step<<"   broken "<<e.broken.size()<<"   anchors "<<e.anchors
+        std::cout<<"step "<<e.step<<"   damaged "<<e.damaged.size()<<"   broken "<<e.broken.size()<<"   anchors "<<e.anchors
                  <<"   attached "<<e.supported<<"   detached";
         for(const auto& g:e.detached)std::cout<<" ["<<g.front()<<" + "<<g.size()-1<<"]";
+        for(auto tag:e.released)std::cout<<"   released "<<tag;
+        if(e.deferred)std::cout<<"   deferred "<<e.error;
         std::cout<<'\n';
     }
     if(trace.knocked)std::cout<<"knocked down "<<trace.knocked<<"   blocked "<<trace.blocked
-                              <<"   retry "<<trace.restarted<<"   standing "<<trace.stood<<'\n';
+                              <<"   cleared "<<trace.cleared<<"   retry "<<trace.restarted<<"   standing "<<trace.stood<<'\n';
     if(argc==2)return 0;
     const auto save=[&](unsigned step,const std::filesystem::path& path){
         constexpr int width=960,height=540;

@@ -1,17 +1,46 @@
 #include "Runtime/WallTrial.hpp"
 #include <iostream>
+#include <algorithm>
 #include <stdexcept>
 
 using namespace be::play;
 int main() try {
-    for(auto name:{"impact","supports","knockdown","determinism"}){
+    for(auto name:{"impact","supports","knockdown","determinism","fatigue","cascade","budget","pressure","room"}){
         auto plan=wallCase(name);
+        plan.diagnostics=true;
         const auto trace=runWall(plan);
+        if(trace.diagnostics.size()!=plan.steps||trace.diagnostics.back().step!=plan.steps)
+            throw std::runtime_error("Missing step diagnostics");
+        plan.diagnostics=false;
         std::cout<<name<<" events="<<trace.events.size()<<" hit="<<trace.knocked<<" blocked="<<trace.blocked
                  <<" restarted="<<trace.restarted<<" stood="<<trace.stood<<'\n';
         if(auto reason=checkWall(name,trace);!reason.empty())throw std::runtime_error(reason);
         if(compareWalls(trace,runWall(plan)))throw std::runtime_error("Identical replay diverged");
-        if(std::string_view(name)=="impact"){
+        const std::string_view test=name;
+        if(test=="room"||test=="cascade"||test=="budget"||test=="pressure")
+            if(auto why=checkWallScheduling(trace);!why.empty())throw std::runtime_error(why);
+        if(test=="room"){
+            if(!std::ranges::any_of(trace.riseEvents,[&](const auto& e){
+                    return e.step==trace.blocked&&e.status.tag==7001;
+                })||
+               trace.frames[trace.blocked-1].rise.tag!=7001)
+                throw std::runtime_error("No reproducible obstruction");
+            plan.liftStep+=25;
+            const auto late=runWall(plan);
+            if(!late.stood||late.cleared<=trace.cleared)throw std::runtime_error("Delayed grab did not delay relief");
+            auto diff=compareWalls(trace,late);
+            if(!diff||diff->step<trace.trial.liftStep||diff->step>=plan.liftStep)
+                throw std::runtime_error("Missing divergence on grab");
+        }
+        if(test=="fatigue"){
+            plan.strengths={{trace.events[0].damaged.front(),120}};
+            const auto diff=compareWalls(trace,runWall(plan));
+            if(!diff||diff->step!=1||!diff->field.starts_with("damage["))
+                throw std::runtime_error("Divergence before first break was missed");
+        }
+        if(test=="impact"){
+            if(trace.diagnostics[1].corrections.empty()||trace.diagnostics[1].fractures.empty())
+                throw std::runtime_error("First collision lacks a trace");
             const auto bond=trace.events.front().broken.front();
             plan.strengths={{bond,1000}};
             const auto diff=compareWalls(trace,runWall(plan));

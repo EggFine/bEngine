@@ -17,11 +17,19 @@ struct WallTrial {
     int workers{};
     std::vector<WallInput> hits;
     std::vector<std::pair<uint16_t,float>> strengths;
-    bool projectile{},actor{};
+    bool projectile{},actor{},diagnostics{};
+    unsigned shotStep=1,riseStep{},liftStep{}; // Zero lift leaves the obstacle in place.
+    unsigned bodies=256;
+    float actorX=.25f;
 };
 struct WallFrame {
     unsigned step{},anchors{},supported{};
     std::vector<uint16_t> broken;
+    std::vector<std::pair<uint16_t,float>> damage;
+    std::vector<physics::MemberState> members;
+    std::vector<physics::PendingSplit> pending;
+    physics::RiseStatus rise;
+    physics::Stats stats;
     std::vector<physics::WallPiece> pieces;
     std::vector<physics::DebrisState> debris;
     std::vector<bool> grounded;
@@ -36,7 +44,9 @@ struct WallTrace {
     std::vector<WallFrame> frames;
     std::vector<physics::Fracture> events;
     std::vector<unsigned> missed;
-    unsigned knocked{},blocked{},restarted{},stood{};
+    unsigned knocked{},blocked{},cleared{},restarted{},stood{};
+    std::vector<physics::StepTrace> diagnostics;
+    std::vector<physics::RiseEvent> riseEvents;
 };
 struct WallDifference {
     unsigned step{};
@@ -45,6 +55,8 @@ struct WallDifference {
 };
 WallTrial wallCase(std::string_view name);
 WallTrace runWall(const WallTrial&);
+// Compare event order and sampled state using several worker and update counts.
+std::string checkWallScheduling(const WallTrace&);
 std::optional<WallDifference> compareWalls(const WallTrace& expected,const WallTrace& actual);
 // Each built-in case checks an outcome beyond matching its own replay.
 std::string checkWall(std::string_view name,const WallTrace&);

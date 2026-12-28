@@ -151,7 +151,7 @@ Mesh block(vec3 dimensions){
 void camera(Layer3D& view,const physics::WallSpec& wall,bool withActor,Extent size){
     const auto focus=withActor?vec3(0,1.42f,1.34f):vec3(0,wall.size.y*.44f,.1f);
     const float aspect=float(size.width)/float(size.height);
-    const auto h=withActor?std::max(5.15f,6.6f/aspect):std::max(1.44f*wall.size.y,1.36f*wall.size.x/aspect);
+    const auto h=withActor?std::max(wall.members.empty()?5.15f:5.95f,6.6f/aspect):std::max(1.44f*wall.size.y,1.36f*wall.size.x/aspect);
     view.eye=focus+normalize(withActor?vec3(6,2.6f,3.2f):vec3(3.7f,2.1f,7))*20.f;
     view.viewProjection=orthoRH_ZO(-h*aspect/2,h*aspect/2,-h/2,h/2,.02f,80.f)*lookAtRH(view.eye,focus,verticalUp);
 }
@@ -183,15 +183,33 @@ std::vector<uint8_t> drawWall(const WallTrace& trace,unsigned step,Extent size){
         const float h=std::max(.01f,p.position.y);
         shadows.push_back({vec2(p.position.x,p.position.z)-vec2(.24f,.20f)*h,1/(radius*radius+h*.04f),.35f/(1+3*h)});
     };
+    std::vector<float> wear(f.pieces.size());
+    for(const auto& [id,damage]:f.damage){
+        const auto& b=trace.bonds[id];
+        wear[b.a]=std::max(wear[b.a],damage);
+        if(b.b!=physics::Foundation)wear[b.b]=std::max(wear[b.b],damage);
+    }
     for(const auto& piece:f.pieces){
         const bool anchor=piece.cell==0||piece.cell==wall.columns-1;
-        const vec3 masonry=vec3(.12f,.28f,.41f)*(.90f+float((piece.cell*31)%17)*.014f);
-        auto color=piece.attached?masonry:vec3(.97f,.37f,.066f);
+        const auto base=wall.material==physics::WallMaterial::Wood?vec3(.56f,.31f,.13f):
+                        wall.material==physics::WallMaterial::Brick?vec3(.49f,.15f,.095f):vec3(.12f,.28f,.41f);
+        const vec3 masonry=base*(.90f+float((piece.cell*31)%17)*.014f);
+        auto color=piece.attached?mix(masonry,gold,wear[piece.cell]):vec3(.97f,.37f,.066f);
         if(anchor&&piece.attached){
             const auto id=uint16_t(trace.bonds.size()-(piece.cell==0?2:1));
             color=std::ranges::find(f.broken,id)==f.broken.end()?cyan:vec3(.98f,.13f,.04f);
         }
         place(piece.attached?brick:fragment,piece.pose,color,.31f);
+    }
+    std::vector<Mesh> structure;
+    structure.reserve(f.members.size());
+    for(size_t i=0;i<f.members.size();++i){
+        const auto& m=f.members[i];
+        const auto& spec=wall.members[i];
+        auto color=spec.kind==physics::MemberKind::Slab?vec3(.44f,.53f,.57f):steel;
+        if(f.rise.blocker!=physics::Id::None&&f.rise.tag==m.tag)color=vec3(.85f,.10f,.04f);
+        else if(m.released&&spec.kind==physics::MemberKind::Beam)color=gold;
+        place(structure.emplace_back(block(spec.size)),m.pose,color,.52f);
     }
     if(f.beam){
         beam=block({1.8f,.22f,.96f});
