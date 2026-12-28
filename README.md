@@ -74,7 +74,7 @@ Each part builds as its own module, so a 2D game never pulls in Vulkan and a hea
 
 **AI tools**
 - [bengine-player](.agents/skills/bengine-player/SKILL.md) drives the character controller in a test tile. Inspect the first-person view, control the player in real time, capture failures, replay inputs and retest edited scripts.
-- [Breakable walls](Docs/Destruction.md) with supported islands, solid debris, collision-driven knockdowns and persistent damage. Run `bEngineDestruction` for interactive shots or replay a trial with the MCP wall tools.
+- [Breakable walls](Docs/Destruction.md) with cumulative damage, secondary fracture, supported beams and slabs, and physics-driven recovery. Run `bEngineDestruction` and press 8, then E to lift the beam when pinned. Reproduce the room with the MCP wall tools.
 - [Local MCP server and Agent Skills](Docs/AI.md) for inspecting projects, editing prefabs, previewing physics, testing numeric gameplay scripts and exercising town interactions. The server uses standard I/O and needs no GPU or model key.
 - Use the four [bundled skills](.agents/skills) directly in Codex or as MCP prompts. Changes support dry runs, revision checks and per-session undo.
 

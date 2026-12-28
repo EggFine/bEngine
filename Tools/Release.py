@@ -88,12 +88,17 @@ def smoke(folder, gpu):
                     + request(2, "prompts/list")
                     + request(3, "tools/call", name="scene_preview", arguments={"path": "Lantern.beprefab"})
                     + request(4, "tools/call", name="wall_test", arguments={"case": "impact"})
-                    + request(5, "tools/call", name="wall_replay", arguments={"workers": 2}))
+                    + request(5, "tools/call", name="wall_replay", arguments={"workers": 2})
+                    + request(6, "tools/call", name="wall_test", arguments={"case": "room", "diagnostics": True})
+                    + request(7, "tools/call", name="wall_observe", arguments={"step": 240}))
         response = subprocess.run([server, "--project", folder / "Assets", "--read-only"],
                                   input=messages, stdout=subprocess.PIPE, check=True, timeout=30, encoding="utf-8")
-        init, skills, preview, wall, replay = [json.loads(line)["result"] for line in response.stdout.splitlines()]
+        init, skills, preview, wall, replay, room, pin = [json.loads(line)["result"] for line in response.stdout.splitlines()]
         if (init["serverInfo"]["name"] != "bengine" or preview["isError"] or
                 not wall["structuredContent"]["passed"] or not replay["structuredContent"]["matched"] or
+                not room["structuredContent"]["passed"] or
+                pin["structuredContent"]["actor"]["rise"]["tag"] != "7001" or
+                pin["structuredContent"]["diagnostics"]["step"] != 240 or
                 preview["content"][1]["mimeType"] != "image/png" or len(skills["prompts"]) != 4):
             raise ValueError("Installed MCP server failed its smoke test")
         for skill in skills["prompts"]:

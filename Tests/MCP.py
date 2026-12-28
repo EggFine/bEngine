@@ -387,6 +387,83 @@ class MCP(unittest.TestCase):
         self.rejected("wall_observe", step=121)
         self.rejected("wall_replay", override={"bond": 84, "strength": 1})
 
+    def test_wall_diagnostics(self):
+        self.start("--read-only")
+        self.rejected("wall_test", case="impact", liftStep=40)
+        self.rejected("wall_test", case="cascade", splitsPerStep=0)
+        shot = self.call("wall_test", case="impact", diagnostics=True)
+        self.assertTrue(shot["passed"], shot["reason"])
+        frame = self.call("wall_observe", step=2)
+        self.assertEqual(frame["performance"]["samples"], 2)
+        self.assertTrue(frame["performance"]["traced"])
+        trace = frame["diagnostics"]
+        self.assertEqual(trace["step"], 2)
+        self.assertTrue(trace["contacts"] and trace["bodies"] and trace["corrections"])
+        self.assertGreater(trace["energyJ"]["before"], 0)
+        self.assertEqual(trace["fractures"][0]["broken"], shot["firstFailure"]["bonds"])
+        self.assertIn("returnedNs", trace["corrections"][0])
+        self.assertGreater(trace["contacts"][0]["estimatedNs"], 0)
+        self.assertIsNone(shot["performance"]["firstViolation"])
+        self.assertEqual(shot["performance"]["overflowSteps"], 0)
+        self.assertGreaterEqual(shot["performance"]["p99Ms"], shot["performance"]["p95Ms"])
+        self.assertTrue(self.call("wall_replay", diagnostics=False, workers=4)["matched"])
+
+        fatigue = self.call("wall_test", case="fatigue")
+        self.assertEqual(fatigue["firstFailure"]["step"], 49)
+        self.assertNotIn("diagnostics", self.call("wall_observe", step=25))
+        state = self.call("wall_observe", step=1)
+        i = state["damage"][0]["bond"]
+        self.assertTrue(0 < state["bonds"][i]["damage"] < 1)
+        changed = self.call("wall_replay", override={"bond": i, "strength": 120})
+        self.assertEqual(changed["difference"]["step"], 1)
+        self.assertEqual(changed["difference"]["field"], f"damage[{i}]")
+        original, replay = changed["reproduce"]
+        self.assertEqual(original, fatigue["reproduce"])
+        self.call(original["tool"], **original["arguments"])
+        again = self.call(replay["tool"], **replay["arguments"])
+        self.assertEqual(again["difference"], changed["difference"])
+        hit = {"step": 1, "point": [.25, 1.25, 0], "impulse": [0, 0, 80]}
+        wood = self.call("wall_run", wall="1/0/0", steps=10, hits=[hit], material="wood")
+        self.assertEqual(wood["supported"], 47)
+        self.assertTrue(wood["secondary"])
+        brick = self.call("wall_run", wall="1/0/0", steps=10, hits=[hit], material="brick",
+                          secondary=False, maxDebris=3, splitsPerStep=1)
+        self.assertEqual(brick["supported"], 48)
+        self.assertEqual(len(brick["damage"]), 4)
+        self.assertFalse(brick["secondary"])
+
+    def test_wall_room(self):
+        self.start("--read-only")
+        for case in ("cascade", "budget", "pressure", "room"):
+            run = self.call("wall_test", case=case)
+            self.assertTrue(run["passed"], run["reason"])
+            self.assertTrue(self.call("wall_replay", workers=4)["matched"])
+            self.assertEqual(sum(len(g["cells"]) for g in run["groups"]) + run["supported"], 48)
+            self.assertTrue(any(e["sourceCell"] is not None for e in run["events"]))
+            if case == "budget":
+                self.assertTrue(run["pending"])
+                self.assertEqual(run["stats"]["bodies"], 10)
+                self.assertTrue(any(e["deferred"] for e in run["events"]))
+            if case == "pressure":
+                self.assertEqual(run["actor"]["rise"]["reason"], "pinned")
+                self.assertFalse(run["actor"]["stood"])
+        self.assertEqual(run["firstFailure"]["step"], 51)
+        for step in (100, 150, 179, 180):
+            frame = self.call("wall_observe", step=step)
+            self.assertEqual(frame["members"][0]["released"], step >= 180)
+            self.assertEqual(frame["members"][2]["parents"], ["7003", "7004"])
+        actor = run["actor"]
+        self.assertTrue(0 < actor["knocked"] < actor["blocked"] < actor["cleared"] <= actor["restarted"] < actor["stood"])
+        blocked = self.call("wall_observe", step=actor["blocked"])["actor"]
+        self.assertEqual(blocked["rise"]["reason"], "pinned")
+        self.assertEqual(blocked["rise"]["tag"], "7001")
+        self.assertGreaterEqual(blocked["rise"]["limb"], 0)
+        self.assertEqual(blocked["cleared"], 0)
+        self.assertIn("bracing", [e["phase"] for e in actor["events"]])
+        diff = self.call("wall_replay", liftStep=0)["difference"]
+        self.assertGreaterEqual(diff["step"], 270)
+        self.assertEqual(self.call("wall_observe")["actor"]["stood"], actor["stood"])
+
     def test_wall_project(self):
         self.start("--read-only")
         walls = self.call("wall_list")["walls"]
