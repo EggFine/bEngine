@@ -68,7 +68,7 @@ Each part builds as its own module, so a 2D game never pulls in Vulkan and a hea
 
 **Gameplay**
 - Jolt character movement with stairs, slopes, crouching, jumping and ledge climbing, an orbiting follow camera, extra agents in the same scene, and collision built from a level's own triangles.
-- [Rigid bodies and ragdolls](Docs/Physics.md) with per-body continuous collision detection and interruptible recovery from a fall back to animation.
+- [Rigid bodies and ragdolls](Docs/Physics.md) with per-body continuous collision detection and interruptible get-up motions from prone and supine poses.
 - XPBD cloth for garments.
 - An inventory module with slot-based storage, containers that keep their contents wherever they go, drag-and-drop moves, item piles in the world and text saves. It has no rendering dependency.
 

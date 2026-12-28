@@ -260,7 +260,7 @@ void testRecovery(){
     check(distance(down,p)<1.e-4f&&r.limb(id)>=0&&visible()==id,"recovery preserves the pose and bodies",distance(down,p));
     float fastest=0,open=0,low=99;
     int rising=0;
-    for(int i=0;i<70;++i){
+    for(int i=0;i<155;++i){
         if(i==15){
             const glm::vec3 by{64,0,-32};
             w.shift(by);
@@ -280,7 +280,7 @@ void testRecovery(){
     }
     check(open<1.e-4f&&fastest<10,"recovery stays joined across an origin shift",fastest);
     check(low>.01f,"recovery clears the floor",low);
-    check(rising>=37&&rising<=40&&r.idle()&&distance(p,target)<1.e-4f,"recovery reaches the moving animation",rising);
+    check(rising>=112&&rising<=115&&r.idle()&&distance(p,target)<1.e-4f,"recovery reaches the moving animation",rising);
     check(w.contains(id)&&visible()==Id::None,"recovered limbs return to the animation layer");
     // Compare against ordinary following: joint limits may prevent the
     // actual bodies from reaching every angle of the animation exactly.
@@ -308,9 +308,83 @@ void testRecovery(){
     for(int i=0;i<360;++i)w.update(frame);
     check(r.resting()&&r.centre().y<.3f,"the second fall comes to rest",r.centre().y);
     check(r.recover(target),"a second recovery can start");
-    for(int i=0;i<35;++i)w.update(2*frame);
+    for(int i=0;i<80;++i)w.update(2*frame);
     r.pose({},p);
     check(r.idle()&&distance(p,steady)<.02f,"recovery also works over multiple steps",distance(p,steady));
+}
+// Reaching the standing pose is not enough. The old straight-body blend
+// reached it with both knees nearly locked, while the feet slid backwards.
+void testGetUp(){
+    using H=Human;
+    const auto rig=person();
+    for(bool prone:{false,true}){
+        World w({.threads=0});
+        ground(w);
+        auto target=standing({0,.01f,0});
+        Ragdoll doll(w,rig,target);
+        for(int i=0;i<36;++i)w.update(frame);
+        doll.strike(H::Chest,{0,0,prone?45.f:-45.f},on(target[H::Chest],{0,1.35f,0}));
+        doll.release(.12f,H::slump(H::Chest,1));
+        for(int i=0;i<360;++i)w.update(frame);
+        Poses p;
+        doll.pose({},p);
+        check(doll.resting()&&((p[H::Chest].rotation*glm::vec3(0,0,1)).y<0)==prone,"settled on the intended side");
+        target=standing({doll.centre().x,.01f,doll.centre().z},.35f);
+        check(doll.recover(target,1.08f),"able to get up from the floor");
+        int brace=0,crouch=0,extended=0;
+        float drift=0,open=0;
+        for(int tick=0;tick<160;++tick){
+            doll.follow(target);
+            w.update(frame);
+            doll.pose(target,p);
+            write(prone?"prone":"supine",tick*frame,p);
+            open=std::max(open,gap(*rig,p));
+            const float hips=doll.centre().y;
+            const float head=on(p[H::Head],{0,1.68f,.04f}).y;
+            bool tucked=true,planted=true,braced=true,kneeling=true;
+            for(int side=0;side<2;++side){
+                const auto leg=side?H::RightThigh:H::LeftThigh,hand=side?H::RightHand:H::LeftHand;
+                const float sign=side?-1.f:1.f;
+                const auto hip=on(p[leg],rig->limbs()[leg].at);
+                const auto knee=on(p[leg+1],rig->limbs()[leg+1].at);
+                const auto ankle=on(p[leg+2],rig->limbs()[leg+2].at);
+                tucked&=glm::dot(knee-hip,ankle-knee)<0; // More than a right angle.
+                kneeling&=knee.y<.12f;
+                braced&=on(p[hand],{sign*.553f,.99f,.32f}).y<.06f;
+                const glm::vec3 toe{sign*.195f,0,.19f};
+                const auto at=on(p[leg+2],toe);
+                planted&=std::abs(at.y)<.035f;
+                if(hips>.65f){
+                    const auto delta=at-on(target[leg+2],toe);
+                    drift=std::max(drift,glm::length(glm::vec2(delta.x,delta.z)));
+                }
+            }
+            if(braced&&(prone?(hips>.30f&&kneeling):(hips<.25f&&head>.50f)))++brace;
+            if(brace&&hips>.26f&&hips<.58f&&tucked&&planted)++crouch;
+            if(crouch&&hips>.65f&&planted)++extended;
+        }
+        check(brace>=8,prone?"hands and knees support the chest":"sits up on the hands before lifting the hips",brace);
+        check(crouch>=5&&extended>=20,"both knees fold before pushing up from the feet",crouch);
+        check(drift<.035f&&open<.0001f&&doll.idle(),"toes stay planted through leg extension",drift);
+    }
+    // Both planned feet need support. Losing it must stop the drive.
+    World w({.threads=0});
+    auto floor=block(w,{-2,-1,-2},{2,0,2});
+    auto flat=standing({0,0,0});
+    const auto pivot=rig->limbs()[H::Pelvis].at;
+    for(auto& p:flat){
+        p.rotation=glm::angleAxis(glm::radians(-90.f),glm::vec3(1,0,0));
+        p.position=glm::vec3(0,.135f,0)-p.rotation*pivot;
+    }
+    Ragdoll doll(w,rig,flat);
+    doll.release(0);
+    check(!doll.recover(standing({1.95f,.01f,0}))&&doll.resting(),"no step off a ledge");
+    const auto target=standing({0,.01f,0});
+    check(doll.recover(target),"supported destination accepted");
+    for(int i=0;i<45;++i)w.update(frame);
+    w.remove(floor);
+    for(int i=0;i<25;++i)w.update(frame);
+    check(!doll.recovering()&&doll.released()&&doll.centre().y<0,"a collapsing floor interrupts getting up");
 }
 void testPacked(){
     const auto body=person();
@@ -412,7 +486,7 @@ void bench(){
 int main(int argc,char** argv){
     if(argc>1&&std::string_view(argv[1])=="--bench"){bench();return 0;}
     if(argc>2&&std::string_view(argv[1])=="--trace")trace=open(argv[2]);
-    testFalls();testMany();testBlows();testRecovery();testPacked();testHeap();
+    testFalls();testMany();testBlows();testRecovery();testGetUp();testPacked();testHeap();
     if(trace)std::fclose(trace);
     std::printf("%s\n",fails?"FAILED":"All ragdoll tests passed");
     return fails!=0;

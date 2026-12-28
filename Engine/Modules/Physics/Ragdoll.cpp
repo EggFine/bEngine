@@ -1,5 +1,6 @@
 #include "Modules/Physics/Ragdoll.hpp"
 #include "Modules/Physics/Scene.hpp"
+#include "Modules/Physics/GetUp.hpp"
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -41,6 +42,7 @@ glm::vec3 on(const Pose& p,glm::vec3 v){return p.position+p.rotation*v;}
 }
 struct Anatomy::Impl {
     std::vector<Limb> limbs;
+    std::unique_ptr<const Human> human;
     std::vector<glm::vec3> centres; // Of mass.
     JPH::Ref<Kin> kin=new Kin;
     float mass{};
@@ -149,7 +151,9 @@ std::shared_ptr<const Anatomy> Human::build() const {
         set(legs+1,legs,rod(s.knee,s.ankle,calf),.0465f,s.knee,shin,rotated(femur,68,x),x,{68,0,-6,6},1.5f,155,25);
         set(legs+2,legs+1,rounded(s.foot),.0145f,s.ankle,shin,rotated(shin,10,x),x,{32,14,-10,10},.8f,80);
     }
-    return std::make_shared<const Anatomy>(std::move(l));
+    auto body=std::make_shared<Anatomy>(std::move(l));
+    body->impl->human=std::make_unique<Human>(*this);
+    return body;
 }
 std::array<Give,Human::Count> Human::slump(int limb,uint32_t seed){
     const auto any=[&](float low,float high){
@@ -205,6 +209,7 @@ struct Ragdoll::Impl final : Tenant {
         Pose driven;     // Spring target at the last step.
     };
     std::vector<Rise> rising;
+    std::optional<GetUp> getUp;
     glm::vec3 riseOrigin{};
     float elapsed=0,duration=0;
     bool relaxed=false;
@@ -316,9 +321,16 @@ struct Ragdoll::Impl final : Tenant {
             const auto length=glm::length(target[i].rotation);
             need(finite(target[i].position)&&length>1e-6f&&std::isfinite(length),"Invalid recovery pose");
         }
+        const auto start=on(now(body(parts[0])),about.limbs[0].at);
+        std::optional<GetUp> plan;
+        if(about.human){
+            plan=GetUp::plan(world,*about.human,start,now(body(parts[Human::Chest])).rotation,target);
+            if(plan&&!plan->supported(world,*about.human,start,target[Human::LeftFoot],target[Human::RightFoot]))return false;
+        }
         rising.resize(parts.size());
-        riseOrigin=on(now(body(parts[0])),about.limbs[0].at);
+        riseOrigin=start;getUp=plan;
         elapsed=0;duration=seconds;
+        if(getUp)duration=std::max(duration,getUp->prone?2.1f:1.9f);
         for(size_t i=0;i<parts.size();++i){
             auto& p=parts[i];
             const auto& l=about.limbs[i];
@@ -350,18 +362,28 @@ struct Ragdoll::Impl final : Tenant {
     }
     // Blend about joints, not model origins. Children follow their parent's
     // rotation even when getting up facing a different direction.
-    Pose rise(size_t i,float t) const {
+    Pose rise(size_t i,float t,const GetUp::Bend* bend) const {
         const auto& l=about.limbs[i];
         const auto& goal=parts[i].now;
-        if(!i){
-            const auto q=glm::slerp(rising[i].local,goal.rotation,t);
-            return {glm::mix(riseOrigin,on(goal,l.at),t)-q*l.at,q};
+        const size_t parent=i?size_t(l.parent):0;
+        const auto local=i?glm::conjugate(parts[parent].now.rotation)*goal.rotation:goal.rotation;
+        auto q=rising[i].local;
+        auto at=riseOrigin;
+        if(bend){
+            const auto& rotations=bend->rotation;
+            const auto mid=i?glm::conjugate(rotations[parent])*rotations[i]:rotations[i];
+            q=glm::slerp(q,mid,bend->enter);
+            at=glm::mix(at,bend->pelvis,bend->enter);
+            t=bend->leave;
         }
-        const auto parent=size_t(l.parent);
-        const auto& up=rising[parent].driven;
-        const auto local=glm::conjugate(parts[parent].now.rotation)*goal.rotation;
-        const auto q=glm::normalize(up.rotation*glm::slerp(rising[i].local,local,t));
-        return {on(up,l.at)-q*l.at,q};
+        q=glm::slerp(q,local,t);
+        if(i){
+            const auto& up=rising[parent].driven;
+            at=on(up,l.at);
+            q=up.rotation*q;
+        }else at=glm::mix(at,on(goal,l.at),t);
+        q=glm::normalize(q);
+        return {at-q*l.at,q};
     }
     void rest(){
         std::vector<BodyID> all;
@@ -377,9 +399,12 @@ struct Ragdoll::Impl final : Tenant {
     void before(float h,int left) override {
         if(loose&&std::ranges::none_of(parts,[&](const Part& p){return body(p).IsActive();})){asleep=true;slept+=h;spent=std::max(spent,Flat);return;}
         if(loose&&asleep)wake(); // Something ran into it.
+        if(!loose&&getUp&&!getUp->supported(world,*about.human,riseOrigin,parts[Human::LeftFoot].goal,parts[Human::RightFoot].goal))
+            release(0,{});
         const float hold=!loose?1.f:letting>0?std::max(0.f,1-age/letting):0.f;
         if(!rising.empty())elapsed+=h;
         const float progress=rising.empty()?0.f:glm::smoothstep(0.f,duration,elapsed);
+        std::optional<GetUp::Bend> bend;
         if(hold>0)for(size_t i=0;i<parts.size();++i){
             auto& p=parts[i];
             p.last=p.now;
@@ -395,7 +420,9 @@ struct Ragdoll::Impl final : Tenant {
             // Keep the animation samples intact for pose(). A new release
             // fades the pull from here, without aiming at the final pose.
             const auto& last=rising.empty()?p.last:rising[i].driven;
-            const auto aim=rising.empty()?p.now:rise(i,progress);
+            if(i==0&&!rising.empty()&&getUp)
+                bend=getUp->sample(*about.human,riseOrigin,p.now,std::min(elapsed/duration,1.f));
+            const auto aim=rising.empty()?p.now:rise(i,progress,bend?&*bend:nullptr);
             const auto was=on(last,about.centres[i]);
             b.SetLinearVelocityClamped(j(pull(g(b.GetLinearVelocity()),(on(aim,about.centres[i])-was)/h,was-on(at,about.centres[i]))));
             b.SetAngularVelocityClamped(j(pull(g(b.GetAngularVelocity()),turning(aim.rotation*glm::conjugate(last.rotation))/h,
@@ -405,7 +432,7 @@ struct Ragdoll::Impl final : Tenant {
             p.daze=std::max(0.f,p.daze-h/Recovery);
         }
         if(!rising.empty()&&(elapsed>=duration||hold<=0)){
-            rising.clear();
+            rising.clear();getUp.reset();
             // Keep the limbs colliding as they rise so that turning hips
             // cannot swing the feet through the floor.
             if(!loose)relayer(layer::anchor);

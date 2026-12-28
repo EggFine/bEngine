@@ -35,7 +35,8 @@ struct Give {
 // A figure's limbs. Made once and shared by all who are built alike. May be made on any thread.
 class Anatomy final {
     struct Impl;
-    std::unique_ptr<const Impl> impl;
+    std::unique_ptr<Impl> impl;
+    friend struct Human;
     friend class Ragdoll;
 public:
     explicit Anatomy(std::vector<Limb>); // At most 32. Those a finger or more apart in this pose never pass through each other.
@@ -92,8 +93,10 @@ public:
     void release(float seconds=.15f,std::span<const Give> ={});
     // Wake a released figure and ease back to a nearby animation without replacing its bodies.
     // Pick a clear target. Keep existing contacts until the animation takes over.
+    // For a grounded Human returning to standing, allow at least 1.9 s
+    // from the back or 2.1 s from the front. Both feet must have support.
     // Positive seconds. Short requests may be extended to respect limb speed limits.
-    // Returns false if already following. Keep calling follow() for a moving target.
+    // False if following or the planned step lacks support. Keep calling follow() for a moving target.
     bool recover(std::span<const Pose> animation,float seconds=.65f);
     bool recovering() const; // Regaining control. After this, idle() reports when all sway is gone.
     void rest();                        // Stops where it is and falls asleep.
