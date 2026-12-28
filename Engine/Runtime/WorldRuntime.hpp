@@ -1,6 +1,7 @@
 #pragma once
 #include "Modules/BuildingKit/Kit.hpp"
 #include "Modules/Character/Motor.hpp"
+#include "Modules/Physics/Fracture.hpp"
 #include "Modules/Ledger/Ledger.hpp"
 #include "Modules/World/Mesh/Mesh.hpp"
 #include "Scene/EntityPhysics.hpp"
@@ -28,6 +29,8 @@ struct WorldTile {
     character::Collision collision;
     size_t buildings{}, interiors{};
     std::shared_ptr<play::District> district;
+    // In tile coordinates. Exclude these partitions from static mesh and collision.
+    std::vector<physics::WallSpec> walls;
     size_t bytes() const;
 };
 
@@ -68,6 +71,7 @@ struct WorldOptions {
     WorldMaterials materials;
     bool renderPages = true; // Disable on dedicated servers. Collision and features are unchanged.
     bool roomLighting = false; // Indoor daylight and rain shelter for detailed buildings.
+    unsigned partitionsPerTile{}; // Opt in to plain, unperforated interior partitions.
     bool interactive = false; // Generate interaction targets, furniture and navigation.
     // Called on the owning thread for new and restored roots. Add visual
     // children, assets, custom shapes or other game-specific components here.
@@ -114,6 +118,9 @@ public:
     play::Town& town();
     character::Motor& motor();
     std::shared_ptr<physics::World> physics() const;
+    std::vector<physics::WallKey> walls() const;
+    // Valid until the next streaming update. Keep the key, not the pointer.
+    physics::BreakableWall* wall(physics::WallKey);
 
     // Persistent roots migrate with their position. Use globally unique,
     // nonzero keys. Attachments are rebuilt by instantiate.

@@ -31,7 +31,7 @@ if(TARGET bEngineEntities)
 endif()
 
 if(BENGINE_WORLD_RUNTIME)
-    add_library(bEngineWorldRuntime STATIC EXCLUDE_FROM_ALL WorldBuild.cpp WorldPlan.cpp WorldObjects.cpp WorldRuntime.cpp Town.cpp District.cpp Lighting.cpp)
+    add_library(bEngineWorldRuntime STATIC EXCLUDE_FROM_ALL WorldBuild.cpp WorldPlan.cpp WorldObjects.cpp WorldWalls.cpp WorldRuntime.cpp Town.cpp District.cpp Lighting.cpp)
     add_library(bEngine::WorldRuntime ALIAS bEngineWorldRuntime)
     target_link_libraries(bEngineWorldRuntime PUBLIC bEngine::EntityPhysics bEngine::WorldMesh
         bEngine::BuildingKit bEngine::Ledger bEngine::Character bEngine::Inventory bEngine::Climate PRIVATE Threads::Threads)

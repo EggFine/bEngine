@@ -28,6 +28,7 @@ struct Display final : WorldDisplay {
     };
     size_t live{}, published{}, uploads{}, available = SIZE_MAX;
     glm::vec3 last{};
+    float lastWall{};
     std::unique_ptr<ResidentPage> upload(const WorldPage& p) override {
         for (auto i : p.indices) check(i < p.vertices.size(), "Bad page index");
         for (auto i : p.lodIndices) check(i < p.vertices.size(), "Bad LOD index");
@@ -35,6 +36,7 @@ struct Display final : WorldDisplay {
             check(d.firstIndex + d.indexCount <= p.indices.size() && d.indexCount % 3 == 0, "Bad range");
             for (const auto& l : d.lods) check(l.firstIndex + l.indexCount <= p.lodIndices.size(), "Bad LOD range");
         }
+        if (p.vertices.size()==48*24) lastWall=p.parts.at(0).center.x;
         ++uploads;
         return std::make_unique<Page>(*this);
     }
@@ -337,9 +339,135 @@ void saveAndTravel() {
     }
 }
 
+void wallBudget() {
+    auto options = tiny();
+    options.uploadBytes = 48*(24*sizeof(Vertex)+36*sizeof(uint32_t))+sizeof(DrawRange);
+    options.generate = [](WorldRequest r,std::stop_token token) {
+        auto t = flat(r,token);
+        if (r.collision) for (int i=0;i<2;++i) {
+            physics::WallSpec wall;
+            wall.key = {71,0,i};
+            wall.base.position = {27.f+float(i)*10,0,-32};
+            t.walls.push_back(wall);
+        }
+        return t;
+    };
+    Display display;
+    WorldRuntime w(options,&display);
+    settle(w,home,options.uploadBytes);
+    check(w.ready({0,0}) && w.walls().size()==2 && display.live==4 && display.published==4,
+          "Partial wall page publication");
+    for (auto key : w.walls()) {
+        auto* wall = w.wall(key);
+        wall->hit(1,wall->centre(20),{0,0,160});
+    }
+    w.update(home,1./60); // Release.
+    w.update(home,1./60); // First integration, drawn at the previous pose.
+    w.update(home,1./60);
+    check(w.stats().uploadedBytes==options.uploadBytes,"Expected one moving wall upload");
+    // With a budget of one wall, the second must eventually catch up even
+    // while the first is still moving.
+    const auto prev = display.lastWall;
+    w.update(home,1./60);
+    check(w.stats().uploadedBytes==options.uploadBytes && prev!=display.lastWall && display.live==4,
+          "A moving wall starved another page");
+    display.available = 1024;
+    WorldRuntime tight(options,&display);
+    settle(tight,home,options.uploadBytes);
+    check(tight.stats().rejected && !tight.ready({0,0}) && tight.walls().empty() && display.live==4,
+          "Failed wall staging leaked render or collision state");
+    display.available = SIZE_MAX;
+    tight.retry();
+    settle(tight,home,options.uploadBytes);
+    check(tight.ready({0,0}) && tight.walls().size()==2,"Wall staging retry failed");
+}
+
+void wallTravel() {
+    Folder dir;
+    auto o = tiny();
+    o.uploadBytes = 1u<<20;
+    constexpr physics::WallKey key{0xff12345678123456ULL,3,51};
+    o.generate = [key](WorldRequest r,std::stop_token token) {
+        auto t = flat(r,token);
+        if (r.collision && r.tile.origin()==world::ChunkPos{0,0}) {
+            physics::WallSpec wall;
+            wall.key=key;
+            wall.base.position={32,0,-32};
+            wall.base.rotation=glm::angleAxis(.7f,glm::vec3(0,1,0));
+            t.walls.push_back(wall);
+        }
+        return t;
+    };
+    const auto head=dir.path/"saved";
+    const auto verify=[&](WorldRuntime& w) {
+        auto* wall=w.wall(key);
+        check(wall && wall->groups()==1 && wall->supported()==47,"Missing wall state");
+        check(wall->bonds()[0].strength==312.f,"Strength override lost");
+        check(w.physics()->stats().bodies==2,"Duplicate debris after reload");
+        const auto across=wall->spec().base.rotation*glm::vec3(0,0,.3f);
+        auto blocked=[&](int i) {
+            const auto c=wall->centre(uint16_t(i));
+            return bool(w.physics()->cast(c-across,c+across));
+        };
+        check(!blocked(20) && blocked(21),"Hole did not survive streaming");
+        return w.physics()->get(wall->pieces(false)[20].body);
+    };
+    physics::Body expected;
+    {
+        ledger::Table t;
+        t.origin=worldOrigin(o.seed);
+        t.folder="world";
+        ledger::Ledger book(dir.path,t,{head});
+        Display display;
+        WorldRuntime w(o,&display,&book);
+        settle(w,home);
+        check(w.walls()==std::vector<physics::WallKey>{key},"Missing partition");
+        auto* wall=w.wall(key);
+        wall->strength(0,312);
+        const auto before=display.uploads;
+        wall->hit(77,wall->centre(20),wall->spec().base.rotation*glm::vec3(0,0,170));
+        for(int i=0;i<12;++i)w.update(home,1./60);
+        expected=verify(w);
+        check(display.uploads>before && display.live==3,"Wall was not redrawn in place");
+        const auto old=wall->pieces()[20].body;
+        settle(w,away);
+        check(!w.wall(key)&&!w.physics()->contains(old)&&w.stats().originShifts,"Wall leaked across unload");
+        settle(w,home);
+        const auto now=verify(w);
+        check(glm::distance(now.position,expected.position)<.0001f&&glm::distance(now.velocity,expected.velocity)<.0001f,
+              "Fragment pose or velocity lost on return");
+        check(!w.wall(key)->hit(77,w.wall(key)->centre(21),{0,0,300}),"Duplicate accepted after travel");
+        w.save(head,[](const ledger::Table& table){return table.text();});
+        book.finish();
+        check(fs::exists(head),"Wall save failed");
+    }
+    {
+        const auto table=ledger::Table::find(readFile(head,1<<20));
+        check(bool(table),"No wall save table");
+        ledger::Ledger book(dir.path,*table,{head});
+        WorldRuntime w(o,nullptr,&book);
+        settle(w,away);
+        settle(w,home);
+        const auto now=verify(w);
+        check(glm::distance(now.position,expected.position)<.0001f&&glm::distance(now.velocity,expected.velocity)<.0001f,
+              "Fragment save differs from the live state");
+    }
+    // No ledger: keep the same state in memory.
+    WorldRuntime ram(o);
+    settle(ram,home);
+    auto* wall=ram.wall(key);
+    wall->strength(0,312);
+    wall->hit(2,wall->centre(20),wall->spec().base.rotation*glm::vec3(0,0,170));
+    for(int i=0;i<12;++i)ram.update(home,1./60);
+    settle(ram,away);
+    settle(ram,home);
+    verify(ram);
+}
+
 void realTown() {
     auto o = tiny();
     o.generate = {};
+    o.partitionsPerTile = 2;
     o.uploadBytes = 1u << 20;
     o.commitMilliseconds = 10;
     world::Generator g(o.seed);
@@ -357,6 +485,14 @@ void realTown() {
                     settle(w, point, o.uploadBytes);
                     if (!w.ready(c)) throw std::runtime_error("Town was not loaded: " + w.stats().lastError);
                     check(w.stats().interiors && view.live && view.live == view.published, "Empty town");
+                    check(!w.walls().empty(),"No generated partition");
+                    auto* wall=w.wall(w.walls().front());
+                    const auto center=wall->centre(20);
+                    const auto normal=wall->spec().base.rotation*glm::vec3(0,0,1);
+                    check(wall->hit(1,center,normal*200.f),"Missed generated wall");
+                    for (int i=0;i<10;++i) w.update(point,1./60);
+                    check(!w.physics()->cast(center-normal*.11f,center+normal*.11f,0,physics::SeeLevel),
+                          "Original static wall still blocks a hole");
                     const auto p = w.local(point);
                     const auto hit = w.physics()->cast(p + glm::vec3(0,2000,0), p - glm::vec3(0,2000,0), 0, physics::SeeLevel);
                     check(bool(hit), "No ground collision");
@@ -375,6 +511,8 @@ int main() try {
     streamedImpact();
     walkAcrossBoundary();
     saveAndTravel();
+    wallBudget();
+    wallTravel();
     realTown();
     std::cout << "World planning, streaming, collision, migration and saves passed\n";
     return 0;

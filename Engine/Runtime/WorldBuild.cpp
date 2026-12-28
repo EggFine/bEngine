@@ -71,6 +71,7 @@ struct Houses {
     kit::Library library;
     std::vector<RoomLight> lights;
     bool lit{};
+    unsigned partitions{};
     struct House { kit::Frame frame; std::vector<kit::Instance> pieces; };
     std::vector<House> houses;
 
@@ -88,6 +89,31 @@ struct Houses {
                 auto pieces = inside && result.district
                     ? play::populate(*result.district,changes,library,b,frame,terrain)
                     : kit::assemble(library,b,{.shell = !inside});
+                if (inside && result.walls.size() < partitions) {
+                    const auto parts = building::components(b);
+                    std::vector<bool> replaced(parts.size());
+                    for (size_t i = 0; i < parts.size() && result.walls.size() < partitions; ++i) {
+                        const auto& c = parts[i];
+                        if (c.part != building::Part::Partition) continue;
+                        const auto& floor = b.floors[size_t(c.floor)];
+                        const auto& wall = floor.walls[size_t(c.source)];
+                        // Keep door and window geometry, facades and their matching collision intact.
+                        const auto opening = [&](const auto& x) { return x.wall == c.source; };
+                        if (floor.facade(wall) || wall.length() < 1000 ||
+                            std::ranges::any_of(floor.doors, opening) || std::ranges::any_of(floor.windows, opening)) continue;
+                        physics::WallSpec s;
+                        s.key = {plot.plot.seed, c.floor, c.source};
+                        s.size = {kit::metres(wall.length()), kit::metres(c.top-c.bottom), kit::metres(wall.thickness)};
+                        s.base.position = kit::place(frame, {kit::metres((wall.x0+wall.x1)/2), kit::metres(c.bottom),
+                                                            -kit::metres((wall.y0+wall.y1)/2)});
+                        s.base.rotation = glm::angleAxis(plot.yaw + (wall.vertical() ? glm::half_pi<float>() : 0.f), glm::vec3(0,1,0));
+                        result.walls.push_back(s);
+                        replaced[i] = true;
+                    }
+                    std::erase_if(pieces, [&](const auto& p) {
+                        return p.component >= 0 && size_t(p.component) < replaced.size() && replaced[size_t(p.component)];
+                    });
+                }
                 if (inside && lit) {
                     auto rooms = lighting(b,frame,result.district.get());
                     if (!rooms.empty()) lights.push_back(std::move(rooms));
@@ -107,7 +133,7 @@ struct Houses {
 
 } // namespace
 
-TileBuilder::TileBuilder(const WorldOptions& o) : seed_(o.seed), materials_(o.materials), pageBytes_(o.uploadBytes), interactive_(o.interactive), lighting_(o.roomLighting && o.renderPages), render_(o.renderPages) {}
+TileBuilder::TileBuilder(const WorldOptions& o) : seed_(o.seed), materials_(o.materials), pageBytes_(o.uploadBytes), partitions_(o.partitionsPerTile), interactive_(o.interactive), lighting_(o.roomLighting && o.renderPages), render_(o.renderPages) {}
 WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop, const play::Changes& changes) {
     if (req.tile.level < 0 || req.tile.level >= mesh::Levels) throw std::invalid_argument("Unknown tile level");
     const auto c = req.tile.origin();
@@ -160,6 +186,7 @@ WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop, const play:
     if (render_) append(result, std::move(ground), pageBytes_, stop);
     Houses block;
     block.lit = lighting_;
+    if (req.collision) block.partitions = partitions_;
     for (const auto& plot : terrain.plots) {
         if (stop.stop_requested()) return {};
         block.add(plot, terrain, req.interiors, result, changes);

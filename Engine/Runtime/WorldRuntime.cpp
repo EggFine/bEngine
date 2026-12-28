@@ -1,6 +1,7 @@
 #include "Runtime/WorldRuntime.hpp"
 #include "Runtime/WorldBuild.hpp"
 #include "Runtime/WorldObjects.hpp"
+#include "Runtime/WorldWalls.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -23,10 +24,12 @@ struct Resident {
     WorldRequest request;
     uint32_t region{};
     std::vector<std::unique_ptr<ResidentPage>> pages;
+    std::vector<world::ResidentWall> walls;
     size_t bytes{}, buildings{}, interiors{};
     void place(glm::dvec3 origin) {
         const auto offset = glm::vec3(corner(request.tile.origin()) - origin);
         for (auto& page : pages) page->place(offset);
+        for (auto& w : walls) if (w.page) w.page->place(offset);
     }
 };
 struct Product {
@@ -35,6 +38,8 @@ struct Product {
     std::string error;
     size_t next{};
     Resident staged;
+    std::vector<physics::WallState> states;
+    bool retainWalls{};
 };
 
 // At most one running generation and one partially uploaded tile. The owner
@@ -103,6 +108,7 @@ struct WorldRuntime::Impl {
     std::shared_ptr<physics::World> physical = std::make_shared<physics::World>();
     character::Motor motor{physical};
     world::Objects objects;
+    world::WallStore wallStore;
     play::Town town;
     world::Chunks rebuilding;
     WorldStats stats;
@@ -114,6 +120,7 @@ struct WorldRuntime::Impl {
     bool started = false;
     uint32_t region = 1;
     int64_t tick{};
+    size_t wallCursor{};
     std::vector<WorldRequest> plan;
     std::map<Tile, size_t, Order> rank;
     std::optional<WorldRequest> running;
@@ -121,7 +128,7 @@ struct WorldRuntime::Impl {
     Worker worker; // Destroy/join first, while all the options are still alive.
 
     Impl(WorldOptions o, WorldDisplay* display_, ledger::Ledger* ledger_)
-        : options(std::move(o)), display(display_), ledger(ledger_), objects(physical, options, ledger), town(ledger), worker(options) {
+        : options(std::move(o)), display(display_), ledger(ledger_), objects(physical, options, ledger), wallStore(ledger), town(ledger), worker(options) {
         if (ledger && ledger->origin() != worldOrigin(options.seed)) throw std::invalid_argument("Incompatible world save");
         if (!options.commitsPerFrame || !options.uploadBytes || !options.gpuBytes ||
             !(options.originDistance >= world::ChunkMetres && std::isfinite(options.originDistance)) ||
@@ -143,6 +150,7 @@ struct WorldRuntime::Impl {
         auto it = resident.find(key);
         auto& old = it->second;
         if (old.region) {
+            for (auto& wall : old.walls) wallStore.store(key.origin(), wall, tick);
             town.retire(key.origin());
             rebuilding.erase(key.origin());
             active.erase(key.origin());
@@ -269,6 +277,47 @@ struct WorldRuntime::Impl {
         }
         return fits();
     }
+    bool stageWalls(Product& p) {
+        const auto& specs = p.tile.walls;
+        if (!p.request.collision || specs.empty()) return true;
+        const auto chunk = p.request.tile.origin();
+        auto& r = p.staged;
+        if (p.states.empty()) {
+            std::set<physics::WallKey> keys;
+            for (const auto& s : specs)
+                if (!keys.insert(s.key).second) throw std::runtime_error("Duplicate wall in tile");
+            if (display && options.renderPages) for (const auto& s : specs) r.bytes += world::wallBytes(s);
+            // Door changes rebuild static pages. Preserve existing bodies, sleep
+            // timers and impulses when the same partitions remain in the tile.
+            const auto old = resident.find(p.request.tile);
+            if (old != resident.end()) {
+                const auto offset = glm::vec3(corner(chunk)-origin);
+                const auto same = [&](const world::ResidentWall& w, const physics::WallSpec& s) {
+                    const auto& a = w.wall->spec();
+                    return a.key == s.key && a.size == s.size && a.rows == s.rows && a.columns == s.columns &&
+                           a.density == s.density && a.strength == s.strength && a.anchorStrength == s.anchorStrength &&
+                           a.maxDebris == s.maxDebris && a.base.rotation == glm::normalize(s.base.rotation) &&
+                           glm::distance(a.base.position, s.base.position+offset) < .001f;
+                };
+                if (std::ranges::equal(old->second.walls,specs,same)) {
+                    p.retainWalls = true;
+                    return true;
+                }
+                for (const auto& w : old->second.walls) wallStore.store(chunk,w,tick);
+            }
+            for (const auto& s : specs) p.states.push_back(wallStore.load(chunk,s));
+        }
+        while (r.walls.size() < specs.size()) {
+            const size_t i = r.walls.size();
+            if (display && options.renderPages) {
+                const auto bytes = world::wallBytes(specs[i]);
+                if (bytes > options.uploadBytes-stats.uploadedBytes) return false;
+                r.walls.emplace_back().stage(*display,specs[i],p.states[i],options);
+                stats.uploadedBytes += bytes;
+            } else r.walls.emplace_back();
+        }
+        return true;
+    }
     void publish(Product& p) {
         auto& r = p.staged;
         const auto tile = p.request.tile;
@@ -284,6 +333,11 @@ struct WorldRuntime::Impl {
             motor.load(r.region, p.tile.collision, glm::vec3(corner(chunk) - origin));
         }
         try {
+            for (size_t i=0; i<r.walls.size(); ++i) {
+                auto s = p.tile.walls[i];
+                s.base.position += glm::vec3(corner(chunk)-origin);
+                r.walls[i].wall = std::make_unique<physics::BreakableWall>(*physical,s,p.states[i]);
+            }
             if (r.region && !active.contains(chunk)) objects.activate(chunk, origin);
             if (!r.region && tile.level == 0 && active.contains(chunk)) {
                 auto keep = active;
@@ -294,6 +348,7 @@ struct WorldRuntime::Impl {
             if (r.region) motor.unload(r.region);
             throw;
         }
+        if (p.retainWalls) r.walls.swap(resident.at(tile).walls);
         if (resident.contains(tile)) remove(tile);
         if (r.region) active.insert(chunk);
         if (p.tile.district) town.publish(std::move(p.tile.district));
@@ -321,8 +376,14 @@ struct WorldRuntime::Impl {
             }
             try {
                 if (!p.error.empty()) throw std::runtime_error(p.error);
-                if (!p.next && !room(p.tile.bytes(), req)) {
-                    reject(req, "Tile exceeds world GPU budget", p.tile.bytes());
+                size_t needed = p.tile.bytes();
+                if (display && options.renderPages && req.collision) for (const auto& s : p.tile.walls) {
+                    const auto bytes = world::wallBytes(s);
+                    if (bytes > options.uploadBytes) throw std::runtime_error("Wall exceeds per-frame upload limit");
+                    needed += bytes;
+                }
+                if (!p.next && !room(needed, req)) {
+                    reject(req, "Tile exceeds world GPU budget", needed);
                     pending.reset();
                     if (elapsed() >= options.commitMilliseconds) break;
                     continue;
@@ -344,7 +405,7 @@ struct WorldRuntime::Impl {
                     page = {};
                     ++p.next;
                 }
-                if (p.next < p.tile.pages.size()) break;
+                if (p.next < p.tile.pages.size() || !stageWalls(p)) break;
                 publish(p);
             } catch (const std::exception& e) {
                 reject(req, e.what());
@@ -384,6 +445,24 @@ void WorldRuntime::update(glm::dvec3 p, double dt, const character::Drive* input
         scene::simulate(m.objects.scene, *m.physical, dt);
         m.objects.sync(m.active, m.origin, m.tick);
     }
+    // Round-robin changed pages so one moving fragment cannot monopolize
+    // the entire per-frame upload budget.
+    std::vector<std::pair<world::ResidentWall*,glm::vec3>> moving;
+    for (auto& [key,tile] : m.resident) for (auto& entry : tile.walls) {
+        for (const auto& e : entry.wall->events()) if (!e.error.empty()) m.stats.lastError = e.error;
+        if (m.display && m.options.renderPages && entry.wall->groups())
+            moving.emplace_back(&entry,glm::vec3(corner(key.origin())-m.origin));
+    }
+    for (size_t i=0; i<moving.size(); ++i) {
+        m.wallCursor %= moving.size();
+        auto [entry,offset] = moving[m.wallCursor];
+        try {
+            if (!entry->draw(*m.display,offset,m.options,m.stats)) break;
+        } catch (const std::exception& e) {
+            m.stats.lastError = e.what();
+        }
+        ++m.wallCursor;
+    }
 }
 bool WorldRuntime::ready(world::ChunkPos chunk) const { return impl_->active.contains(chunk); }
 bool WorldRuntime::settled() const {
@@ -401,6 +480,18 @@ scene::Registry& WorldRuntime::scene() { return impl_->objects.scene; }
 play::Town& WorldRuntime::town() { return impl_->town; }
 character::Motor& WorldRuntime::motor() { return impl_->motor; }
 std::shared_ptr<physics::World> WorldRuntime::physics() const { return impl_->physical; }
+std::vector<physics::WallKey> WorldRuntime::walls() const {
+    std::vector<physics::WallKey> out;
+    for (const auto& [_,tile] : impl_->resident)
+        for (const auto& entry : tile.walls) out.push_back(entry.wall->spec().key);
+    std::ranges::sort(out);
+    return out;
+}
+physics::BreakableWall* WorldRuntime::wall(physics::WallKey key) {
+    for (auto& [_,tile] : impl_->resident)
+        for (auto& entry : tile.walls) if (entry.wall->spec().key == key) return entry.wall.get();
+    return nullptr;
+}
 scene::Entity WorldRuntime::spawn(scene::PersistentId id, glm::dvec3 p, WorldObject obj) {
     return impl_->objects.spawn(id, p, std::move(obj), impl_->origin);
 }
@@ -409,6 +500,8 @@ uint64_t WorldRuntime::save(const std::filesystem::path& head, const std::functi
     auto& m = *impl_;
     if (!m.ledger) throw std::logic_error("A world save requires a ledger");
     m.objects.sync(m.active, m.origin, m.tick, true);
+    for (auto& [key,tile] : m.resident)
+        for (auto& entry : tile.walls) m.wallStore.store(key.origin(),entry,m.tick);
     return m.ledger->save(head, compose);
 }
 } // namespace be
