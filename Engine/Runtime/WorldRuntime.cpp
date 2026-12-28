@@ -308,7 +308,8 @@ struct WorldRuntime::Impl {
                     const auto& a = wall.spec();
                     if (a.size != s.size || a.rows != s.rows || a.columns != s.columns)
                         throw std::runtime_error("Incompatible live wall grid");
-                    part.retain = a.density == s.density && a.strength == s.strength && a.anchorStrength == s.anchorStrength &&
+                    part.retain = a.material == s.material && a.fatigue == s.fatigue && a.secondary == s.secondary &&
+                                  a.splitsPerStep == s.splitsPerStep && a.members == s.members && a.density == s.density && a.strength == s.strength && a.anchorStrength == s.anchorStrength &&
                                   a.maxDebris == s.maxDebris && a.base.rotation == glm::normalize(s.base.rotation) &&
                                   glm::distance(a.base.position, s.base.position+offset) < .001f;
                     if (!part.retain) part.state = wall.save();
@@ -464,11 +465,13 @@ void WorldRuntime::update(glm::dvec3 p, double dt, const character::Drive* input
     }
     // Round-robin changed pages so one moving fragment cannot monopolize
     // the entire per-frame upload budget.
+    m.stats.pendingSplits = 0;
     auto& moving = m.moving;
     moving.clear();
     for (auto& [key,tile] : m.resident) for (auto& entry : tile.walls) {
         for (const auto& e : entry.wall->events()) if (!e.error.empty()) m.stats.lastError = e.error;
-        if (m.display && m.options.renderPages && entry.wall->groups())
+        m.stats.pendingSplits += entry.wall->pending();
+        if (m.display && m.options.renderPages && (entry.wall->groups() || entry.revision!=entry.wall->revision() || entry.dirty))
             moving.emplace_back(&entry,glm::vec3(corner(key.origin())-m.origin));
     }
     for (size_t i=0; i<moving.size(); ++i) {

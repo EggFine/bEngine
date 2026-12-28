@@ -71,6 +71,7 @@ struct WorldOptions {
     WorldMaterials materials;
     bool renderPages = true; // Disable on dedicated servers. Collision and features are unchanged.
     bool roomLighting = false; // Indoor daylight and rain shelter for detailed buildings.
+    physics::WallMaterial partitionMaterial=physics::WallMaterial::Classic;
     unsigned partitionsPerTile{}; // Opt in to plain, unperforated interior partitions.
     bool interactive = false; // Generate interaction targets, furniture and navigation.
     // Called on the owning thread for new and restored roots. Add visual
@@ -84,6 +85,7 @@ struct WorldOptions {
 struct WorldStats {
     size_t tiles{}, desired{}, queued{}, buildings{}, interiors{}, simulationTiles{};
     size_t gpuBytes{}, uploadedBytes{}, commits{}, cancelled{}, rejected{}, originShifts{};
+    unsigned pendingSplits{};
     double commitMilliseconds{};
     std::string lastError;
 };

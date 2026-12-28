@@ -4,11 +4,15 @@
 
 namespace be::world {
 size_t wallBytes(const physics::WallSpec&);
+std::string encodeWall(const physics::WallSpec&,const physics::WallState&);
+physics::WallState decodeWall(const physics::WallSpec&,const std::string&);
 
 struct ResidentWall {
     std::unique_ptr<physics::BreakableWall> wall;
     std::unique_ptr<ResidentPage> page;
     std::vector<physics::Pose> visible; // One tile-local pose per debris group.
+    std::vector<physics::Pose> members;
+    uint64_t revision{};
     bool dirty{};
     void stage(WorldDisplay&, const physics::WallSpec&, const physics::WallState&, const WorldOptions&);
     bool draw(WorldDisplay&, const physics::World&, glm::vec3 offset, const WorldOptions&, WorldStats&);

@@ -13,6 +13,7 @@ private:
     WorldMaterials materials_;
     size_t pageBytes_;
     unsigned partitions_;
+    physics::WallMaterial material_;
     bool interactive_, lighting_, render_;
     ChunkPos base_{};
     std::unique_ptr<Generator> generator_;

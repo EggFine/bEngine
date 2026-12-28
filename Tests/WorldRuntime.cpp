@@ -1,3 +1,4 @@
+#include "Runtime/WorldWalls.hpp"
 #include "Runtime/WorldRuntime.hpp"
 #include "Runtime/WorldBuild.hpp"
 #include "Modules/Physics/Ragdoll.hpp"
@@ -431,6 +432,84 @@ void wallSwap() {
     for (int i=0; i<3; ++i) w.update(home,1./60);
     check(display.uploads>uploads,"Wake-up did not refresh the page");
 }
+void wallStateVersions() {
+    const physics::WallSpec spec;
+    const auto legacy = world::decodeWall(spec,"1 8 6 8 4 3 0.15 0 1 6 210 0 0");
+    check(legacy.serial==8 && legacy.strengths.at(0).second==210 && legacy.damage.empty() &&
+          legacy.members.empty() && legacy.pending.empty(),"Changed legacy wall defaults");
+    auto current = legacy;
+    current.damage.emplace_back(5,.3456789f);
+    const auto bytes = world::encodeWall(spec,current);
+    check(world::decodeWall(spec,bytes).damage==current.damage,"Damage precision lost");
+    for (const auto& bad : {bytes.substr(0,bytes.size()-1),bytes+" 1",std::string("3 8 6 0 4 3 .15 0 0 0 0")}) {
+        bool rejected = false;
+        try { (void)world::decodeWall(spec,bad); } catch (const std::runtime_error&) { rejected = true; }
+        check(rejected,"Bad wall record accepted");
+    }
+}
+
+void damagedTravel() {
+    auto o=tiny();
+    o.uploadBytes=1u<<20;
+    constexpr physics::WallKey key{188,1,2};
+    o.generate=[key](WorldRequest r,std::stop_token stop) {
+        auto t=flat(r,stop);
+        if (r.collision && r.tile.origin()==world::ChunkPos{0,0}) {
+            physics::WallSpec s;
+            s.key=key;
+            s.base.position={32,1.5f,-32};
+            s.base.rotation=glm::angleAxis(.4f,glm::vec3(0,1,0));
+            s.preset(physics::WallMaterial::Brick);
+            s.members={{971,physics::MemberKind::Beam,{0,1,2},{3.8f,.22f,.44f},80,{0,7},{}}};
+            t.walls.push_back(s);
+        }
+        return t;
+    };
+    Display display;
+    WorldRuntime w(o,&display);
+    settle(w,home);
+    const auto strike=[&](unsigned serial,uint16_t cell,float strength){
+        auto* wall=w.wall(key);
+        check(wall && wall->hit(serial,wall->centre(cell),wall->spec().base.rotation*glm::vec3(0,0,-strength)),
+              "Missed travelling wall");
+        w.update(home,1./60);
+    };
+    const auto travel=[&]{
+        const auto a=w.wall(key)->save();
+        settle(w,away);
+        check(!w.wall(key) && w.stats().originShifts,"Failed to unload damaged partition");
+        settle(w,home);
+        const auto b=w.wall(key)->save();
+        check(a.serial==b.serial && a.damage==b.damage && a.broken==b.broken && a.pending==b.pending &&
+              a.debris.size()==b.debris.size() && b.members.size()==1,"Damage or queue changed on reload");
+        const auto same=[](const auto& x,const auto& y){
+            return glm::distance(x.pose.position,y.pose.position)<.0001f &&
+                   std::abs(glm::dot(x.pose.rotation,y.pose.rotation))>.99999f &&
+                   glm::distance(x.velocity,y.velocity)<.0001f && glm::distance(x.spin,y.spin)<.0001f && x.asleep==y.asleep;
+        };
+        check(same(a.members[0],b.members[0]) && a.members[0].released==b.members[0].released,"Beam state lost");
+        for (size_t i=0;i<b.debris.size();++i)
+            check(a.debris[i].cells==b.debris[i].cells && same(a.debris[i],b.debris[i]),"Moving group lost");
+        check(w.physics()->stats().bodies==1+b.debris.size()+(w.wall(key)->supported()?1:0),"Extra bodies on reload");
+    };
+    const auto before=display.uploads;
+    strike(1,20,80);strike(2,20,80);
+    check(display.uploads>before && w.wall(key)->save().damage.size()==4,"Fatigue did not update wall page");
+    travel();
+    strike(3,20,80);strike(4,0,55);strike(5,7,55);
+    auto* wall=w.wall(key);
+    check(!wall->supported() && wall->groups()==2 && wall->save().members[0].released,"Supports did not release");
+    // Cut the two bonds adjoining cell 0 in the descending slab.
+    check(wall->separate(0,std::array<uint16_t,2>{0,1}),"Could not schedule travelling split");
+    travel();
+    w.update(home,1./60);
+    check(w.wall(key)->groups()==3 && !w.wall(key)->pending(),"Pending split lost");
+    travel();
+    for(int i=0;i<360;++i)w.update(home,1./60);
+    check(w.wall(key)->save().members[0].asleep,"No beam sleep");
+    travel();
+}
+
 void wallTravel() {
     Folder dir;
     auto o = tiny();
@@ -563,6 +642,8 @@ int main() try {
     wallBudget();
     wallSwap();
     wallTravel();
+    wallStateVersions();
+    damagedTravel();
     realTown();
     std::cout << "World planning, streaming, collision, migration and saves passed\n";
     return 0;

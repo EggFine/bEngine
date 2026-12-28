@@ -72,6 +72,7 @@ struct Houses {
     std::vector<RoomLight> lights;
     bool lit{};
     unsigned partitions{};
+    physics::WallMaterial partitionMaterial{};
     struct House { kit::Frame frame; std::vector<kit::Instance> pieces; };
     std::vector<House> houses;
 
@@ -102,6 +103,7 @@ struct Houses {
                         if (floor.facade(wall) || wall.length() < 1000 ||
                             std::ranges::any_of(floor.doors, opening) || std::ranges::any_of(floor.windows, opening)) continue;
                         physics::WallSpec s;
+                        s.preset(partitionMaterial);
                         s.key = {plot.plot.seed, c.floor, c.source};
                         s.size = {kit::metres(wall.length()), kit::metres(c.top-c.bottom), kit::metres(wall.thickness)};
                         s.base.position = kit::place(frame, {kit::metres((wall.x0+wall.x1)/2), kit::metres(c.bottom),
@@ -133,7 +135,7 @@ struct Houses {
 
 } // namespace
 
-TileBuilder::TileBuilder(const WorldOptions& o) : seed_(o.seed), materials_(o.materials), pageBytes_(o.uploadBytes), partitions_(o.partitionsPerTile), interactive_(o.interactive), lighting_(o.roomLighting && o.renderPages), render_(o.renderPages) {}
+TileBuilder::TileBuilder(const WorldOptions& o) : seed_(o.seed), materials_(o.materials), pageBytes_(o.uploadBytes), partitions_(o.partitionsPerTile), material_(o.partitionMaterial), interactive_(o.interactive), lighting_(o.roomLighting && o.renderPages), render_(o.renderPages) {}
 WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop, const play::Changes& changes) {
     if (req.tile.level < 0 || req.tile.level >= mesh::Levels) throw std::invalid_argument("Unknown tile level");
     const auto c = req.tile.origin();
@@ -186,6 +188,7 @@ WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop, const play:
     if (render_) append(result, std::move(ground), pageBytes_, stop);
     Houses block;
     block.lit = lighting_;
+    block.partitionMaterial = material_;
     if (req.collision) block.partitions = partitions_;
     for (const auto& plot : terrain.plots) {
         if (stop.stop_requested()) return {};
