@@ -90,12 +90,17 @@ def smoke(folder, gpu):
                                   input=messages, stdout=subprocess.PIPE, check=True, timeout=30, encoding="utf-8")
         init, skills, preview = [json.loads(line)["result"] for line in response.stdout.splitlines()]
         if (init["serverInfo"]["name"] != "bengine" or preview["isError"] or
-                preview["content"][1]["mimeType"] != "image/png" or len(skills["prompts"]) != 3):
+                preview["content"][1]["mimeType"] != "image/png" or len(skills["prompts"]) != 4):
             raise ValueError("Installed MCP server failed its smoke test")
         for skill in skills["prompts"]:
             if not (folder / ".agents/skills" / skill["name"] / "SKILL.md").is_file():
                 raise ValueError("Missing installed skill")
-        print("Verified the installed MCP server, skills and preview")
+        test = subprocess.run([server, "--project", folder / "Assets", "--test", folder / "Tests/Collect.json"],
+                              stdout=subprocess.PIPE, check=True, timeout=120)
+        result = json.loads(test.stdout)
+        if not result["passed"] or result["state"]["variables"]["loot"] != 2:
+            raise ValueError("Installed player scenario failed")
+        print("Verified the installed MCP server, skills, preview and player scenario")
     if gpu:
         subprocess.run([tool(folder, "bEngineWorldSandbox"), "--smoke-test"],
                        cwd=folder, check=True, timeout=150)

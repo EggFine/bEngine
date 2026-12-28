@@ -2,7 +2,10 @@ if(TARGET bEngineMCP)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     add_test(NAME engine.mcp COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/MCP.py"
              $<TARGET_FILE:bEngineMCP> "${PROJECT_SOURCE_DIR}")
-    set_tests_properties(engine.mcp PROPERTIES LABELS town TIMEOUT 150)
+    add_test(NAME engine.player_scenario COMMAND bEngineMCP
+             --project "${PROJECT_SOURCE_DIR}/Samples/World/Assets"
+             --test "${PROJECT_SOURCE_DIR}/Samples/World/Tests/Collect.json")
+    set_tests_properties(engine.mcp engine.player_scenario PROPERTIES LABELS town TIMEOUT 150)
 endif()
 
 if(TARGET bEnginePlaytest)

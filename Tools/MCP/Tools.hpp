@@ -60,5 +60,6 @@ Json writeSchema(std::string extension, Json properties, std::vector<std::string
 void validate(const Json& input, const Json& schema, const std::string& location = "arguments");
 Catalog catalog(Project& project);
 void addSceneTools(Catalog&, Project&);
+void addPlayerTools(Catalog&, Project&);
 void addTownTools(Catalog&, Project&);
 } // namespace be::mcp

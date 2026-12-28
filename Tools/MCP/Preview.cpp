@@ -24,7 +24,10 @@ std::string encode(const std::vector<uint8_t>& bytes) {
     return out;
 }
 
-std::string png(std::vector<uint32_t>& pixels) {
+} // namespace
+
+std::string encodePng(std::vector<uint32_t>& pixels,int width,int height) {
+    if (width<=0 || height<=0 || pixels.size()!=size_t(width)*height) throw std::invalid_argument("Invalid image size");
     std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)> surface(
         SDL_CreateSurfaceFrom(width,height,SDL_PIXELFORMAT_ARGB8888,pixels.data(),width*4),SDL_DestroySurface);
     std::unique_ptr<SDL_IOStream,decltype(&SDL_CloseIO)> stream(SDL_IOFromDynamicMem(),SDL_CloseIO);
@@ -37,6 +40,7 @@ std::string png(std::vector<uint32_t>& pixels) {
     return encode(bytes);
 }
 
+namespace {
 struct Canvas {
     std::vector<uint32_t> pixels=std::vector<uint32_t>(width*height);
     std::vector<float> depth=std::vector<float>(width*height,-1e20f);
@@ -117,6 +121,6 @@ std::string renderBoxes(const play::Prefab& prefab,const std::vector<glm::mat4>&
             canvas.triangle(screen[f[0]],screen[f[2]],screen[f[3]],ink);
         }
     }
-    return png(canvas.pixels);
+    return encodePng(canvas.pixels,width,height);
 }
 } // namespace be::mcp

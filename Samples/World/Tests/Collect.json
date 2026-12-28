@@ -1,0 +1,26 @@
+{
+  "script": "Town.be",
+  "steps": [
+    {
+      "input": {"action": "open"},
+      "expect": {"outcome": "no_target", "hand": 0, "grounded": true}
+    },
+    {
+      "goal": {"kind": "collect", "ticks": 300},
+      "expect": {"hand": 1, "minDisplacement": 4, "grounded": true,
+                 "variables": [{"name": "loot", "value": 1}]}
+    },
+    {
+      "input": {"action": "take"},
+      "expect": {"outcome": "rejected", "hand": 1, "variables": [{"name": "loot", "value": 1}]}
+    },
+    {
+      "input": {"action": "store"},
+      "expect": {"hand": 0}
+    },
+    {
+      "input": {"action": "take"},
+      "expect": {"hand": 1, "variables": [{"name": "loot", "value": 2}]}
+    }
+  ]
+}

@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SERVER, ROOT = map(Path, sys.argv[1:3])
@@ -82,7 +83,7 @@ class MCP(unittest.TestCase):
         return data["content"][0]["text"]
 
     def test_protocol(self):
-        self.assertEqual(len(self.tools), 14)
+        self.assertEqual(len(self.tools), 23)
         self.assertTrue(self.tools["scene_preview"]["annotations"]["readOnlyHint"])
         self.assertTrue(self.tools["logic_write"]["annotations"]["destructiveHint"])
         for msg in ["{", "[" * 90 + "]" * 90, "x" * 1048577]:
@@ -98,11 +99,11 @@ class MCP(unittest.TestCase):
         self.assertNotIn("structuredContent", self.tool("project_inspect"))
 
     def test_skills_and_manifest(self):
-        names = {"bengine-scene", "bengine-logic", "bengine-playtest"}
+        names = {"bengine-scene", "bengine-logic", "bengine-playtest", "bengine-player"}
         prompts = self.request("prompts/list")["result"]["prompts"]
         self.assertEqual({p["name"] for p in prompts}, names)
         resources = self.request("resources/list")["result"]["resources"]
-        self.assertEqual(len(resources), 4)
+        self.assertEqual(len(resources), len(names) + 1)
         self.assertEqual(self.request("resources/templates/list")["result"]["resourceTemplates"], [])
         for r in resources:
             text = self.request("resources/read", uri=r["uri"])["result"]["contents"][0]["text"]
@@ -228,6 +229,123 @@ class MCP(unittest.TestCase):
         toml = subprocess.check_output([*args, "codex"]).decode()
         self.assertIn("[mcp_servers.bengine]", toml)
         self.assertEqual(json.loads(toml.split("args = ")[1]), entry["args"])
+
+    def test_player_controls(self):
+        self.start("--read-only")
+        self.assertEqual(len(self.tools), 19)
+        self.rejected("player_observe")
+        self.rejected("player_retest")
+        initial = self.call("player_start", script=SCRIPT)
+        self.assertFalse(initial["live"])
+        self.assertIsNone(initial["target"])
+        door = initial["visible"][0]
+        self.assertEqual(door["kind"], "door")
+        self.assertFalse(door["inReach"])
+        for args in ({"ticks": 151}, {"yaw": 181}, {"move": [1, -2]}, {"move": [1]},
+                     {"teleport": True}, {"expectedId": door["id"]}, {"action": "open", "expectedId": 1}):
+            self.rejected("player_input", **args)
+        self.rejected("player_goal", kind="enter", id="18446744073709551616")
+        self.rejected("player_start", script="../Town.be")
+        for step in ({}, {"input": {}, "goal": {"kind": "enter"}}, {"goal": {"kind": "enter", "id": "0"}}):
+            self.rejected("player_test", steps=[{"input": {}}, step])
+        view = self.tool("player_observe")
+        self.assertEqual(view["structuredContent"], initial)
+        image = view["content"][1]
+        self.assertEqual(image["mimeType"], "image/png")
+        png = base64.b64decode(image["data"], validate=True)
+        self.assertEqual(struct.unpack(">II", png[16:24]), (640, 480))
+        self.assertEqual(self.call("player_goal", kind="collect", ticks=1)["outcome"], "tick_budget")
+        reached = self.call("player_goal", kind="approach", id=door["id"])
+        self.assertEqual(reached["state"]["target"], door["id"])
+        wrong = self.call("player_input", action="break", expectedId="1")
+        self.assertEqual(wrong["outcome"], "wrong_target")
+        self.assertFalse(wrong["state"]["visible"][0]["broken"])
+        opened = self.call("player_input", action="open", expectedId=door["id"])
+        self.assertEqual(opened["outcome"], "accepted")
+        self.assertEqual(self.call("player_goal", kind="enter", id=door["id"])["outcome"], "reached")
+        self.assertEqual(self.call("player_goal", kind="collect")["hand"], 1)
+        live = self.call("player_clock", live=True)
+        self.rejected("player_replay")
+        time.sleep(.25)
+        paused = self.call("player_clock", live=False)
+        self.assertGreater(paused["tick"], live["tick"])
+        time.sleep(.08)
+        self.assertEqual(paused, self.call("player_observe", image=False))
+        idle = self.call("player_trace", offset=live["tick"])["frames"]
+        self.assertTrue(all(f["input"]["move"] == [0, 0] and "action" not in f["input"] for f in idle))
+        self.assertEqual((self.root / SCRIPT).read_bytes(), (ASSETS / SCRIPT).read_bytes())
+
+    def test_player_retest(self):
+        case = dict(script=SCRIPT, steps=[
+            {"expect": {"hand": 0, "grounded": True}},
+            {"goal": {"kind": "collect"}, "expect": {"hand": 1, "minDisplacement": 4,
+                                                       "variables": [{"name": "loot", "value": 2}]}},
+            {"input": {"action": "store"}, "expect": {"hand": 0}},
+        ])
+        failure = self.tool("player_test", **case)
+        self.assertFalse(failure["isError"])
+        self.assertEqual(failure["content"][1]["mimeType"], "image/png")
+        result = failure["structuredContent"]
+        self.assertFalse(result["passed"])
+        state = result["state"]
+        tick = state["tick"]
+        self.assertEqual(result["failure"], dict(step=1, tick=tick, field="loot", expected=2, actual=1))
+        self.assertEqual(len(result["steps"]), 2)
+        self.assertEqual([a["action"] for a in result["steps"][1]["actions"]], ["open", "close", "open", "take"])
+        trace = self.call("player_trace", offset=tick-2, limit=2)
+        self.assertEqual(trace["total"], tick)
+        self.assertEqual([f["tick"] for f in trace["frames"]], [tick-1, tick])
+        self.assertEqual(trace["frames"][-1]["picked"], state["target"])
+        doc = self.call("logic_read", path=SCRIPT)
+        source = doc["source"].replace("add loot $value", "add loot 2")
+        write = self.call("logic_write", path=SCRIPT, expectedRevision=doc["revision"], source=source)
+        replay = self.call("player_replay")
+        self.assertTrue(replay["matched"])
+        self.assertEqual(replay["state"], state)
+        self.assertEqual(self.call("player_observe", image=False), state)
+        fresh = self.call("player_retest")
+        self.assertTrue(fresh["passed"], fresh)
+        self.assertEqual(fresh["state"]["scriptRevision"], write["revision"])
+        self.assertEqual(fresh["state"]["hand"], 0)
+        self.assertEqual(fresh["state"]["variables"]["loot"], 2)
+
+        # A client may issue the same goal after a tick budget interrupted
+        # the crossing or the pickup. Derive the boundaries from the run.
+        actions = result["steps"][1]["actions"]
+        for stop in (actions[1]["tick"]-1, actions[-1]["tick"]-1):
+            resumed = self.call("player_test", steps=[
+                {"goal": {"kind": "collect", "ticks": stop}, "expect": {"outcome": "tick_budget"}},
+                {"goal": {"kind": "collect"}, "expect": {"hand": 1}},
+            ])
+            self.assertTrue(resumed["passed"], resumed)
+
+    def test_player_runtime_error(self):
+        (self.root / SCRIPT).write_text("on tick\n clamp power 2 1\nend\n")
+        result = self.tool("player_test", script=SCRIPT, steps=[{"input": {}}], failureImage=False)
+        self.assertFalse(result["isError"])
+        self.assertEqual(len(result["content"]), 1)
+        failed = result["structuredContent"]
+        self.assertFalse(failed["passed"])
+        self.assertEqual(failed["failure"]["tick"], 1)
+        self.assertEqual(failed["state"]["faultTick"], 1)
+        self.assertIn("Inverted clamp", failed["failure"]["actual"])
+        self.rejected("player_replay")
+        self.rejected("player_clock", live=True)
+        self.assertEqual(self.call("player_trace")["total"], 0)
+        (self.root / SCRIPT).write_text("on tick\n emit ok 1\nend\n")
+        self.assertTrue(self.call("player_retest")["passed"])
+        status = self.call("player_test", script=SCRIPT, steps=[{"input": {}, "expect": {"signal": "ok"}}])
+        self.assertTrue(status["passed"])
+        self.assertEqual(status["steps"][0]["signals"], [dict(name="ok", tick=1, value=1)])
+
+    def test_player_cli_errors(self):
+        path = self.root.parent / "case.json"
+        for case, code in (({"steps": []}, 1), ({"steps": [{"input": {"action": "open"}}]}, 2)):
+            path.write_text(json.dumps(case))
+            test = subprocess.run([SERVER, "--project", self.root, "--test", path], capture_output=True, timeout=60)
+            self.assertEqual(test.returncode, code, test.stderr)
+            if code == 2:
+                self.assertEqual(json.loads(test.stdout)["failure"]["actual"], "no_target")
 
     def test_town(self):
         self.rejected("town_step", ticks=30)

@@ -1,6 +1,6 @@
 ---
 name: bengine-playtest
-description: Playtest the bEngine procedural town, navigation, guards and item interactions via bengine MCP. 用于复现门锁、寻路、背包和 NPC 行为问题。
+description: Test bEngine town logic by feature ID, including navigation, guards and item interactions. 用于直接检查门锁、寻路和 NPC 逻辑。玩家移动与视线测试请用 bengine-player。
 ---
 
 # Reproduce a town interaction

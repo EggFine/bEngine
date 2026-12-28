@@ -141,6 +141,7 @@ Catalog catalog(Project& project) {
     }
     addSceneTools(tools,project);
     addTownTools(tools,project);
+    addPlayerTools(tools,project);
     return tools;
 }
 } // namespace be::mcp
