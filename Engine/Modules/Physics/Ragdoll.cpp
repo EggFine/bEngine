@@ -327,7 +327,7 @@ struct Ragdoll::Impl final : Tenant {
         for(size_t i=0;i<parts.size();++i)parts[i].daze=std::max(parts[i].daze,far[i]);
         shown=1;
         wake();calm=0;
-        scene.system.GetBodyInterface().AddImpulse(parts[size_t(limb)].body,j(impulse),j(at));
+        world.push(parts[size_t(limb)].id,impulse,at);
     }
     void release(float seconds,std::span<const Give> give){
         if(loose)return;
@@ -680,6 +680,51 @@ struct Ragdoll::Impl final : Tenant {
         if(request)for(auto& p:request->target)p.position+=by;
     }
 
+    // Solving a pile of bodies can leave a few millimetres of separation
+    // at each joint. Forward kinematics alone adds those errors up at the
+    // hands and feet, even when the colliders rest correctly on a surface.
+    // Solve the two bone lengths against the actual wrist or ankle, using
+    // the simulated bend plane and retaining each segment's twist.
+    void fitLimb(std::span<Pose> out,size_t upper,float weight) const {
+        using glm::vec3;
+        const auto& a=about.limbs[upper];
+        const auto& b=about.limbs[upper+1];
+        const auto& c=about.limbs[upper+2];
+        auto& first=out[upper];
+        auto& second=out[upper+1];
+        auto& tip=out[upper+2];
+        const auto start=on(first,a.at);
+        const auto end=on(world.pose(parts[upper+2].id),c.at);
+        const float l=glm::length(b.at-a.at),r=glm::length(c.at-b.at);
+        const float distance=glm::length(end-start);
+        if(distance<1e-5f||glm::distance(on(tip,c.at),end)<1e-6f)return;
+        const auto axis=(end-start)/distance;
+        const float reach=std::clamp(distance,std::abs(l-r)+1e-6f,l+r);
+        const float along=(l*l-r*r+reach*reach)/(2*reach);
+        const auto arm=first.rotation*(b.at-a.at);
+        auto plane=arm-axis*glm::dot(axis,arm);
+        // A straight chain has no preferred plane. Use the hinge axis
+        // near extension so solver noise cannot flip the knee or elbow.
+        const auto hinge=glm::cross(axis,first.rotation*b.across);
+        plane+=hinge*std::max(0.f,.04f*l-glm::length(plane));
+        if(glm::length(plane)<1.e-6f)return;
+        const auto bend=axis*along+glm::normalize(plane)*std::sqrt(std::max(0.f,l*l-along*along));
+        const auto aim=[&](Pose& p,vec3 pivot,vec3 local,vec3 from,vec3 to){
+            const auto normal=glm::cross(from,to);
+            const float sine=glm::length(normal);
+            if(sine>1.e-8f){
+                // An unreachable goal must not snap a straight limb round.
+                const float angle=std::min(.32f,std::atan2(sine,glm::dot(from,to)));
+                p.rotation=glm::normalize(glm::angleAxis(weight*angle,normal/sine)*p.rotation);
+            }
+            p.position=pivot-p.rotation*local;
+        };
+        aim(first,start,a.at,arm,bend);
+        const auto middle=on(first,b.at);
+        aim(second,middle,b.at,second.rotation*(c.at-b.at),end-middle);
+        tip.position=on(second,c.at)-tip.rotation*c.at;
+    }
+
     void pose(std::span<const Pose> animation,std::span<Pose> out) const {
         need(out.size()>=parts.size(),"Too few poses");
         // Joints stay together: only the first limb is where it is, the others hang from it. The solver
@@ -706,6 +751,11 @@ struct Ragdoll::Impl final : Tenant {
             }
             if(i)place=on(out[size_t(l.parent)],l.at);
             out[i]={place-turn*l.at,turn};
+        }
+        if(about.human&&(loose||!rising.empty())){
+            const float weight=loose?glm::smoothstep(.8f,1.f,drawn):1-glm::smoothstep(.5f,1.f,elapsed/duration);
+            if(weight>0)for(auto i:{Human::LeftArm,Human::RightArm,Human::LeftThigh,Human::RightThigh})
+                fitLimb(out,size_t(i),weight);
         }
     }
 };

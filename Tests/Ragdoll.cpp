@@ -150,6 +150,22 @@ void testMany(){
         check(flat>=times/2,"most lie stretched out",float(flat));
     }
 }
+// With a wall behind the shoulders the small errors along a chain can
+// add up to more than the height of a wrist or ankle above the floor.
+void testWallClearance(){
+    const auto body=person();
+    const auto wall=[](World& w){ground(w);block(w,{-3,0,-1},{3,3,-.45f});};
+    float height=9,open=0;
+    for(const int offset:{-76,-63,-47,-38,-33,14,31,67,79,91,251}){
+        const auto name="wall-"+std::to_string(offset);
+        const float yaw=.3f+.001f*float(offset);
+        const auto f=fall(name.c_str(),wall,standing({0,.01f,0},yaw),Human::Chest,{0,0,-45});
+        height=std::min(height,lowest(*body,f.end));
+        open=std::max(open,f.gap);
+    }
+    check(height>.015f,"wrists and ankles stay clear under compression",height);
+    check(open<1e-4f,"limbs stay connected through the fall",open);
+}
 void testFalls(){
     const auto body=person();
     struct Case {const char* name;std::function<void(World&)> scene;Poses from;int limb;glm::vec3 blow;float floor;};
@@ -191,11 +207,19 @@ void testBlows(){
         const auto worn=[&]{r.follow(from);w.update(frame);Poses p;r.pose(from,p);return p;};
         for(int i=0;i<30;++i)worn();
         check(r.idle(),"follows without a difference",0);
+        w.setTracing(true);
         r.strike(c.limb,c.blow,on(from[size_t(c.limb)],middle(c.limb)));
         std::array<float,N> most{};
         float when=0,wide=0;int until=0;
         for(int i=0;i<120;++i){
             const auto p=worn();
+            if(i==0){
+                const auto steps=w.traces();
+                const auto* hit=steps.size()==1&&steps[0].external.size()==1?&steps[0].external[0]:nullptr;
+                check(hit&&hit->prior&&hit->impulse==c.blow&&hit->work>0&&r.limb(hit->body)==c.limb,
+                      "a direct strike is traced once on the limb it hit");
+                w.setTracing(false);
+            }
             write((std::string("alive-")+c.name).c_str(),i*frame,p);
             wide=std::max(wide,gap(*body,p));
             for(size_t k=0;k<N;++k){
@@ -772,7 +796,7 @@ int main(int argc,char** argv){
     if(argc>1&&std::string_view(argv[1])=="--bench-get-up"){benchGetUp();return 0;}
     if(argc>1&&std::string_view(argv[1])=="--bench"){bench();return 0;}
     if(argc>2&&std::string_view(argv[1])=="--trace")trace=open(argv[2]);
-    testFalls();testMany();testBlows();testRecovery();testGetUp();testImpactDuringGetUp();testAssistedRise();testMovingStance();testPacked();testHeap();
+    testFalls();testWallClearance();testMany();testBlows();testRecovery();testGetUp();testImpactDuringGetUp();testAssistedRise();testMovingStance();testPacked();testHeap();
     if(trace)std::fclose(trace);
     std::printf("%s\n",fails?"FAILED":"All ragdoll tests passed");
     return fails!=0;
