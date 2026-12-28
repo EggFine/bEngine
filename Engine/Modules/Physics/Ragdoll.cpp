@@ -183,6 +183,7 @@ constexpr float Down=.55f,Flat=2.8f;    // Seconds after the release between whi
 constexpr float Slide=1.5f;             // How fast at most, in radians a second.
 constexpr float Long=10;                // Seconds that one who starts asleep counts as having lain there.
 constexpr float MaxSpeed=14,MaxSpin=22; // Limits of a limb, in m/s and radians/s.
+constexpr float StanceSpeed=4,StanceSpin=glm::two_pi<float>(); // Faster target changes interrupt a grounded step.
 }
 struct Ragdoll::Impl final : Tenant {
     struct Part {
@@ -213,6 +214,7 @@ struct Ragdoll::Impl final : Tenant {
     glm::vec3 riseOrigin{};
     float elapsed=0,duration=0;
     bool relaxed=false;
+    bool interrupted=false; // Already drawing the body when control was released.
 
     Impl(World& w,std::shared_ptr<const Anatomy> a,std::span<const Pose> now,std::span<const Pose> before,float seconds,uint64_t tag)
         :world(w),scene(Access::scene(w)),made(std::move(a)),about(*made->impl){
@@ -304,6 +306,7 @@ struct Ragdoll::Impl final : Tenant {
             parts[i].give=give[i];
             if(give[i].hold<.15f)parts[i].daze=1; // Not even the animation holds it.
         }
+        interrupted=!rising.empty();
         loose=true;relaxed=false;letting=std::max(seconds,0.f);age=calm=slept=spent=0;
         // An arm that reached through a wall would stay in it for good.
         const auto from=on(now(body(parts[0])),about.centres[0]);
@@ -325,7 +328,8 @@ struct Ragdoll::Impl final : Tenant {
         std::optional<GetUp> plan;
         if(about.human){
             plan=GetUp::plan(world,*about.human,start,now(body(parts[Human::Chest])).rotation,target);
-            if(plan&&!plan->supported(world,*about.human,start,target[Human::LeftFoot],target[Human::RightFoot]))return false;
+            const GetUp::Stance stance{target[Human::Pelvis],target[Human::Head],target[Human::LeftFoot],target[Human::RightFoot]};
+            if(plan&&!plan->supported(world,*about.human,start,stance))return false;
         }
         rising.resize(parts.size());
         riseOrigin=start;getUp=plan;
@@ -366,17 +370,18 @@ struct Ragdoll::Impl final : Tenant {
         const auto& l=about.limbs[i];
         const auto& goal=parts[i].now;
         const size_t parent=i?size_t(l.parent):0;
-        const auto local=i?glm::conjugate(parts[parent].now.rotation)*goal.rotation:goal.rotation;
         auto q=rising[i].local;
         auto at=riseOrigin;
         if(bend){
-            const auto& rotations=bend->rotation;
-            const auto mid=i?glm::conjugate(rotations[parent])*rotations[i]:rotations[i];
-            q=glm::slerp(q,mid,bend->enter);
-            at=glm::mix(at,bend->pelvis,bend->enter);
+            const auto& mid=bend->rotation[i];
+            q=bend->enter<1?glm::slerp(q,mid,bend->enter):mid;
+            if(!i)at=glm::mix(at,bend->pelvis,bend->enter);
             t=bend->leave;
         }
-        q=glm::slerp(q,local,t);
+        if(t>0){
+            const auto local=i?glm::conjugate(parts[parent].now.rotation)*goal.rotation:goal.rotation;
+            q=glm::slerp(q,local,t);
+        }
         if(i){
             const auto& up=rising[parent].driven;
             at=on(up,l.at);
@@ -399,16 +404,29 @@ struct Ragdoll::Impl final : Tenant {
     void before(float h,int left) override {
         if(loose&&std::ranges::none_of(parts,[&](const Part& p){return body(p).IsActive();})){asleep=true;slept+=h;spent=std::max(spent,Flat);return;}
         if(loose&&asleep)wake(); // Something ran into it.
-        if(!loose&&getUp&&!getUp->supported(world,*about.human,riseOrigin,parts[Human::LeftFoot].goal,parts[Human::RightFoot].goal))
-            release(0,{});
-        const float hold=!loose?1.f:letting>0?std::max(0.f,1-age/letting):0.f;
+        float hold=!loose?1.f:letting>0?std::max(0.f,1-age/letting):0.f;
+        // The footing must match this step, including intermediate steps of a slow frame.
+        if(hold>0)for(auto& p:parts){
+            p.last=p.now;
+            p.now=left==1?p.goal:between(p.now,p.goal,1/float(left));
+        }
+        if(!loose&&getUp){
+            // Do not feed a teleport's velocity to the springs.
+            const auto& root=parts[Human::Pelvis];
+            const auto hip=about.limbs[Human::Pelvis].at;
+            const GetUp::Stance stance{root.now,parts[Human::Head].now,parts[Human::LeftFoot].now,parts[Human::RightFoot].now};
+            if(glm::distance(on(root.last,hip),on(root.now,hip))>StanceSpeed*getUp->scale*h||
+               std::abs(glm::dot(root.last.rotation,root.now.rotation))<std::cos(.5f*StanceSpin*h)||
+               !getUp->supported(world,*about.human,riseOrigin,stance)){
+                release(0,{});
+                hold=0;
+            }
+        }
         if(!rising.empty())elapsed+=h;
         const float progress=rising.empty()?0.f:glm::smoothstep(0.f,duration,elapsed);
         std::optional<GetUp::Bend> bend;
         if(hold>0)for(size_t i=0;i<parts.size();++i){
             auto& p=parts[i];
-            p.last=p.now;
-            p.now=left==1?p.goal:between(p.now,p.goal,1/float(left));
             auto& b=body(p);
             if(!b.IsActive())scene.system.GetBodyInterface().ActivateBody(p.body);
             // A spring that is solved for the end of the step, so it cannot swing up however stiff it is.
@@ -511,7 +529,10 @@ struct Ragdoll::Impl final : Tenant {
         // Joints stay together: only the first limb is where it is, the others hang from it. The solver
         // lets them come apart for a moment, such as when a body drops onto its own feet.
         const float t=world.ahead(),share=loose?1.f:shown;
-        const float drawn=animation.empty()?1.f:loose?glm::smoothstep(0.f,HandOver,age):0.f;
+        // The recovering body is already visible. Adding the next animation
+        // delta here would draw a moving target twice, even on an aborted step.
+        const bool physical=animation.empty()||!rising.empty()||(loose&&interrupted);
+        const float drawn=physical?1.f:loose?glm::smoothstep(0.f,HandOver,age):0.f;
         need(drawn>=1||animation.size()>=parts.size(),"Too few poses");
         for(size_t i=0;i<parts.size();++i){
             const auto& p=parts[i];

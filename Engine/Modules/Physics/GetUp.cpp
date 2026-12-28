@@ -8,7 +8,10 @@ using glm::vec3;
 using glm::quat;
 constexpr vec3 up{0,1,0},ahead{0,0,1},across{1,0,0};
 quat pitch(float degrees){return glm::angleAxis(glm::radians(degrees),across);}
-quat yaw(vec3 direction){return glm::angleAxis(std::atan2(direction.x,direction.z),up);}
+float yaw(vec3 direction){return std::atan2(direction.x,direction.z);}
+float relativeYaw(quat heading,quat target){
+    return yaw(glm::conjugate(heading)*(target*ahead));
+}
 vec3 middle(const Human::Block& block){return .5f*(block.low+block.high);}
 vec3 on(const Pose& p,vec3 v){return p.position+glm::normalize(p.rotation)*v;}
 float angle(float a,float b,float c){
@@ -72,27 +75,41 @@ std::optional<GetUp> GetUp::plan(const World& world,const Human& human,vec3 orig
     const auto floor=world.cast(origin+up*(.1f*height),origin-up*(.38f*height),0,SeeObstacles);
     if(!floor||floor.normal.y<.94f||std::abs(on(target[0],hip).y-floor.point.y-height)>.12f*height)return {};
     const bool down=(chest*ahead).y<0;
-    return GetUp{yaw(chest*(down?up:-up)),origin.y-floor.point.y,height/.945f,down};
+    const auto heading=glm::angleAxis(yaw(chest*(down?up:-up)),up);
+    return GetUp{heading,relativeYaw(heading,glm::normalize(target[0].rotation)),origin.y-floor.point.y,height/.945f,down};
 }
 
 // Recheck the landing area while the arms and knees are carrying weight.
 // The ground can disappear or the caller can move the destination.
-bool GetUp::supported(const World& world,const Human& human,vec3 origin,const Pose& left,const Pose& right) const {
+bool GetUp::supported(const World& world,const Human& human,vec3 origin,Stance goal) const {
+    const float floor=origin.y-drop;
+    const auto ray=up*(.10f*scale);
     for(size_t i=0;i<2;++i){
         const auto& foot=human.sides[i].foot;
-        const auto sole=on(i?right:left,vec3(middle(foot).x,foot.low.y,middle(foot).z));
-        const auto ray=up*(.10f*scale);
-        const auto ground=world.cast(sole+ray,sole-ray,0,SeeObstacles);
-        if(!ground||ground.normal.y<.94f||std::abs(ground.point.y-(origin.y-drop))>.04f*scale)return false;
+        // Include the heel and ball. The centre alone can rest on a ledge.
+        for(float t:{.15f,.5f,.85f}){
+            const auto sole=on(i?goal.right:goal.left,{middle(foot).x,foot.low.y,glm::mix(foot.low.z,foot.high.z,t)});
+            const auto ground=world.cast(sole+ray,sole-ray,0,SeeObstacles);
+            if(!ground||ground.normal.y<.94f||std::abs(ground.point.y-floor)>.04f*scale)return false;
+        }
     }
-    return true;
+    // Sweep the route to the stance low, then the space up to the crown.
+    const float radius=.13f*scale;
+    auto base=on(goal.pelvis,middle(human.pelvis));
+    origin.y=base.y=floor+radius+.06f*scale;
+    auto crown=middle(human.head);
+    crown.y=human.head.high.y;
+    return !world.cast(origin,base,radius,SeeObstacles)&&
+           !world.cast(base,on(goal.head,crown)-up*radius,radius,SeeObstacles);
 }
 
-GetUp::Bend GetUp::sample(const Human& human,vec3 origin,const Pose& goal,float t) const {
+GetUp::Bend GetUp::sample(const Human& human,vec3 origin,const Pose& goal,float t) {
     using H=Human;
     const auto s=[&](float a,float b){return glm::smoothstep(a,b,t);};
     const auto centre=middle(human.pelvis);
-    const auto facing=glm::slerp(heading,yaw(goal.rotation*ahead),s(.10f,.52f));
+    // A target drifting through 180 degrees must not reverse the turn in mid-step.
+    turn+=std::remainder(relativeYaw(heading,goal.rotation)-turn,glm::two_pi<float>());
+    const auto facing=heading*glm::angleAxis(turn*s(.10f,.52f),up);
     auto base=glm::mix(origin,on(goal,centre),s(.14f,.52f));
     base.y=origin.y-drop;
     // Height and fore-aft shift in metres for a 0.945 m standing pelvis,
@@ -125,7 +142,7 @@ GetUp::Bend GetUp::sample(const Human& human,vec3 origin,const Pose& goal,float 
     q[H::Pelvis]=pitch(pelvis);
     q[H::Waist]=pitch(pelvis+waist);
     q[H::Chest]=pitch(pelvis+waist+chest);
-    q[H::Head]=pitch(pelvis+waist+chest+neck);
+    q[H::Head]=pitch(neck);
     const auto spine=root+q[H::Pelvis]*(human.waist-centre)+q[H::Waist]*(human.chest-human.waist);
     for(int i=0;i<2;++i){
         const auto& side=human.sides[size_t(i)];
@@ -149,8 +166,20 @@ GetUp::Bend GetUp::sample(const Human& human,vec3 origin,const Pose& goal,float 
         const auto reach=shoulder+scale*vec3(.08f*sign,-.20f,.375f);
         const auto wrist=glm::mix(scale*brace,reach,prone?s(.47f,.72f):s(i?.355f:.448f,i?.60f:.67f));
         arm(&q[i?H::RightArm:H::LeftArm],side,shoulder,wrist,sign);
+
+        // The IK solves in the plane facing forward. Convert each chain
+        // from its tip inwards, before applying the turn to the pelvis.
+        const auto local=[&](size_t first,size_t parent){
+            q[first+2]=glm::conjugate(q[first+1])*q[first+2];
+            q[first+1]=glm::conjugate(q[first])*q[first+1];
+            q[first]=glm::conjugate(q[parent])*q[first];
+        };
+        local(i?H::RightThigh:H::LeftThigh,H::Pelvis);
+        local(i?H::RightArm:H::LeftArm,H::Chest);
     }
-    for(auto& r:q)r=facing*r;
+    q[H::Chest]=pitch(chest);
+    q[H::Waist]=pitch(waist);
+    q[H::Pelvis]=facing*q[H::Pelvis];
     return pose;
 }
 }

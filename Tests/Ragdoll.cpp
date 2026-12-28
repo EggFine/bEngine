@@ -1,6 +1,7 @@
 #include "Modules/Physics/Ragdoll.hpp"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -36,6 +37,12 @@ std::shared_ptr<const Anatomy> person(){
 Poses standing(glm::vec3 feet,float facing=0){
     Poses p;
     p.fill({feet,glm::angleAxis(facing,glm::vec3(0,1,0))});
+    return p;
+}
+Poses lying(const Anatomy& rig,glm::vec3 hips,bool prone=false){
+    Poses p;
+    const auto q=glm::angleAxis(glm::radians(prone?90.f:-90.f),glm::vec3(1,0,0));
+    p.fill({hips-q*rig.limbs()[Human::Pelvis].at,q});
     return p;
 }
 Id block(World& w,glm::vec3 low,glm::vec3 high){
@@ -370,21 +377,91 @@ void testGetUp(){
     // Both planned feet need support. Losing it must stop the drive.
     World w({.threads=0});
     auto floor=block(w,{-2,-1,-2},{2,0,2});
-    auto flat=standing({0,0,0});
-    const auto pivot=rig->limbs()[H::Pelvis].at;
-    for(auto& p:flat){
-        p.rotation=glm::angleAxis(glm::radians(-90.f),glm::vec3(1,0,0));
-        p.position=glm::vec3(0,.135f,0)-p.rotation*pivot;
-    }
-    Ragdoll doll(w,rig,flat);
+    Ragdoll doll(w,rig,lying(*rig,{0,.135f,0}));
     doll.release(0);
     check(!doll.recover(standing({1.95f,.01f,0}))&&doll.resting(),"no step off a ledge");
     const auto target=standing({0,.01f,0});
+    check(!doll.recover(standing({0,.01f,1.89f}))&&doll.resting(),"no step with only the heel on the ledge");
+    check(!doll.recover(standing({0,.01f,-2.f}))&&doll.resting(),"no step with only the forefoot supported");
+    const auto wall=block(w,{.35f,0,-2},{.44f,2,2});
+    check(!doll.recover(standing({.78f,.01f,0}))&&doll.resting(),"no step through a wall");
+    w.remove(wall);
+    const auto ceiling=block(w,{-2,1.22f,-2},{2,1.4f,2});
+    check(!doll.recover(target)&&doll.resting(),"a low ceiling leaves the sleeper undisturbed");
+    w.remove(ceiling);
     check(doll.recover(target),"supported destination accepted");
     for(int i=0;i<45;++i)w.update(frame);
     w.remove(floor);
     for(int i=0;i<25;++i)w.update(frame);
     check(!doll.recovering()&&doll.released()&&doll.centre().y<0,"a collapsing floor interrupts getting up");
+}
+void testMovingStance(){
+    const auto rig=person();
+    const auto flat=lying(*rig,{0,.135f,0});
+    const auto feet=glm::vec3(0,.01f,0);
+    const auto step=[](const Poses& a,const Poses& b){
+        float most=0;
+        for(int foot:{Human::LeftFoot,Human::RightFoot}){
+            const glm::vec3 toe{foot==Human::LeftFoot?.195f:-.195f,0,.19f};
+            most=std::max(most,glm::distance(on(a[foot],toe),on(b[foot],toe)));
+        }
+        return most;
+    };
+    for(float sign:{-1.f,1.f}){
+        World w({.threads=0});
+        ground(w);
+        Ragdoll doll(w,rig,flat);
+        doll.release(0);
+        check(doll.recover(standing(feet,sign*3.13f)),"turn towards a moving stance");
+        auto last=flat;
+        float fastest=0;
+        for(int i=0;i<150;++i){
+            const auto target=standing(feet,sign*(3.13f+float(i)*.00035f));
+            doll.follow(target);
+            w.update(frame);
+            Poses drawn;
+            doll.pose(target,drawn);
+            fastest=std::max(fastest,step(last,drawn)/float(frame));
+            last=drawn;
+        }
+        check(doll.idle()&&fastest<6.f,"a half turn does not reverse as the target crosses 180 degrees",fastest);
+    }
+    // Both ends are supported. Only the first of four steps puts the
+    // forefoot over the gap, whether or not the caller batches the steps.
+    for(int batch:{1,4}){
+        World w({.threads=0});
+        block(w,{-2,-1,-2},{2,0,.20f});
+        block(w,{-2,-1,.225f},{2,0,2});
+        Ragdoll doll(w,rig,flat);
+        doll.release(0);
+        check(doll.recover(standing(feet)),"start clear of a gap");
+        for(int i=batch;i<=4;i+=batch){
+            doll.follow(standing({0,.01f,.05f*float(i)}));
+            w.update(batch*frame);
+        }
+        check(doll.released(),"check the footing at each physics step",batch);
+    }
+    for(int change=0;change<3;++change){
+        World w({.threads=0});
+        ground(w);
+        Ragdoll doll(w,rig,flat);
+        doll.release(0);
+        auto target=standing(feet);
+        check(doll.recover(target),"clear standing pose");
+        for(int i=0;i<85;++i)w.update(frame);
+        Poses before,drawn;
+        doll.pose(target,before);
+        if(change==0)block(w,{-2,1.6f,-2},{2,1.75f,2});
+        if(change==1)target=standing({.56f,.01f,0},1.32f);
+        if(change==2)target=standing(feet,-1.32f);
+        doll.follow(target);
+        w.update(frame);
+        doll.pose(target,drawn);
+        const float jump=step(before,drawn);
+        const char* name=change==0?"losing headroom interrupts the drive":
+                         change==1?"a translated target cannot pull the feet away":"a sudden turn cannot twist the feet";
+        check(doll.released()&&!doll.recovering()&&jump<.025f,name,jump);
+    }
 }
 void testPacked(){
     const auto body=person();
@@ -458,6 +535,40 @@ void testHeap(){
     std::printf("      heap: all at rest after %.2f s, woken %d times\n",last,woken);
     check(last<9&&w.stats().awake==0,"a heap comes to rest, and none wakes the others again",last);
 }
+void benchGetUp(){
+    using Clock=std::chrono::steady_clock;
+    const auto rig=person();
+    for(int workers:{0,2})for(int many:{1,12}){
+        std::vector<float> steps,poses;
+        for(int round=0;round<6;++round){
+            World w({.threads=workers});
+            ground(w);
+            std::vector<Ragdoll> group;
+            std::vector<Poses> targets;
+            for(int i=0;i<many;++i){
+                const auto feet=glm::vec3(3.f*float(i%4),.01f,3.f*float(i/4));
+                const auto down=lying(*rig,feet+glm::vec3(0,.13f,0),(i+round)%2!=0);
+                auto& doll=group.emplace_back(w,rig,down);
+                doll.release(0);
+                targets.push_back(standing(feet,.4f));
+                if(!doll.recover(targets.back()))throw std::runtime_error("Get-up benchmark did not start");
+            }
+            Poses drawn;
+            for(int i=0;i<114;++i){
+                w.update(frame);
+                const auto start=Clock::now();
+                for(size_t k=0;k<group.size();++k)group[k].pose(targets[k],drawn);
+                const auto took=std::chrono::duration<float,std::milli>(Clock::now()-start).count();
+                if(round){steps.push_back(w.stats().milliseconds);poses.push_back(took);}
+            }
+            for(const auto& doll:group)if(doll.released())throw std::runtime_error("Get-up benchmark interrupted");
+        }
+        std::ranges::sort(steps);
+        std::ranges::sort(poses);
+        std::printf("BENCH  %2d getting up, 1+%d threads, step median %.4f ms  p95 %.4f ms  pose median %.4f ms\n",
+                    many,workers,steps[steps.size()/2],steps[steps.size()*95/100],poses[poses.size()/2]);
+    }
+}
 void bench(){
     // Twelve fall over at once, again and again.
     const auto body=person();
@@ -484,9 +595,10 @@ void bench(){
 }
 }
 int main(int argc,char** argv){
+    if(argc>1&&std::string_view(argv[1])=="--bench-get-up"){benchGetUp();return 0;}
     if(argc>1&&std::string_view(argv[1])=="--bench"){bench();return 0;}
     if(argc>2&&std::string_view(argv[1])=="--trace")trace=open(argv[2]);
-    testFalls();testMany();testBlows();testRecovery();testGetUp();testPacked();testHeap();
+    testFalls();testMany();testBlows();testRecovery();testGetUp();testMovingStance();testPacked();testHeap();
     if(trace)std::fclose(trace);
     std::printf("%s\n",fails?"FAILED":"All ragdoll tests passed");
     return fails!=0;

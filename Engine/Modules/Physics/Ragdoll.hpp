@@ -96,7 +96,9 @@ public:
     // For a grounded Human returning to standing, allow at least 1.9 s
     // from the back or 2.1 s from the front. Both feet must have support.
     // Positive seconds. Short requests may be extended to respect limb speed limits.
-    // False if following or the planned step lacks support. Keep calling follow() for a moving target.
+    // False if following or if the planned step lacks support, a clear path or headroom.
+    // Keep calling follow() for a moving target. Losing clearance or support, or
+    // abruptly moving the stance, returns a grounded get-up to released().
     bool recover(std::span<const Pose> animation,float seconds=.65f);
     bool recovering() const; // Regaining control. After this, idle() reports when all sway is gone.
     void rest();                        // Stops where it is and falls asleep.
@@ -106,6 +108,7 @@ public:
     float still() const;  // Seconds it has been resting. Of too many bodies, the one longest at rest can go first.
     // Where to draw the limbs now. While it follows, blows are added to the
     // animation given, which may be ahead of what `follow` was told.
+    // During recovery draw the body itself, even if the target changes.
     void pose(std::span<const Pose> animation,std::span<Pose> out) const;
     int limb(Id) const; // Which of its limbs a body of the world is, or -1.
     glm::vec3 centre() const; // Of the first limb.
