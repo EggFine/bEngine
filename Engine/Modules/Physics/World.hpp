@@ -55,6 +55,13 @@ enum class Motion : uint8_t {
     Driven, // Goes where the game sends it and pushes everything out of the way.
     Free    // Falls, tumbles, comes to rest and falls asleep.
 };
+// How a free body tests its path during a step. Fixed and driven bodies
+// remember the setting for when they become free.
+enum class CollisionMode : uint8_t {
+    Automatic,  // Continuous for shapes with an inner radius in (0, 0.12 m).
+    Discrete,   // Cheapest. Fast bodies can cross a wall between steps.
+    Continuous  // Sweep fast translations. Needs a positive inner radius. Does not sweep rotation.
+};
 // How a body meets characters and the level.
 enum class Role : uint8_t {
     Solid, // Stands in the way of characters, who push it with their own strength.
@@ -78,6 +85,7 @@ struct Body {
     glm::vec3 velocity{},spin{}; // Of its centre of mass.
     float drag=.05f,damping=.15f; // Share of velocity and of spin lost per second.
     bool asleep=false;
+    CollisionMode collision=CollisionMode::Automatic;
 };
 // Holds two bodies together so they only turn around one axis. The angle grows
 // anticlockwise when looking against the axis.
@@ -164,6 +172,7 @@ public:
     void place(Id,const Pose&);     // Puts it there at once.
     void drive(Id,const Pose&);     // A driven body moves there during the next update.
     void setMotion(Id,Motion);      // For example when a piece of a wall comes loose.
+    void setCollision(Id,CollisionMode); // Changes detection without waking the body.
     void setRole(Id,Role);
     void setVelocity(Id,glm::vec3 velocity,glm::vec3 spin={});
     void push(Id,glm::vec3 impulse);              // In Ns, at the centre of mass.

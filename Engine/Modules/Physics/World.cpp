@@ -70,6 +70,18 @@ struct Apart final : JPH::GroupFilter {
 bool finite(glm::vec3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);}
 bool finite(glm::quat q){return std::isfinite(q.x)&&std::isfinite(q.y)&&std::isfinite(q.z)&&std::isfinite(q.w)&&glm::dot(q,q)>1e-6f;}
 void need(bool good,const char* what){if(!good)throw std::invalid_argument(what);}
+JPH::EMotionQuality quality(CollisionMode mode,const JPH::Shape& shape){
+    using enum JPH::EMotionQuality;
+    const float radius=shape.GetInnerRadius();
+    switch(mode){
+        case CollisionMode::Automatic:return radius>0&&radius<.12f?LinearCast:Discrete;
+        case CollisionMode::Discrete:return Discrete;
+        case CollisionMode::Continuous:
+            need(radius>0&&std::isfinite(radius),"Continuous collision needs a positive inner radius");
+            return LinearCast;
+    }
+    throw std::invalid_argument("Invalid collision mode");
+}
 Pose checked(const Pose& p){
     need(finite(p.position)&&finite(p.rotation),"Invalid pose of a body");
     return {p.position,glm::normalize(p.rotation)};
@@ -200,8 +212,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
         cfg.mLinearDamping=b.drag;
         cfg.mAngularDamping=b.damping;
         cfg.mUserData=b.tag;
-        // Thin things thrown hard would pass through a wall between two steps.
-        if(shape->GetInnerRadius()<.12f)cfg.mMotionQuality=JPH::EMotionQuality::LinearCast;
+        cfg.mMotionQuality=quality(b.collision,*shape);
         if(b.group)cfg.mCollisionGroup=JPH::CollisionGroup(apart,b.group,0);
         if(b.motion!=Motion::Fixed){cfg.mLinearVelocity=j(b.velocity);cfg.mAngularVelocity=j(b.spin);}
         const bool rest=b.asleep||b.motion!=Motion::Free;
@@ -710,6 +721,14 @@ void World::setMotion(Id id,Motion m){
     s.about.motion=m;
     api.SetMotionType(s.body,Impl::motionOf(m),m==Motion::Free?EActivation::Activate:EActivation::DontActivate);
     impl->relayer(s);
+}
+void World::setCollision(Id id,CollisionMode mode){
+    auto& s=impl->at(id);
+    const auto value=quality(mode,*Access::shape(s.about.shape));
+    // All slots retain motion properties across changes of motion type.
+    // Let the body manager update its active CCD count when already awake.
+    impl->system.GetBodyInterface().SetMotionQuality(s.body,value);
+    s.about.collision=mode;
 }
 void World::setRole(Id id,Role r){auto& s=impl->at(id);s.about.role=r;impl->relayer(s);}
 void World::setVelocity(Id id,glm::vec3 v,glm::vec3 w){

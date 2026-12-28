@@ -132,6 +132,49 @@ void testSpeed(){
     check(w.pose(bottle).position.x<3,"a bottle thrown at 45 m/s stops at a thin wall",w.pose(bottle).position.x);
     check(w.pose(bottle).position.y>.02f&&w.pose(bottle).position.y<.2f,"and lies on the floor",w.pose(bottle).position.y);
 }
+void testCollisionModes(){
+    // At 120 m/s the entire 2 cm wall lies between two samples, even
+    // for a 40 cm ball. Compare several parallel lanes in a single step.
+    using enum CollisionMode;
+    World w({.threads=0,.gravity={0,0,0}});
+    const auto wall=w.add({.shape=Shape::box({.01f,2,10}),.motion=Motion::Fixed,.position={1,0,0}});
+    const auto launch=[&](float lane,float radius,CollisionMode mode){
+        return w.add({.shape=Shape::sphere(radius),.mass=2,.position={0,0,lane},.velocity={120,0,0},.drag=0,.collision=mode});
+    };
+    const auto large=launch(0,.2f,Automatic);
+    const auto swept=launch(1,.2f,Continuous);
+    const auto small=launch(2,.035f,Automatic);
+    const auto cheap=launch(3,.035f,Discrete);
+    const auto changed=launch(4,.2f,Discrete);
+    w.setCollision(changed,Continuous);
+    const auto reset=launch(5,.2f,Continuous);
+    w.setCollision(reset,Automatic);
+    const auto loose=w.add({.shape=Shape::sphere(.2f),.motion=Motion::Fixed,.position={0,0,6}});
+    w.setCollision(loose,Continuous);
+    w.setMotion(loose,Motion::Driven);
+    w.setMotion(loose,Motion::Free);
+    w.setVelocity(loose,{120,0,0});
+    const auto asleep=w.add({.shape=Shape::sphere(.2f),.mass=2,.position={0,0,7},.asleep=true});
+    w.setCollision(asleep,Continuous);
+    check(!w.awake(asleep),"changing collision mode leaves a sleeping body asleep");
+    w.push(asleep,{240,0,0});
+    auto parcel=w.take({-.5f,-1,3.5f},{.5f,1,4.5f});
+    check(parcel.bodies.size()==1&&parcel.bodies.front().collision==Continuous,"a parcel keeps the runtime collision setting");
+    const auto restored=w.put(parcel).bodies.at(0);
+    w.update(frame);
+    const auto hit=[&](Id id){
+        return w.get(id).position.x<1&&w.get(id).velocity.x<=0&&std::ranges::any_of(w.contacts(),[&](const Contact& c){
+            return ((c.a==id&&c.b==wall)||(c.a==wall&&c.b==id))&&c.speed>119&&c.impulse>0&&std::abs(c.point.x-.99f)<.01f;
+        });
+    };
+    check(hit(small)&&w.get(large).position.x>1.9f,"automatic detection keeps its size threshold");
+    check(hit(swept)&&w.get(swept).collision==Continuous,"continuous detection catches large fast debris",w.get(swept).position.x);
+    check(w.get(cheap).position.x>1.9f&&w.get(reset).position.x>1.9f,"discrete and reset modes skip sweeps");
+    check(hit(loose),"a fixed part keeps continuous detection when driven and then freed");
+    check(hit(asleep),"an impulse wakes a body with its new detection mode");
+    check(hit(restored)&&w.get(restored).collision==Continuous,"a restored projectile still hits the wall");
+    check(w.contacts().size()==5,"each impact is reported exactly once",double(w.contacts().size()));
+}
 struct Doorway {
     World w{inlined()};
     Id leaf{};Joint hinge{};
@@ -427,6 +470,20 @@ void testWrong(){
     check(throws([&]{w.add({});})&&throws([&]{w.add({.shape=Shape::sphere(1),.position={NAN,0,0}});})&&throws([]{Shape::box({1,0,1});})
         &&throws([&]{w.pose(Id::None);})&&throws([&]{w.join({});}),"wrong input is refused",0);
     const auto id=w.add({.shape=Shape::sphere(1)});
+    const auto invalid=static_cast<CollisionMode>(255);
+    check(throws([&]{w.add({.shape=Shape::sphere(1),.collision=invalid});})&&throws([&]{w.setCollision(id,invalid);})
+        &&w.get(id).collision==CollisionMode::Automatic,"invalid collision modes are refused without modifying a body");
+    // A compound can have mass and still contain a flat hull, with no inner
+    // radius for the solver's linear cast. Automatic must safely use discrete.
+    const glm::vec3 sheet[]{{1,0,1},{-1,0,1},{-1,0,-1},{1,0,-1}};
+    const Shape::Part parts[]{{Shape::hull(sheet)},{Shape::box(glm::vec3(.4f)),{0,.5f,0}}};
+    const auto flat=Shape::compound(parts);
+    const auto panel=w.add({.shape=flat,.position={5,0,0}});
+    check(throws([&]{w.add({.shape=flat,.collision=CollisionMode::Continuous});})
+        &&throws([&]{w.setCollision(panel,CollisionMode::Continuous);})&&w.get(panel).collision==CollisionMode::Automatic,
+        "continuous detection needs a positive inner radius");
+    w.update(frame);
+    check(w.stats().bodies==2&&std::isfinite(w.get(panel).position.y),"a flat panel steps safely in automatic mode");
     w.remove(id);
     check(!w.contains(id)&&throws([&]{w.pose(id);})&&w.add({.shape=Shape::sphere(1)})!=id,"an old id never names a new body",0);
 }
@@ -463,7 +520,7 @@ void bench(){
 }
 int main(int argc,char** argv){
     if(argc>1&&std::string_view(argv[1])=="--bench"){bench();return 0;}
-    testMass();testRest();testStack();testSurface();testSpeed();testHinge();testContacts();testQueries();testHold();testDriven();
+    testMass();testRest();testStack();testSurface();testSpeed();testCollisionModes();testHinge();testContacts();testQueries();testHold();testDriven();
     testAgain();testBetween();testAreas();testShift();testWrong();
     std::printf("%s\n",fails?"FAILED":"All physics tests passed");
     return fails!=0;
