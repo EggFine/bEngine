@@ -135,7 +135,7 @@ static WallTrace simulate(const WallTrial& trial,unsigned batch){
     }
     size_t next=0;
     out.frames.reserve(plan.steps);
-    const vec3 half=wall.cellSize()*.5f;
+    const vec3 half=plan.wall.debrisSize()*.5f;
     for(unsigned first=1;first<=plan.steps;){
         while(next<plan.hits.size()&&plan.hits[next].step==first){
             const auto& hit=plan.hits[next++];

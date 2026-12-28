@@ -18,9 +18,10 @@ struct WallSpec {
     glm::vec3 size{4,3,.15f};
     uint16_t columns=8,rows=6;
     float density=900, strength=100, anchorStrength=35; // kg/m³ and two impulse thresholds in Ns.
-    glm::vec3 cellSize() const;
-    glm::vec3 cellCentre(uint16_t cell) const; // In the wall's frame.
     unsigned maxDebris=64; // Budget in moving or sleeping groups, excluding the attached wall.
+    glm::vec3 cellSize() const;
+    glm::vec3 debrisSize() const; // Fired brick without the mortar on its four sides.
+    glm::vec3 cellCentre(uint16_t cell) const; // In the wall's frame.
 };
 inline constexpr uint16_t Foundation=0xffff;
 struct Bond {

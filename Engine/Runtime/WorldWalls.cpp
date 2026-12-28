@@ -125,19 +125,22 @@ size_t wallBytes(const WallSpec& s) {
 }
 
 static std::unique_ptr<ResidentPage> upload(WorldDisplay& display, const WallSpec& s, glm::vec3 origin,
-                                            const WorldOptions& options, std::span<const Pose> poses) {
+                                            const WorldOptions& options, std::span<const WallPiece> pieces) {
     if (wallBytes(s) > display.availableBytes()) throw std::runtime_error("Wall device memory budget exhausted");
     WorldPage mesh;
-    const auto size = s.cellSize();
-    mesh.vertices.reserve(poses.size()*24);
-    mesh.indices.reserve(poses.size()*36);
+    const auto pitch = s.cellSize();
+    const auto brick = s.debrisSize();
+    mesh.vertices.reserve(pieces.size()*24);
+    mesh.indices.reserve(pieces.size()*36);
     DrawRange draw{};
     draw.material = options.materials.buildings[size_t(building::kit::Surface::Plaster)];
     draw.center = origin;
     draw.placement = {1,0};
     draw.originHeight.w = -1;
     draw.drawDistance = options.detailDistance + 128;
-    for (const auto& p : poses) {
+    for (const auto& piece : pieces) {
+        const auto& p = piece.pose;
+        const auto size = piece.attached ? pitch : brick;
         draw.radius = std::max(draw.radius, glm::distance(p.position,origin)+glm::length(size)*.5f);
         for (int axis=0; axis<3; ++axis) for (int sign : {-1,1}) {
             glm::vec3 u{},v{},n{};
@@ -165,7 +168,7 @@ void ResidentWall::stage(WorldDisplay& display, const WallSpec& s, const WallSta
     const auto rotation = glm::normalize(s.base.rotation);
     visible.resize(size_t(s.columns)*s.rows);
     for (uint16_t i=0; i<visible.size(); ++i)
-        visible[i] = {s.base.position+rotation*s.cellCentre(i),rotation};
+        visible[i] = {i,Id::None,{s.base.position+rotation*s.cellCentre(i),rotation},true};
     for (const auto& d : state.debris) {
         if (d.cells.empty()) throw std::runtime_error("Empty wall fragment");
         glm::vec3 centre{};
@@ -173,7 +176,7 @@ void ResidentWall::stage(WorldDisplay& display, const WallSpec& s, const WallSta
         centre /= float(d.cells.size());
         const auto q = rotation*glm::normalize(d.pose.rotation);
         for (auto i : d.cells)
-            visible[i] = {s.base.position+rotation*d.pose.position+q*(s.cellCentre(i)-centre),q};
+            visible[i] = {i,Id::None,{s.base.position+rotation*d.pose.position+q*(s.cellCentre(i)-centre),q},false};
     }
     page = upload(display,s,s.base.position,options,visible);
 }
@@ -181,15 +184,14 @@ void ResidentWall::stage(WorldDisplay& display, const WallSpec& s, const WallSta
 bool ResidentWall::draw(WorldDisplay& display, glm::vec3 offset, const WorldOptions& options, WorldStats& stats) {
     if (!wall->groups()) return true;
     const auto& s = wall->spec();
-    std::vector<Pose> current;
-    current.reserve(visible.size());
+    auto current = wall->pieces();
     bool changed = false;
-    for (auto& piece : wall->pieces()) {
-        auto p = piece.pose;
+    for (auto& piece : current) {
+        auto& p = piece.pose;
         p.position -= offset;
         const auto& old = visible[piece.cell];
-        if (p.position != old.position || p.rotation != old.rotation) changed = true;
-        current.push_back(p);
+        if (piece.attached != old.attached || p.position != old.pose.position || p.rotation != old.pose.rotation)
+            changed = true;
     }
     if (!changed) return true;
     const auto bytes = wallBytes(s);

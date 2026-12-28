@@ -1,5 +1,6 @@
 #include "Modules/Physics/Fracture.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <set>
@@ -82,6 +83,39 @@ void simultaneous(){
     const auto& group=state.debris.front();
     check(group.velocity.x==0 && glm::length(group.spin)<.001f,"A distant tap accelerated debris");
     check(std::abs(group.velocity.z*w.mass(wall.pieces()[20].body)-160)<.001f,"Impulse was not applied once");
+}
+void oblique(){
+    // A generated 3.4 m partition. Four simultaneous off-centre impacts
+    // used to cut all twelve bonds but leave the blocks wedged in place.
+    for(float angle:{0.f,1.5707963f,3.1415926f,.47f})for(float side:{-1.f,1.f}){
+        WallSpec s;
+        s.size={3.4f,3.68f,.12f};
+        const glm::vec3 up{0,1,0};
+        s.base={{10,0,-15},glm::angleAxis(angle,up)};
+        World w({.threads=0});
+        ground(w);
+        BreakableWall wall(w,s);
+        const auto mass=total(w,wall);
+        const auto normal=s.base.rotation*glm::vec3(0,0,side);
+        const auto right=glm::cross(-normal,up);
+        unsigned serial=0;
+        for(uint16_t i:std::array<uint16_t,4>{19,20,27,28}){
+            const auto sign=i%2?-1.f:1.f;
+            const auto p=wall.centre(i)+right*(.036f*sign)+up*(i<21?.061f:-.048f);
+            const auto impulse=normal*(i<21?145.f:121.f)+right*(42.f*sign)-up*78.f;
+            check(wall.hit(++serial,p,impulse),"Oblique strike missed");
+        }
+        w.update(dt);
+        check(wall.groups()==4&&wall.supported()==44&&std::abs(total(w,wall)-mass)<.001f,"Oblique split");
+        for(int k=1;k<12;++k)w.update(dt);
+        for(const auto& piece:wall.pieces(false))if(!piece.attached)
+            check(glm::dot(normal,piece.pose.position-wall.centre(piece.cell))>.175f,"Wedged fragment");
+        for(int k=12;k<72;++k)w.update(dt);
+        for(uint16_t i:std::array<uint16_t,5>{19,20,27,28,21}){
+            const auto p=wall.centre(i);
+            check(bool(w.cast(p-.16f*normal,p+.16f*normal))==(i==21),"Oblique hit left the opening blocked");
+        }
+    }
 }
 void capacity(){
     for(unsigned slots:{1u,2u}){
@@ -168,7 +202,7 @@ int main(int argc,char** argv){
         const auto reference=shoot(0,1);
         for(int workers:{0,2})for(int batch:{1,4})
             check(shoot(workers,batch)==reference,"nondeterministic fracture events");
-        supports();simultaneous();capacity();resume();
+        supports();simultaneous();oblique();capacity();resume();
         std::puts("Fracture checks passed");
     }catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}
 }

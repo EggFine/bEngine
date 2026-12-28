@@ -8,7 +8,7 @@ size_t wallBytes(const physics::WallSpec&);
 struct ResidentWall {
     std::unique_ptr<physics::BreakableWall> wall;
     std::unique_ptr<ResidentPage> page;
-    std::vector<physics::Pose> visible;
+    std::vector<physics::WallPiece> visible;
     void stage(WorldDisplay&, const physics::WallSpec&, const physics::WallState&, const WorldOptions&);
     bool draw(WorldDisplay&, glm::vec3 offset, const WorldOptions&, WorldStats&);
 };

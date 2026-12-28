@@ -173,9 +173,9 @@ std::vector<uint8_t> drawWall(const WallTrace& trace,unsigned step,Extent size){
     if(!step||step>trace.frames.size()||size.width<=0||size.height<=0)throw std::invalid_argument("Invalid preview frame");
     const auto& f=trace.frames[step-1];
     const auto& wall=trace.trial.wall;
-    const auto unit=wall.size/vec3(wall.columns,wall.rows,1);
+    const auto unit=wall.cellSize();
     const bool withActor=!f.actor.empty();
-    Mesh floor,brick=block(unit*.99f),beam,ball,cable,collar;
+    Mesh floor,brick=block(unit*.99f),fragment=block(wall.debrisSize()),beam,ball,cable,collar;
     std::vector<Model3D> models{{&floor}};
     std::vector<Shadow> shadows;
     auto place=[&](const Mesh& mesh,const physics::Pose& p,vec3 tint,float radius){
@@ -191,7 +191,7 @@ std::vector<uint8_t> drawWall(const WallTrace& trace,unsigned step,Extent size){
             const auto id=uint16_t(trace.bonds.size()-(piece.cell==0?2:1));
             color=std::ranges::find(f.broken,id)==f.broken.end()?cyan:vec3(.98f,.13f,.04f);
         }
-        place(brick,piece.pose,color,.31f);
+        place(piece.attached?brick:fragment,piece.pose,color,.31f);
     }
     if(f.beam){
         beam=block({1.8f,.22f,.96f});

@@ -36,6 +36,12 @@ glm::vec3 WallSpec::cellSize() const {
     require(columns>=2&&rows&&unsigned(columns)*rows<=1024,"Invalid partition grid");
     return size/vec3(columns,rows,1);
 }
+glm::vec3 WallSpec::debrisSize() const {
+    // Flush side faces wedge between neighbours on oblique impacts. Only
+    // remove the mortar from released blocks. Keep thickness and grid pitch.
+    const auto pitch=cellSize();
+    return pitch-glm::min(vec3(.02f,.02f,0),.05f*pitch);
+}
 glm::vec3 WallSpec::cellCentre(uint16_t i) const {
     require(i<unsigned(columns)*rows,"Invalid wall cell");
     return cellSize()*vec3(float(i%columns)+.5f-.5f*columns,float(i/columns)+.5f,0);
@@ -46,7 +52,7 @@ struct BreakableWall::Impl final : Tenant {
     Scene& scene;
     WallSpec spec;
     vec3 unit;
-    Shape brick;
+    Shape brick,fragment;
     std::vector<vec3> centres;
     uint16_t count{};
     std::vector<Bond> bonds;
@@ -76,11 +82,11 @@ struct BreakableWall::Impl final : Tenant {
     }
     Body collider(const Group& group,bool standing) const {
         Body b;
-        if(group.cells.size()==count)b.shape=Shape::box(.5f*spec.size);
+        if(standing&&group.cells.size()==count)b.shape=Shape::box(.5f*spec.size);
         else {
             std::vector<Shape::Part> parts;
             parts.reserve(group.cells.size());
-            for(auto i:group.cells)parts.push_back({brick,centre(i)-group.centre});
+            for(auto i:group.cells)parts.push_back({standing?brick:fragment,centre(i)-group.centre});
             b.shape=Shape::compound(parts);
         }
         b.position=at(spec.base,group.centre);
@@ -109,6 +115,7 @@ struct BreakableWall::Impl final : Tenant {
                 finite(s.base.position)&&positive(glm::length(s.base.rotation)),"Invalid partition measurements");
         spec.base.rotation=glm::normalize(s.base.rotation);
         brick=Shape::box(.5f*unit);
+        fragment=Shape::box(.5f*spec.debrisSize());
         centres.reserve(count);
         for(uint16_t i=0;i<count;++i){
             centres.push_back(spec.cellCentre(i));
