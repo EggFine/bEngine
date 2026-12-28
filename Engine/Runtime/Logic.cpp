@@ -1,6 +1,11 @@
 #include "Runtime/Logic.hpp"
 #include "Runtime/Plugin.h"
 #include "Core/File.hpp"
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -144,7 +149,17 @@ struct Module {
         auto unique=std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+"-"+std::to_string(++serial);
         copy=fs::temp_directory_path()/("bengine-logic-"+unique+file.extension().string());
         writeFileReplacing(copy,bytes);
-        handle=SDL_LoadObject(pathText(copy).c_str());
+        const auto path=pathText(copy);
+#ifdef _WIN32
+        // During a rebuild the DLL can be temporarily incomplete. Report
+        // the loader error to the caller without a modal system dialog.
+        DWORD previous{};
+        const bool changed=SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS, &previous)!=0;
+#endif
+        handle=SDL_LoadObject(path.c_str());
+#ifdef _WIN32
+        if(changed) SetThreadErrorMode(previous,nullptr);
+#endif
         if(!handle) throw std::runtime_error(SDL_GetError());
         auto query=reinterpret_cast<BE_Query>(SDL_LoadFunction(handle,"bengine_plugin"));
         check(query!=nullptr,"Missing bengine_plugin");

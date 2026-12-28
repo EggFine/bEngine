@@ -18,11 +18,18 @@ jobs:
         with:
           path: out/downloads
           key: downloads-${{ hashFiles('cmake/*.cmake', 'Engine/Modules/Character/CMakeLists.txt') }}
-      - name: Configure, build and test
+      - name: Configure and build
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSROOT=%%i"
           call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          cmake --workflow --preset ci
+          cmake --preset ci || exit /b 1
+          cmake --build --preset ci
+      - name: Test script and native module reload
+        run: ctest --preset ci --no-tests=error -L reload
+      - name: Test editor, town and multiplayer
+        run: ctest --preset ci --no-tests=error -L town
+      - name: Run remaining engine and sample tests
+        run: ctest --preset ci --no-tests=error -j 2 -LE '^(town|reload)$'
       - name: Smoke-test and verify the installed tools
         run: python Tools/Release.py out/build/ci out/bEngine-win64.zip --smoke --assets Samples/World/Assets
