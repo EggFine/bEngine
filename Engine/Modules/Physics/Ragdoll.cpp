@@ -225,6 +225,21 @@ struct Ragdoll::Impl final : Tenant {
     };
     std::vector<Rise> rising;
     std::optional<GetUp> getUp;
+    struct Request {
+        std::array<Pose,Human::Count> target;
+        RiseOptions options;
+        RiseStatus status{RisePhase::Waiting,RiseBlock::Unsettled};
+        RiseStatus reported;
+        std::vector<RiseEvent> events;
+        float wait=0;
+        void report(uint64_t step){
+            if(status.phase==reported.phase&&status.reason==reported.reason&&status.blocker==reported.blocker&&
+               status.tag==reported.tag&&status.limb==reported.limb&&status.offset==reported.offset)return;
+            reported=status;
+            events.push_back({step,status});
+        }
+    };
+    std::unique_ptr<Request> request;
     glm::vec3 riseOrigin{};
     float elapsed=0,duration=0;
     bool relaxed=false;
@@ -321,7 +336,9 @@ struct Ragdoll::Impl final : Tenant {
             parts[i].give=give[i];
             if(give[i].hold<.15f)parts[i].daze=1; // Not even the animation holds it.
         }
-        interrupted=!rising.empty();
+        // An assisted stance may be to one side of the caller's animation.
+        // Once released, draw the body at its actual location.
+        interrupted=!rising.empty()||bool(request);
         loose=true;relaxed=false;letting=std::max(seconds,0.f);age=calm=slept=spent=0;
         // An arm that reached through a wall would stay in it for good.
         const auto from=on(now(body(parts[0])),about.centres[0]);
@@ -331,17 +348,20 @@ struct Ragdoll::Impl final : Tenant {
         asleep=!body(parts[0]).IsActive();
         if(asleep){age=std::max(letting,Long);spent=Flat;}
     }
-    bool recover(std::span<const Pose> target,float seconds){
-        if(!loose)return false;
-        need(seconds>0&&std::isfinite(seconds)&&target.size()>=parts.size(),"Invalid recovery");
+    void checkTarget(std::span<const Pose> target) const {
+        need(target.size()>=parts.size(),"Too few recovery poses");
         // Check the whole pose before waking anyone or changing a joint.
         for(size_t i=0;i<parts.size();++i){
             const auto length=glm::length(target[i].rotation);
             need(finite(target[i].position)&&length>1e-6f&&std::isfinite(length),"Invalid recovery pose");
         }
+    }
+    bool recover(std::span<const Pose> target,float seconds,std::optional<GetUp> plan={}){
+        if(!loose)return false;
+        need(seconds>0&&std::isfinite(seconds),"Invalid recovery duration");
+        checkTarget(target);
         const auto start=on(now(body(parts[0])),about.limbs[0].at);
-        std::optional<GetUp> plan;
-        if(about.human){
+        if(!plan&&about.human){
             plan=GetUp::plan(world,*about.human,start,now(body(parts[Human::Chest])).rotation,target);
             const GetUp::Stance stance{target[Human::Pelvis],target[Human::Head],target[Human::LeftFoot],target[Human::RightFoot]};
             if(plan&&!plan->supported(world,*about.human,start,stance))return false;
@@ -349,7 +369,7 @@ struct Ragdoll::Impl final : Tenant {
         rising.resize(parts.size());
         riseOrigin=start;getUp=plan;
         elapsed=0;duration=seconds;
-        if(getUp)duration=std::max(duration,getUp->prone?2.1f:1.9f);
+        if(getUp)duration=std::max(duration,(getUp->prone?2.1f:1.9f)+getUp->rollTime());
         for(size_t i=0;i<parts.size();++i){
             auto& p=parts[i];
             const auto& l=about.limbs[i];
@@ -378,6 +398,75 @@ struct Ragdoll::Impl final : Tenant {
         letting=age=calm=slept=spent=0;
         shown=1;
         return true;
+    }
+    // Impact reports alone cannot see a settled beam. Check the actual
+    // torso shapes even while asleep. A downward load touches the upper
+    // surface and pushes the other body upward, unlike floor support.
+    RiseStatus pressure() const {
+        struct Obstacles final : JPH::ObjectLayerFilter {
+            bool ShouldCollide(JPH::ObjectLayer l) const override {
+                return l==layer::solid||l==layer::leaf||l==layer::loose||l==layer::held;
+            }
+        } obstacles;
+        JPH::CollideShapeSettings cfg;
+        cfg.mMaxSeparationDistance=.012f;
+        RiseStatus result;
+        for(int limb:{Human::Chest,Human::Waist,Human::Pelvis}){
+            const auto& b=body(parts[size_t(limb)]);
+            JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+            scene.system.GetNarrowPhaseQuery().CollideShape(b.GetShape(),JPH::Vec3::sReplicate(1),
+                b.GetCenterOfMassTransform(),cfg,b.GetCenterOfMassPosition(),hits,{},obstacles);
+            for(const auto& hit:hits.mHits){
+                const auto axis=hit.mPenetrationAxis;
+                if(axis.GetY()<=.5f*axis.Length()||hit.mContactPointOn1.GetY()<0)continue;
+                const Id id=Id(hit.mBodyID2.GetIndexAndSequenceNumber());
+                if(!world.contains(id)||world.mass(id)<=request->options.pushMass||id>=result.blocker)continue;
+                const auto other=world.get(id);
+                if(other.motion==Motion::Free)result={RisePhase::Waiting,RiseBlock::Pinned,id,other.tag,limb};
+            }
+            if(result.reason==RiseBlock::Pinned)break;
+        }
+        return result;
+    }
+    void defer(RiseStatus failure){
+        failure.phase=RisePhase::Waiting;
+        failure.attempts=request->status.attempts;
+        request->status=failure;
+        request->wait=request->options.retry;
+    }
+    void tryRise(float h){
+        auto& r=*request;
+        r.wait-=h;
+        if(r.wait>1.e-6f)return;
+        ++r.status.attempts;
+        if(auto pin=pressure();pin.reason==RiseBlock::Pinned)return defer(pin);
+        const auto& human=*about.human;
+        const auto& pelvis=body(parts[Human::Pelvis]);
+        const auto& chest=body(parts[Human::Chest]);
+        if(pelvis.GetLinearVelocity().LengthSq()>1||chest.GetLinearVelocity().LengthSq()>1||
+           chest.GetAngularVelocity().LengthSq()>4||std::abs((g(chest.GetRotation())*glm::vec3(0,1,0)).y)>.72f)
+            return defer({RisePhase::Waiting,RiseBlock::Unsettled});
+        const auto origin=on(now(pelvis),about.limbs[Human::Pelvis].at);
+        const auto initial=GetUp::plan(world,human,origin,g(chest.GetRotation()),r.target);
+        if(!initial)return defer({RisePhase::Waiting,RiseBlock::Footing,Id::None,0,Human::Pelvis});
+        RiseStatus first;
+        for(int side:{0,1,-1}){
+            if(side&&r.options.sideStep==0)break;
+            auto plan=*initial;
+            auto goal=r.target;
+            const auto offset=plan.heading*glm::vec3(float(side)*r.options.sideStep,0,0);
+            for(auto& p:goal)p.position+=offset;
+            GetUp::Stance stance{goal[Human::Pelvis],goal[Human::Head],goal[Human::LeftFoot],goal[Human::RightFoot]};
+            RiseStatus failure;
+            if(!plan.prepare(world,human,origin,stance,r.options,side,failure)){
+                if(!side)first=failure;
+                continue;
+            }
+            recover(goal,.65f,plan);
+            r.status={side?RisePhase::Rolling:RisePhase::Bracing,RiseBlock::None,Id::None,0,-1,offset,r.status.attempts};
+            return;
+        }
+        defer(first);
     }
     // Blend about joints, not model origins. Children follow their parent's
     // rotation even when getting up facing a different direction.
@@ -416,24 +505,36 @@ struct Ragdoll::Impl final : Tenant {
         asleep=true;spent=std::max(spent,Flat);
     }
 
+    void begin() override {if(request)request->events.clear();}
     void before(float h,int left) override {
+        if(loose&&request)tryRise(h);
         if(loose&&std::ranges::none_of(parts,[&](const Part& p){return body(p).IsActive();})){asleep=true;slept+=h;spent=std::max(spent,Flat);return;}
         if(loose&&asleep)wake(); // Something ran into it.
         float hold=!loose?1.f:letting>0?std::max(0.f,1-age/letting):0.f;
         // The footing must match this step, including intermediate steps of a slow frame.
         if(hold>0)for(auto& p:parts){
             p.last=p.now;
-            p.now=left==1?p.goal:between(p.now,p.goal,1/float(left));
+            // Mixing identical poses at fractional weights can round the
+            // target by an ulp. The drive turns that error into velocity.
+            if(left==1)p.now=p.goal;
+            else if(p.now.position!=p.goal.position||p.now.rotation!=p.goal.rotation)
+                p.now=between(p.now,p.goal,1/float(left));
         }
         if(!loose&&getUp){
             // Do not feed a teleport's velocity to the springs.
             const auto& root=parts[Human::Pelvis];
             const auto hip=about.limbs[Human::Pelvis].at;
             const GetUp::Stance stance{root.now,parts[Human::Head].now,parts[Human::LeftFoot].now,parts[Human::RightFoot].now};
+            const float roll=getUp->rollTime();
+            const bool rolling=elapsed<roll;
+            const bool bracing=elapsed<roll+(duration-roll)*getUp->bracedUntil();
+            RiseStatus failure{RisePhase::Waiting,RiseBlock::Unsettled};
+            if(request)request->status.phase=rolling?RisePhase::Rolling:bracing?RisePhase::Bracing:RisePhase::Rising;
             if(glm::distance(on(root.last,hip),on(root.now,hip))>StanceSpeed*getUp->scale*h||
                std::abs(glm::dot(root.last.rotation,root.now.rotation))<std::cos(.5f*StanceSpin*h)||
-               !getUp->supported(world,*about.human,riseOrigin,stance)){
+               !getUp->supported(world,*about.human,riseOrigin,stance,&failure,request&&bracing,rolling)){
                 release(0,{});
+                if(request)defer(failure);
                 hold=0;
             }
         }
@@ -453,8 +554,11 @@ struct Ragdoll::Impl final : Tenant {
             // Keep the animation samples intact for pose(). A new release
             // fades the pull from here, without aiming at the final pose.
             const auto& last=rising.empty()?p.last:rising[i].driven;
-            if(i==0&&!rising.empty()&&getUp)
-                bend=getUp->sample(*about.human,riseOrigin,p.now,std::min(elapsed/duration,1.f));
+            if(i==0&&!rising.empty()&&getUp){
+                const float roll=getUp->rollTime();
+                bend=getUp->sample(*about.human,riseOrigin,p.now,
+                    std::clamp((elapsed-roll)/(duration-roll),0.f,1.f),roll>0?std::min(elapsed/roll,1.f):1.f);
+            }
             const auto aim=rising.empty()?p.now:rise(i,progress,bend?&*bend:nullptr);
             const auto was=on(last,about.centres[i]);
             b.SetLinearVelocityClamped(j(pull(g(b.GetLinearVelocity()),(on(aim,about.centres[i])-was)/h,was-on(at,about.centres[i]))));
@@ -475,6 +579,7 @@ struct Ragdoll::Impl final : Tenant {
             if(relaxed&&shown==0){
                 for(size_t i=1;i<parts.size();++i)parts[i].joint->SetMaxFrictionTorque(about.limbs[i].stiff);
                 relaxed=false;
+                if(request)request->status.phase=RisePhase::Standing;
             }
             return;
         }
@@ -509,6 +614,7 @@ struct Ragdoll::Impl final : Tenant {
         }
     }
     void after(float h,uint64_t step) override {
+        bool knocked=false;
         if(!loose&&knockdown>0){
             const Impact* strongest=nullptr;
             for(const auto& c:impacts){
@@ -523,8 +629,26 @@ struct Ragdoll::Impl final : Tenant {
                 // Jolt already transferred the impulse.
                 if(about.human)release(0,Human::slump(int(hit-parts.begin()),uint32_t(step)));
                 else release(0,{});
+                if(request){
+                    knocked=true;
+                    const bool first=hit!=parts.end()&&hit->id==strongest->a;
+                    defer({RisePhase::Waiting,RiseBlock::Impact,first?strongest->b:strongest->a,
+                           first?strongest->tagB:strongest->tagA,int(hit-parts.begin())});
+                }
             }
         }
+        // Keep the impact visible on its own step. A persistent pin will
+        // be reported independently of subsequent contact callbacks.
+        if(request&&!knocked&&(loose||!rising.empty())){
+            if(auto pin=pressure();pin.reason==RiseBlock::Pinned){
+                if(!loose)release(0,{});
+                defer(pin);
+            }else if(request->status.reason==RiseBlock::Pinned){
+                request->status={RisePhase::Waiting,RiseBlock::Unsettled,Id::None,0,-1,{},request->status.attempts};
+                request->wait=0;
+            }
+        }
+        if(request)request->report(step);
         if(!loose)return;
         if(asleep){
             if(std::ranges::none_of(parts,[&](const Part& p){return body(p).IsActive();}))return;
@@ -553,6 +677,7 @@ struct Ragdoll::Impl final : Tenant {
         for(auto& p:parts)for(auto* q:{&p.goal,&p.last,&p.now})q->position+=by;
         riseOrigin+=by;
         for(auto& r:rising)r.driven.position+=by;
+        if(request)for(auto& p:request->target)p.position+=by;
     }
 
     void pose(std::span<const Pose> animation,std::span<Pose> out) const {
@@ -572,7 +697,9 @@ struct Ragdoll::Impl final : Tenant {
             auto place=on(at,l.at);
             auto turn=at.rotation;
             if(drawn<1){
-                const auto meant=between(p.last,p.now,t),a=animation[i];
+                const auto meant=between(p.last,p.now,t);
+                auto a=animation[i];
+                if(request)a.position+=request->status.offset;
                 const auto swayed=glm::normalize(turned(share*turning(at.rotation*glm::conjugate(meant.rotation)))*a.rotation);
                 place=glm::mix(on(a,l.at)+share*(place-on(meant,l.at)),place,drawn);
                 turn=glm::slerp(swayed,at.rotation,drawn);
@@ -592,7 +719,16 @@ Ragdoll& Ragdoll::operator=(Ragdoll&&) noexcept=default;
 const Anatomy& Ragdoll::anatomy() const {return *impl->made;}
 void Ragdoll::follow(std::span<const Pose> p){
     need(p.size()>=impl->parts.size(),"Too few poses");
-    for(size_t i=0;i<impl->parts.size();++i)impl->parts[i].goal={p[i].position,glm::normalize(p[i].rotation)};
+    if(impl->request)impl->checkTarget(p);
+    for(size_t i=0;i<impl->parts.size();++i){
+        Pose goal{p[i].position,glm::normalize(p[i].rotation)};
+        if(auto& r=impl->request){
+            r->target[i]=goal;
+            if(impl->loose)continue;
+            goal.position+=r->status.offset;
+        }
+        impl->parts[i].goal=goal;
+    }
 }
 void Ragdoll::fallOnImpact(float minimum){
     need(std::isfinite(minimum)&&minimum>=0,"Invalid fall threshold");
@@ -600,9 +736,37 @@ void Ragdoll::fallOnImpact(float minimum){
     if(!released()&&!recovering())impl->relayer(minimum>0?layer::target:layer::anchor);
 }
 void Ragdoll::strike(int limb,glm::vec3 impulse,glm::vec3 at,float daze){impl->strike(limb,impulse,at,daze);}
-void Ragdoll::release(float seconds,std::span<const Give> give){impl->release(seconds,give);}
-bool Ragdoll::recover(std::span<const Pose> animation,float seconds){return impl->recover(animation,seconds);}
+void Ragdoll::release(float seconds,std::span<const Give> give){
+    if(released())return;
+    impl->release(seconds,give);
+    if(impl->request)impl->defer({RisePhase::Waiting,RiseBlock::Unsettled});
+}
+bool Ragdoll::recover(std::span<const Pose> animation,float seconds){
+    if(!impl->recover(animation,seconds))return false;
+    impl->request.reset();
+    return true;
+}
 bool Ragdoll::recovering() const {return !impl->loose&&!impl->rising.empty();}
+void Ragdoll::requestRise(std::span<const Pose> standing,const RiseOptions& options){
+    need(impl->about.human&&released(),"A released human is required");
+    need(options.pushMass>=0&&std::isfinite(options.pushMass)&&options.sideStep>=0&&std::isfinite(options.sideStep)&&
+         options.retry>=0&&std::isfinite(options.retry),"Invalid rise options");
+    impl->checkTarget(standing);
+    auto r=std::make_unique<Impl::Request>();
+    r->options=options;
+    for(size_t i=0;i<r->target.size();++i)r->target[i]={standing[i].position,glm::normalize(standing[i].rotation)};
+    impl->interrupted=true; // A fresh target is no longer the animation we released from.
+    impl->request=std::move(r);
+}
+RiseStatus Ragdoll::riseStatus() const {return impl->request?impl->request->status:RiseStatus{};}
+std::span<const RiseEvent> Ragdoll::riseEvents() const {
+    if(!impl->request)return {};
+    return impl->request->events;
+}
+void Ragdoll::cancelRise(){
+    if(impl->request&&impl->request->status.phase!=RisePhase::Standing)impl->release(0,{});
+    impl->request.reset();
+}
 void Ragdoll::rest(){impl->rest();}
 bool Ragdoll::released() const {return impl->loose;}
 bool Ragdoll::idle() const {return !impl->loose&&impl->shown<=0;}

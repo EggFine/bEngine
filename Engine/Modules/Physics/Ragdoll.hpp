@@ -70,6 +70,30 @@ struct Human {
     static std::array<Give,Count> slump(int limb,uint32_t seed);
 };
 
+// Optional obstacle-aware recovery for a grounded Human. Reported after each
+// fixed step. An unavailable support can have no blocker, e.g. a gap.
+enum class RisePhase { None,Waiting,Rolling,Bracing,Rising,Standing };
+enum class RiseBlock { None,Pinned,Clearance,Footing,Handhold,Impact,Unsettled };
+struct RiseStatus {
+    RisePhase phase{};
+    RiseBlock reason{};
+    Id blocker=Id::None;
+    uint64_t tag{};
+    int limb=-1;
+    glm::vec3 offset{}; // Selected stance minus the requested one, in world axes.
+    unsigned attempts{};
+    bool operator==(const RiseStatus&) const = default;
+};
+struct RiseEvent {
+    uint64_t step{};
+    RiseStatus status{};
+};
+struct RiseOptions {
+    float pushMass=8.f;  // Kilograms. Light debris can move under the limbs.
+    float sideStep=.65f; // Metres to either side of the requested stance. Zero disables rolling.
+    float retry=.2f;     // Seconds between attempts.
+};
+
 // One figure in a world. While it lives its limbs follow an animation, each by
 // a pull of its own that a blow takes away for a moment. Released, it falls.
 // The world must outlive it. Limbs do not stand in the way of characters.
@@ -106,6 +130,17 @@ public:
     // abruptly moving the stance, returns a grounded get-up to released().
     bool recover(std::span<const Pose> animation,float seconds=.65f);
     bool recovering() const; // Regaining control. After this, idle() reports when all sway is gone.
+    // Request once after release(). Retry a blocked or interrupted get-up
+    // while the world advances. Keep supplying the original, unshifted
+    // animation to follow() and pose() until the request is cancelled.
+    void requestRise(std::span<const Pose> standing,const RiseOptions& options={});
+    RiseStatus riseStatus() const;
+    // Phase, obstruction and stance changes across all fixed steps of the
+    // latest update. Retry counters alone do not produce events.
+    std::span<const RiseEvent> riseEvents() const;
+    // An active get-up is released. When standing, adopt the selected
+    // offset in the caller's animation before dropping the request.
+    void cancelRise();
     void rest();                        // Stops where it is and falls asleep.
     bool released() const;
     bool idle() const;    // Follows, and has got over every blow: no different from the animation any more.

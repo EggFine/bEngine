@@ -414,6 +414,161 @@ void testImpactDuringGetUp(){
         check(doll.released()==(threshold==8)&&doll.recovering()==(threshold!=8),"get-up respects the knockdown threshold",threshold);
     }
 }
+void testAssistedRise(){
+    const auto rig=person();
+    const auto from=lying(*rig,{0,.135f,0});
+    const auto target=standing({0,.01f,0});
+    // A sleeper no longer receives impact callbacks. A heavy body that
+    // already settled across the chest must still prevent any attempt.
+    {
+        World w({.threads=0});
+        ground(w);
+        Ragdoll d(w,rig,from);
+        d.release(0);
+        const auto beam=w.add({.shape=Shape::box({1.9f,.11f,.22f}),.mass=80,.tag=7001,.position={0,.55f,-.38f}});
+        for(int i=0;i<180;++i)w.update(frame);
+        d.requestRise(target);
+        w.update(frame*4);
+        const auto events=d.riseEvents();
+        check(events.size()==1&&events[0].step==181&&events[0].status.reason==RiseBlock::Pinned,
+              "pin event belongs to the first fixed step of the batch",events.empty()?0:double(events.front().step));
+        for(int i=4;i<45;++i)w.update(frame);
+        const auto state=d.riseStatus();
+        check(d.riseEvents().empty()&&d.released()&&state.reason==RiseBlock::Pinned&&state.blocker==beam&&state.tag==7001&&
+              state.limb==Human::Chest,"sleeping beam pressure identifies body and limb",int(state.reason));
+        w.hold(beam,{{0,2.7f,-.38f}},3000);
+        bool braced=false;
+        for(int i=0;i<280;++i){
+            w.update(frame);
+            braced|=d.riseStatus().phase==RisePhase::Bracing;
+        }
+        check(braced&&d.riseStatus().phase==RisePhase::Standing&&d.idle(),
+              "lifting the beam permits an automatic retry",int(d.riseStatus().reason));
+    }
+    // The beam is above the body, not on it. Roll under the edge using the
+    // only available side, turn onto the chest, then brace and rise.
+    for(float side:{1.f,-1.f}){
+        World w({.threads=0});
+        ground(w);
+        const auto roof=block(w,{-.16f,.76f,-.32f},{.16f,.95f,.32f});
+        block(w,{-.65f*side-.25f,.76f,-.32f},{-.65f*side+.25f,1.1f,.32f});
+        Ragdoll d(w,rig,from);
+        d.release(0);
+        d.requestRise(target,{.sideStep=0});
+        w.update(frame);
+        check(d.resting()&&d.riseStatus().reason==RiseBlock::Clearance&&d.riseStatus().blocker==roof,
+              "overhead obstacle needs clearance without rolling",int(d.riseStatus().reason));
+        d.requestRise(target);
+        bool rolled=false,turned=false;
+        int braced=0;
+        float separated=0,speed=0;
+        Poses p;
+        auto goal=target;
+        for(int i=0;i<230;++i){
+            if(i==24){
+                const glm::vec3 shift{8,0,-4};
+                w.shift(shift);
+                for(auto& pose:goal)pose.position+=shift;
+            }
+            d.follow(goal);
+            const auto previous=d.centre();
+            w.update(frame);
+            d.pose(goal,p);
+            write(side>0?"roll-left":"roll-right",i*frame,p);
+            const auto phase=d.riseStatus().phase;
+            rolled|=phase==RisePhase::Rolling;
+            turned|=rolled&&(p[Human::Chest].rotation*glm::vec3(0,0,1)).y<-.7f;
+            if(turned&&phase==RisePhase::Bracing&&d.centre().y>.25f&&
+               on(p[Human::LeftHand],{.553f,.99f,.32f}).y<.07f&&
+               on(p[Human::RightHand],{-.553f,.99f,.32f}).y<.07f)++braced;
+            speed=std::max(speed,glm::distance(previous,d.centre())/float(frame));
+            separated=std::max(separated,gap(*rig,p));
+        }
+        const auto status=d.riseStatus();
+        check(rolled&&turned&&braced>=8&&separated<1.e-4f,"rolling turns the torso before bracing",braced);
+        check(status.phase==RisePhase::Standing&&side*status.offset.x>.6f&&
+              glm::distance(p[0].position,goal[0].position+status.offset)<.01f,
+              "rolling chooses a supported side and holds the offset",status.offset.x);
+        d.release(0);
+        Poses fallen;
+        d.pose(goal,fallen);
+        check(speed<4.f&&glm::distance(fallen[0].position,p[0].position)<.03f,"no snap on a second release",speed);
+    }
+    {
+        World w({.threads=0});
+        ground(w);
+        Ragdoll d(w,rig,from);
+        d.release(0);
+        const auto crate=w.add({.shape=Shape::box({.105f,.09f,.105f}),.mass=1,.position={0,.4f,0}});
+        for(int i=0;i<90;++i)w.update(frame);
+        const auto before=w.get(crate).position;
+        w.hold(crate,{before,w.get(crate).rotation},500);
+        d.requestRise(target,{.sideStep=0});
+        w.update(frame);
+        check(d.released()&&d.riseStatus().reason==RiseBlock::Clearance&&d.riseStatus().blocker==crate,
+              "a held light object cannot be pushed aside");
+        w.drop(crate);
+        for(int i=0;i<220;++i)w.update(frame);
+        check(d.idle()&&glm::distance(w.get(crate).position,before)>.2f,
+              "assisted rise pushes light clutter through contact",glm::distance(w.get(crate).position,before));
+    }
+    {
+        World w({.threads=0});
+        block(w,{-.1f,-1,-2},{.1f,0,2});
+        Ragdoll d(w,rig,from);
+        d.release(0);
+        d.requestRise(target,{.sideStep=0});
+        w.update(frame);
+        check(d.riseStatus().reason==RiseBlock::Footing,"missing foot support is reported",int(d.riseStatus().reason));
+        const auto support=block(w,{.1f,-1,-2},{.21f,0,2});
+        block(w,{-.21f,-1,-2},{-.1f,0,2});
+        for(int i=0;i<20;++i)w.update(frame);
+        check(d.riseStatus().reason==RiseBlock::Handhold,"missing hand support is distinct",int(d.riseStatus().reason));
+        block(w,{.21f,-1,-2},{2,0,2});
+        block(w,{-2,-1,-2},{-.21f,0,2});
+        for(int i=0;i<25;++i)w.update(frame);
+        check(d.riseStatus().phase==RisePhase::Bracing,"retry finds both hand supports",int(d.riseStatus().reason));
+        w.remove(support);
+        w.update(frame);
+        check(d.released()&&d.riseStatus().reason==RiseBlock::Footing,"losing a support interrupts the drive");
+        d.cancelRise();
+        check(d.riseStatus().phase==RisePhase::None&&d.released(),"cancelling a retry leaves the body released");
+    }
+    {
+        World w({.threads=0});
+        const auto floor=w.add({.shape=Shape::box({2,.1f,2}),.motion=Motion::Driven,.tag=918,.position={0,-.1f,0}});
+        Ragdoll d(w,rig,from);
+        d.release(0);
+        d.requestRise(target);
+        w.update(frame*4);
+        w.drive(floor,{{.1f,-.1f,0}});
+        w.update(frame*4);
+        const auto events=d.riseEvents();
+        check(d.released()&&!events.empty()&&events.front().step==6&&events.front().status.reason==RiseBlock::Footing&&
+              events.front().status.tag==918,"sliding footing interrupts a get-up inside a frame",
+              events.empty()?0:double(events.front().step));
+    }
+    {
+        World w({.threads=0});
+        ground(w);
+        Ragdoll d(w,rig,from);
+        d.fallOnImpact(8);
+        d.release(0);
+        d.requestRise(target);
+        for(int i=0;i<64;++i)w.update(frame);
+        Poses p;
+        d.pose(target,p);
+        const auto at=on(p[Human::Chest],{0,1.335f,.0075f});
+        const auto ball=w.add({.shape=Shape::sphere(.06f),.mass=3,.tag=812,
+                               .position=at-glm::vec3(.8f,0,0),.velocity={55,0,0}});
+        w.update(frame);
+        const auto hit=d.riseStatus();
+        check(d.released()&&hit.reason==RiseBlock::Impact&&hit.blocker==ball&&hit.tag==812,
+              "assisted rise records a new impact on the step of contact",int(hit.reason));
+        for(int i=0;i<540&&!d.idle();++i)w.update(frame);
+        check(d.idle()&&d.riseStatus().attempts>1,"automatic retry after a second hit",int(d.riseStatus().reason));
+    }
+}
 void testMovingStance(){
     const auto rig=person();
     const auto flat=lying(*rig,{0,.135f,0});
@@ -617,7 +772,7 @@ int main(int argc,char** argv){
     if(argc>1&&std::string_view(argv[1])=="--bench-get-up"){benchGetUp();return 0;}
     if(argc>1&&std::string_view(argv[1])=="--bench"){bench();return 0;}
     if(argc>2&&std::string_view(argv[1])=="--trace")trace=open(argv[2]);
-    testFalls();testMany();testBlows();testRecovery();testGetUp();testImpactDuringGetUp();testMovingStance();testPacked();testHeap();
+    testFalls();testMany();testBlows();testRecovery();testGetUp();testImpactDuringGetUp();testAssistedRise();testMovingStance();testPacked();testHeap();
     if(trace)std::fclose(trace);
     std::printf("%s\n",fails?"FAILED":"All ragdoll tests passed");
     return fails!=0;

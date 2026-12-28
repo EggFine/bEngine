@@ -17,9 +17,17 @@ struct GetUp {
     float turn; // Signed yaw from heading, continuous across a half turn.
     float drop,scale; // Height above support at the start and size relative to an adult.
     bool prone;
+    float pushMass=-1; // Negative preserves ordinary recover() behaviour.
+    glm::vec3 roll{};
+    std::array<float,2> braceShift{};
+    std::array<glm::vec3,2> hands{}; // Planned contacts relative to origin.
     static std::optional<GetUp> plan(const World&,const Human&,glm::vec3 origin,glm::quat chest,
                                      std::span<const Pose> target);
-    bool supported(const World&,const Human&,glm::vec3 origin,Stance) const;
-    Bend sample(const Human&,glm::vec3 origin,const Pose& goal,float progress);
+    bool prepare(const World&,const Human&,glm::vec3 origin,Stance,const RiseOptions&,int side,RiseStatus&);
+    bool supported(const World&,const Human&,glm::vec3 origin,Stance,RiseStatus* failure=nullptr,
+                   bool checkHands=false,bool rolling=false) const;
+    float rollTime() const;
+    float bracedUntil() const {return prone?.47f:.45f;}
+    Bend sample(const Human&,glm::vec3 origin,const Pose& goal,float progress,float rolled=1.f);
 };
 }

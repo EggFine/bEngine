@@ -1,4 +1,5 @@
 #include "Modules/Physics/GetUp.hpp"
+#include "Modules/Physics/Scene.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -66,6 +67,46 @@ void arm(quat* rotation,const Human::Side& s,vec3 shoulder,vec3 wrist,float side
     rotation[2]=length<1.e-5f?rotation[1]:
         glm::angleAxis(std::min(.73f,std::atan2(length,glm::dot(hand,palm))),axis/length)*rotation[1];
 }
+
+// The nearest light piece may be displaced by the actual limb. Check again
+// behind it: never ignore a wall, missing floor or a pile based on that hit.
+Hit probe(const World& world,vec3 a,vec3 b,float radius,float pushMass){
+    if(pushMass<0)return world.cast(a,b,radius,SeeObstacles);
+    auto h=world.cast(a,b,radius,SeeEverything);
+    if(h.body!=Id::None&&world.mass(h.body)<=pushMass&&!Access::restrained(world,h.body))
+        h=world.cast(a,b,radius,SeeEverything,h.body);
+    return h;
+}
+bool stable(const World& world,const Hit& hit,float floor,float scale){
+    if(!hit||hit.normal.y<.94f||std::abs(hit.point.y-floor)>.04f*scale)return false;
+    if(hit.body==Id::None)return true;
+    const auto support=world.get(hit.body);
+    return support.motion==Motion::Fixed||
+        (glm::length(support.velocity)<.25f*scale&&glm::length(support.spin)<.5f);
+}
+// Forward kinematics of the fingers at the point of taking weight.
+vec3 palm(const GetUp::Bend& bend,const Human& h,size_t side){
+    using H=Human;
+    const auto& q=bend.rotation;
+    const auto& s=h.sides[side];
+    const size_t arm=side?H::RightArm:H::LeftArm;
+    auto at=bend.pelvis;
+    quat parent{1,0,0,0};
+    const auto advance=[&](size_t i,vec3 delta){
+        parent=parent*q[i];
+        at+=parent*delta;
+    };
+    advance(H::Pelvis,h.waist-middle(h.pelvis));
+    advance(H::Waist,h.chest-h.waist);
+    advance(H::Chest,s.shoulder-h.chest);
+    advance(arm,s.elbow-s.shoulder);
+    advance(arm+1,s.wrist-s.elbow);
+    advance(arm+2,s.fingers-s.wrist);
+    return at;
+}
+RiseStatus blocked(RiseBlock why,int limb,const Hit& h){
+    return {RisePhase::Waiting,why,h.body,h.tag,limb};
+}
 }
 std::optional<GetUp> GetUp::plan(const World& world,const Human& human,vec3 origin,quat chest,
                                  std::span<const Pose> target){
@@ -79,38 +120,107 @@ std::optional<GetUp> GetUp::plan(const World& world,const Human& human,vec3 orig
     return GetUp{heading,relativeYaw(heading,glm::normalize(target[0].rotation)),origin.y-floor.point.y,height/.945f,down};
 }
 
+float GetUp::rollTime() const {return roll==vec3{}?0.f:.9f;}
+
+bool GetUp::prepare(const World& world,const Human& human,vec3 origin,Stance goal,
+                    const RiseOptions& options,int side,RiseStatus& failure){
+    pushMass=options.pushMass;
+    if(side){
+        // Rolling through half a turn exchanges prone and supine. Head
+        // and feet stay on the same ends of the long axis.
+        roll=heading*across*(float(side)*options.sideStep);
+        heading=heading*glm::angleAxis(glm::pi<float>(),up);
+        turn=relativeYaw(heading,goal.pelvis.rotation);
+        prone=!prone;
+    }
+    if(!supported(world,human,origin,goal,&failure,false,true))return false;
+    // Try the usual hand position, then tuck in or reach a little wider.
+    const float floor=origin.y-drop;
+    const auto ray=up*(.11f*scale);
+    for(size_t i=0;i<2;++i){
+        bool found=false;
+        Hit ground;
+        for(float shift:{0.f,-.075f,.075f}){
+            braceShift[i]=shift;
+            auto at=palm(sample(human,origin,goal.pelvis,prone?.34f:.29f),human,i);
+            at.y=floor;
+            ground=probe(world,at+ray,at-ray,0,pushMass);
+            if(!stable(world,ground,floor,scale))continue;
+            hands[i]=at-origin;
+            found=true;
+            break;
+        }
+        if(!found){
+            failure=blocked(RiseBlock::Handhold,i?Human::RightHand:Human::LeftHand,ground);
+            return false;
+        }
+    }
+    return true;
+}
+
 // Recheck the landing area while the arms and knees are carrying weight.
 // The ground can disappear or the caller can move the destination.
-bool GetUp::supported(const World& world,const Human& human,vec3 origin,Stance goal) const {
+bool GetUp::supported(const World& world,const Human& human,vec3 origin,Stance goal,RiseStatus* failure,
+                      bool checkHands,bool rolling) const {
     const float floor=origin.y-drop;
     const auto ray=up*(.10f*scale);
+    const auto fail=[&](RiseBlock why,int limb,Hit hit){
+        if(failure)*failure=blocked(why,limb,hit);
+        return false;
+    };
     for(size_t i=0;i<2;++i){
         const auto& foot=human.sides[i].foot;
         // Include the heel and ball. The centre alone can rest on a ledge.
         for(float t:{.15f,.5f,.85f}){
             const auto sole=on(i?goal.right:goal.left,{middle(foot).x,foot.low.y,glm::mix(foot.low.z,foot.high.z,t)});
-            const auto ground=world.cast(sole+ray,sole-ray,0,SeeObstacles);
-            if(!ground||ground.normal.y<.94f||std::abs(ground.point.y-floor)>.04f*scale)return false;
+            const auto ground=probe(world,sole+ray,sole-ray,0,pushMass);
+            if(pushMass<0){
+                if(!ground||ground.normal.y<.94f||std::abs(ground.point.y-floor)>.04f*scale)return false;
+            }else if(!stable(world,ground,floor,scale))
+                return fail(RiseBlock::Footing,i?Human::RightFoot:Human::LeftFoot,ground);
+        }
+        if(checkHands){
+            const auto at=origin+hands[i];
+            const auto ground=probe(world,at+ray,at-ray,0,pushMass);
+            if(!stable(world,ground,floor,scale))
+                return fail(RiseBlock::Handhold,i?Human::RightHand:Human::LeftHand,ground);
         }
     }
     // Sweep the route to the stance low, then the space up to the crown.
     const float radius=.13f*scale;
     auto base=on(goal.pelvis,middle(human.pelvis));
     origin.y=base.y=floor+radius+.06f*scale;
+    if(rolling&&rollTime()>0){
+        // Do not roll across a missing section of the floor, even if the
+        // landing is clear and both feet would reach the far side.
+        for(float t:{.25f,.5f,.75f}){
+            auto p=origin+roll*t;
+            p.y=floor;
+            const auto ground=probe(world,p+ray,p-ray,0,pushMass);
+            if(!stable(world,ground,floor,scale))return fail(RiseBlock::Footing,Human::Pelvis,ground);
+        }
+        for(float offset:{-.45f,0.f,.45f}){
+            const auto a=origin+heading*ahead*(offset*scale)+up*(.06f*scale);
+            if(auto h=probe(world,a,a+roll,.20f*scale,pushMass))return fail(RiseBlock::Clearance,Human::Pelvis,h);
+        }
+    }
+    origin+=roll;
     auto crown=middle(human.head);
     crown.y=human.head.high.y;
-    return !world.cast(origin,base,radius,SeeObstacles)&&
-           !world.cast(base,on(goal.head,crown)-up*radius,radius,SeeObstacles);
+    if(auto h=probe(world,origin,base,radius,pushMass))return fail(RiseBlock::Clearance,Human::Pelvis,h);
+    if(auto h=probe(world,base,on(goal.head,crown)-up*radius,radius,pushMass))
+        return fail(RiseBlock::Clearance,Human::Head,h);
+    return true;
 }
 
-GetUp::Bend GetUp::sample(const Human& human,vec3 origin,const Pose& goal,float t) {
+GetUp::Bend GetUp::sample(const Human& human,vec3 origin,const Pose& goal,float t,float rolled) {
     using H=Human;
     const auto s=[&](float a,float b){return glm::smoothstep(a,b,t);};
     const auto centre=middle(human.pelvis);
     // A target drifting through 180 degrees must not reverse the turn in mid-step.
     turn+=std::remainder(relativeYaw(heading,goal.rotation)-turn,glm::two_pi<float>());
     const auto facing=heading*glm::angleAxis(turn*s(.10f,.52f),up);
-    auto base=glm::mix(origin,on(goal,centre),s(.14f,.52f));
+    auto base=glm::mix(origin+roll,on(goal,centre),s(.14f,.52f));
     base.y=origin.y-drop;
     // Height and fore-aft shift in metres for a 0.945 m standing pelvis,
     // then sagittal joint angles in degrees. Overlap the movements:
@@ -135,7 +245,8 @@ GetUp::Bend GetUp::sample(const Human& human,vec3 origin,const Pose& goal,float 
         neck=29*s(0,.11f)-60*s(.14f,.56f)+31*s(.65f,.92f);
     }
     Bend pose;
-    pose.enter=s(0,.18f);pose.leave=s(.79f,1);
+    pose.enter=rollTime()>0?glm::smoothstep(0.f,.22f,rolled):s(0,.18f);
+    pose.leave=s(.79f,1);
     const vec3 root=scale*vec3(0,y,z);
     pose.pelvis=base+facing*root;
     auto& q=pose.rotation;
@@ -163,6 +274,7 @@ GetUp::Bend GetUp::sample(const Human& human,vec3 origin,const Pose& goal,float 
             brace={.30f*sign,.12f,-.26f};
         }
         leg(&q[i?H::RightThigh:H::LeftThigh],side,hip,side.ankle.z-centre.z+scale*offset,tilt,kneel,human.thigh*.87f);
+        brace.x+=sign*braceShift[size_t(i)];
         const auto reach=shoulder+scale*vec3(.08f*sign,-.20f,.375f);
         const auto wrist=glm::mix(scale*brace,reach,prone?s(.47f,.72f):s(i?.355f:.448f,i?.60f:.67f));
         arm(&q[i?H::RightArm:H::LeftArm],side,shoulder,wrist,sign);
@@ -180,6 +292,26 @@ GetUp::Bend GetUp::sample(const Human& human,vec3 origin,const Pose& goal,float 
     q[H::Chest]=pitch(chest);
     q[H::Waist]=pitch(waist);
     q[H::Pelvis]=facing*q[H::Pelvis];
+    if(rolled<1){
+        // Tuck the elbows and knees, turn about the spine, then unfold
+        // into the regular get-up. These are spring targets, never poses
+        // forced upon the collision bodies.
+        const float travel=glm::smoothstep(.08f,.92f,rolled);
+        const float side=glm::dot(roll,heading*across)>0?1.f:-1.f;
+        pose.pelvis-=roll*(1-travel);
+        pose.pelvis.y+=.09f*scale*std::sin(glm::pi<float>()*travel);
+        q[H::Pelvis]=heading*glm::angleAxis(side*glm::pi<float>()*(1-travel),ahead)*pitch(pelvis);
+        const float unfold=glm::smoothstep(.68f,1.f,rolled);
+        for(int leg:{H::LeftThigh,H::RightThigh}){
+            q[leg]=glm::slerp(pitch(-24),q[leg],unfold);
+            q[leg+1]=glm::slerp(pitch(39),q[leg+1],unfold);
+        }
+        for(int arm:{H::LeftArm,H::RightArm}){
+            const float sign=arm==H::LeftArm?1.f:-1.f;
+            const auto tuck=glm::angleAxis(sign*.55f,up)*pitch(-52);
+            q[arm]=glm::slerp(tuck,q[arm],unfold);
+        }
+    }
     return pose;
 }
 }
