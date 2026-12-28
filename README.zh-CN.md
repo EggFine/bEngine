@@ -72,8 +72,9 @@
 - 背包模块，按格子存放物品。容器无论放到哪里都带着里面的东西。支持拖拽移动、世界中的物品堆和文本存档，不依赖渲染。
 
 **AI 开发工具**
+- 让 [bengine-player](.agents/skills/bengine-player/SKILL.md) 在测试地块用真实角色控制器移动、观察和交互。支持实时控制、逐帧回放、失败截图和脚本修复后复测。
 - [本地 MCP 服务和 Agent Skills](Docs/AI.md)支持查看项目、编辑预制体、预览物理效果、测试玩法脚本和城镇交互。服务通过标准输入输出通信，无需 GPU 或模型密钥。
-- Codex 可直接发现[三份技能](.agents/skills)，其他客户端也可通过 MCP 提示模板使用。写入支持试运行、版本检查和会话内撤销。
+- Codex 可直接发现[四份技能](.agents/skills)，其他客户端也可通过 MCP 提示模板使用。写入支持试运行、版本检查和会话内撤销。
 
 **工程**
 - 依赖固定版本，配置时按 SHA-256 校验，第三方内容不进版本库。
@@ -163,6 +164,12 @@ out/build/ci/bin/bEngineMCP --project Samples/World/Assets --read-only --print-c
 ```
 
 支持 `mcpServers` 的客户端可用 `--print-config json`。Windows 使用 `bEngineMCP.exe`。要允许写入，请改用自己的资源目录并移除 `--read-only`。详见[接入、限制和示例](Docs/AI.md)。
+
+无需模型或显卡即可运行[自动进屋取物测试](Samples/World/Tests/Collect.json)。要用第一视角观看自动取物，可在 3D 构建中运行 `bEngineWorldSandbox --ai-playtest`。
+
+```sh
+out/build/ci/bin/bEngineMCP --project Samples/World/Assets --test Samples/World/Tests/Collect.json
+```
 
 ## 示例
 
@@ -339,7 +346,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::WorldRuntime` | `BENGINE_WORLD_RUNTIME` | 地块调度、近处室内与碰撞、浮动原点和世界账本。启用 3D 时可链接 WorldRenderer。 |
 | `bEngine::Gameplay` | `BENGINE_WORLD_RUNTIME` | [交互与编辑器](Docs/Gameplay.md)、预制体、NPC 感知和寻路、动画控制器、帧耗时记录。 |
 | `bEngine::Logic` | `BENGINE_WORLD_RUNTIME` | 事件脚本和支持热重载的原生插件接口。 |
-| `bEngine::Playtest` | `BENGINE_WORLD_RUNTIME` | 在独立的城镇副本中测试导航、守卫感知、背包和脚本。 |
+| `bEngine::Playtest` | `BENGINE_WORLD_RUNTIME` | 控制世界中的玩家、执行导航目标，或在独立城镇副本中测试守卫、背包和脚本。 |
 | `bEngine::Session` | `BENGINE_WORLD_RUNTIME` | 天气、居民日程、固定步长服务端、客户端快照和插值。 |
 | `bEngine::Scene3D` | `BENGINE_ENTITIES` / `BENGINE_MIXED` 或 `BENGINE_3D` | [场景与镜头](Docs/Mixed.md#交互场景)，含父子变换、路径、射线拾取、日照及静态 glTF 模型缓存。 |
 | `bEngine::Playback` | 按需链接 | [事件、时间轴与回放](Docs/Playback.md)，支持无窗口运行。 |

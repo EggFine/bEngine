@@ -8,8 +8,8 @@
 
 ```sh
 cmake --preset ci
-cmake --build --preset ci --target bEngineMCP bEngineEditor
-ctest --preset ci -R "^(engine.mcp|editor.smoke)$" --output-on-failure
+cmake --build --preset ci --target bEngineMCP bEngineEditor bEnginePlayerTests
+ctest --preset ci -R "^(engine.mcp|engine.player.*|editor.smoke)$" --output-on-failure
 out/build/ci/bin/bEngineMCP --project Samples/World/Assets --read-only --print-config codex
 ```
 
@@ -33,13 +33,14 @@ out/build/ci/bin/bEngineEditor out/ai-demo/Lantern.beprefab
 
 ## 技能和工具
 
-Codex 可从项目的 [`.agents/skills`](../.agents/skills) 发现下列三份技能。其他客户端可调用 `prompts/list` 和 `prompts/get`，或读取 `bengine://skills/<技能名>`。提示模板来自构建时打包的同一份 SKILL.md。修改技能后重新构建即可同步。运行时不会从目标项目加载指令。
+Codex 可从项目的 [`.agents/skills`](../.agents/skills) 发现下列四份技能。其他客户端可调用 `prompts/list` 和 `prompts/get`，或读取 `bengine://skills/<技能名>`。提示模板来自构建时打包的同一份 SKILL.md。修改技能后重新构建即可同步。运行时不会从目标项目加载指令。
 
 | 技能 | 用途 | 工具 |
 | --- | --- | --- |
 | [bengine-scene](../.agents/skills/bengine-scene/SKILL.md) | 查看层级、创建场景、局部修改和盒体预览 | `scene_read`、`scene_write`、`scene_patch`、`scene_preview` |
 | [bengine-logic](../.agents/skills/bengine-logic/SKILL.md) | 编译脚本、回放事件和验证状态 | `logic_read`、`logic_test`、`logic_write` |
 | [bengine-playtest](../.agents/skills/bengine-playtest/SKILL.md) | 检查门锁、物品、导航和守卫行为 | `town_start`、`town_observe`、`town_route`、`town_act`、`town_step` |
+| [bengine-player](../.agents/skills/bengine-player/SKILL.md) | 操作角色、观察第一视角、自动试玩、回放并复测 | `player_start`、`player_observe`、`player_clock`、`player_input`、`player_goal`、`player_trace`、`player_test`、`player_replay`、`player_retest` |
 
 通用工具 `project_inspect` 列出文件、权限和限制，和资源 `bengine://project/manifest` 的内容相同。`project_undo` 用于撤销单个文件的最近一次写入。实际参数见 `tools/list` 的 JSON Schema。只读模式隐藏并禁用四个写入工具，仍可进行内存模拟。
 
@@ -93,6 +94,79 @@ Codex 可从项目的 [`.agents/skills`](../.agents/skills) 发现下列三份�
 5. `town_step` 传入 `{"ticks":30}`，以 30 Hz 推进一秒，单次最多 300 帧。用 guard、signals、variables 和 hand 核对实际结果。脚本运行出错会结束该次试玩。
 
 C++ 游戏可链接 `bEngine::Playtest`，用 `be::play::Playtest(world.town(), spawn, source)` 复制任意已加载城镇的布局和状态。接着调用 act、advance 和 route。测试使用独立的背包、脚本变量和守卫，复用样例的事件分派和听觉规则，依据导航图移动，不推进完整玩家物理或访问线上游戏。MCP 目前只提供内置示例地块。
+
+## 驱动玩家并自动试玩
+
+试着让客户端执行这条任务。
+
+> 用 bengine-player 在 Town.be 中试玩。先从出生点开门，确认够不到。然后自动走进屋取物，核对手里有一件物品、loot 为 1。展示第一视角、关键操作和回放结果，不要修改文件。
+
+### 无需模型的回归测试
+
+从仓库根目录运行下面的命令。安装包中使用 `./bEngineMCP --project Assets --test Tests/Collect.json`。
+
+```sh
+out/build/ci/bin/bEngineMCP --project Samples/World/Assets --test Samples/World/Tests/Collect.json
+```
+
+[Collect.json](../Samples/World/Tests/Collect.json) 先验证远距离开门失败，再让角色走进屋取物。接着尝试重复取物、放回和重新取出，最后应有 `hand=1` 和 `loot=2`。命令行使用与 `player_test` 相同的参数，始终只读。显式指定的 JSON 文件上限为 1 MiB，脚本仍须位于项目内。标准输出为一份 JSON 报告，不含截图。退出码 0 表示通过，2 表示用例执行后失败，1 表示参数、加载或初始化错误。
+
+启用 3D 的构建可运行 `bEngineWorldSandbox --ai-playtest`，从玩家视角观看自动进屋取物。此演示使用程序旁的 `Assets/Town.be`，检查第一次取物后的 `loot=1`。运行 `--ai-smoke-test [door.png]` 只渲染起点和交互帧，可选保存开门画面。两种模式都不读写城镇存档。
+
+### 控制和观察
+
+`player_*` 独占一局内存游戏，使用固定种子 20261221 的一个城镇地块。它与 `town_*` 各自独立，不连接外部游戏、服务器或存档。客户端负责根据观察做决定。引擎提供固定步长、Jolt 角色控制、碰撞、准星交互和基于导航图的三个目标。
+
+| 工具 | 参数示例 | 行为 |
+| --- | --- | --- |
+| `player_start` | `{"script":"Town.be"}` | 替换当前玩家和录像，出生时面向约 3.75 米外的入口。脚本可省略。默认暂停，传 live 为 true 可立即开始。 |
+| `player_observe` | `{"image":false}` | 查询位置、速度、朝向、着地、手持数量、变量、准星目标和可见物。默认另附一张 640×480 PNG。 |
+| `player_clock` | `{"live":true}` | 按每秒 30 帧实时推进，等待指令时松开按键。传 false 暂停。暂停期间仍可显式执行输入或目标。 |
+| `player_input` | `{"move":[0,1],"ticks":12}` | 在当前朝向上前进 12 帧。可同时设 yaw、pitch、sprint、crouch、jump，最后一帧可执行 action。 |
+| `player_goal` | `{"kind":"collect","ticks":300}` | 通过普通输入尝试目标。可传 id，返回实际目的地、位移、动作、信号和结果。 |
+| `player_trace` | `{"offset":0,"limit":12}` | 读取逐帧输入、命中、脚下位置、物品数量和信号。偏移从 0 开始，第一个输入对应第 1 帧。每页默认 32 帧，最多 100 帧。 |
+
+- move 为 [向右, 向前]，每轴范围为 −1 到 1。yaw 和 pitch 为绝对角度，yaw 在 ±180° 内，0° 朝 −Z，90° 朝 +X。pitch 在 ±89° 内，正值抬头。一次输入持续 1 到 150 帧，跳跃只在首帧触发。普通输入返回 moved 时仍须检查位移，角色可能被墙挡住。
+- action 支持 open、close、lock、unlock、break、take、store。准星只选择 3 米内的目标，使用与沙盒相同的遮挡检测。可附上十进制字符串 expectedId 保护目标。返回 accepted、no_target、wrong_target 或 rejected。用 `visible` 中的 inReach 判断瞄准物体中心后能否操作，实际命中以 target 和 actions 为准。
+- 可见列表按距离列出视锥内、中心射线可见的最多 24 个交互物，最远 12 米。柜子打开后才显示物品数。CPU 视图用当前地块的实际网格、材质色和摄像机绘制，省略透明层及 Vulkan 光照特效。
+- approach 走近并瞄准，enter 尝试穿过门。省略 id 时分别选择最近的可见物和可见门。collect 默认选择 24 米内最近的已标注储物柜，使用地图寻找通道，并实际开门、行走、开柜和取物。过门后会关闭外门及自己打开的内门。无法通过时检查 outcome，例如 no_route、movement_blocked、action_rejected、tick_budget。单次预算默认 300 帧，最多 600 帧。
+- 每局最多 3600 帧或 4096 个脚本信号。达到帧数上限自动暂停。离开测试地块或运行故障会停止模拟并留下 fault。单次结果最多列出 128 个信号，截断时查阅逐帧记录。地块碰撞更新、截图和慢机器可能使实时模式低于 30 帧。工具请求串行执行。
+
+### 失败定位和复测
+
+向 `player_test` 传入下面的参数。每次从新游戏开始，逐步执行，首个断言失败即停止。
+
+```json
+{
+  "script": "Town.be",
+  "steps": [
+    {"input": {"action": "open"}, "expect": {"outcome": "no_target"}},
+    {"goal": {"kind": "collect"}, "expect": {
+      "hand": 1, "grounded": true, "minDisplacement": 4,
+      "variables": [{"name": "loot", "value": 1}]
+    }}
+  ]
+}
+```
+
+每个用例包含 1 到 32 步。每一步可有一个 input 或 goal，并可加 expect，也可单独检查状态。交互默认要求 accepted，目标默认要求 reached。可用 expect.outcome 指定预期的失败。minDisplacement 比较本步起终点的直线距离，signal 检查本步发出的信号名，variables 比较已定义的变量，绝对误差上限为 1e-8。
+
+把示例中的期望值改为 2 即可体验失败。即使 MCP 调用成功，仍要检查 `passed`。失败报告包含从 0 开始的 step、tick、field、expected、actual 和停止时的状态。默认附带现场图片，传 `failureImage:false` 可关闭。用 `player_trace` 读取失败前的输入。
+
+- 暂停后调用 `player_replay`。它用最初加载的脚本和完整输入在新游戏中复现，原会话保持不变。逐帧核对脚下位置（容差 1 毫米）、着地、手持数量、命中、结果和信号，最后比较脚本变量。matched 为 true 表示成功复现，原用例仍可能失败。
+- 修复脚本后调用 `player_retest`。它从磁盘重读脚本，从出生点重跑最近一次用例，替换现有玩家和录像。检查 passed、scriptRevision 和原断言。重启进程后，使用保存的 JSON 用例重新运行。不要为了通过测试而改动预期。
+
+### 接入自己的 C++ 游戏
+
+链接 `bEngine::Playtest`，包含 [PlayerGoal.hpp](../Engine/Runtime/PlayerGoal.hpp)。为已就绪的交互世界传入自己的 WorldRuntime、Logic 和手持物品。控制器借用这些对象。每个输入替代该帧世界更新并分派交互和 tick 事件。宿主负责处理信号、渲染和等待碰撞更新，避免同一帧重复推进物理。完整接入见 [Autoplay.hpp](../Samples/World/Autoplay.hpp)。
+
+```cpp
+be::play::PlayerControl player(world, logic, hand, world.motor().state().facing);
+auto input = player.idle();
+input.drive.movement.y = 1.f;
+auto frame = player.step(input);
+auto visible = player.visible();
+```
 
 ## 文件边界和故障恢复
 
