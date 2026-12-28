@@ -1,5 +1,6 @@
 #include "Material.slang"
 #include "Environment.slang"
+#include "Rooms.slang"
 #include "SunVisibility.slang"
 #ifdef BENGINE_RAY_QUERY
 [[vk::binding(2,2)]] RaytracingAccelerationStructure geometry;
@@ -136,7 +137,14 @@ float3 lightSurface(Varying input, float3 base, float3 n, float3 eye, float faci
     const float3 orm = metalRoughMap.Sample(texCoords(input.tex,1)).rgb;
     const float ao = lerp(1,aoMap.Sample(texCoords(input.tex,3)).r,material.factors.w);
     const float metallic = saturate(orm.b*material.factors.x);
-    const float roughness = clamp(orm.g*material.factors.y,0.075,1.0);
+    float roughness = clamp(orm.g*material.factors.y,0.075,1.0);
+    // Surface water darkens porous ground and narrows the specular lobe.
+    // Keep dry materials underneath roofs, including recessed entrances.
+    if(environmentEnabled() && lighting.climate.w>.001 && n.y>0.) {
+        float wet=saturate(lighting.climate.w*n.y)*(1.-rainShelter(input.world).x);
+        base*=1.-.23*wet*(1.-metallic);
+        roughness=lerp(roughness,min(.23,roughness),.78*wet);
+    }
     const float nv = max(0.001,saturate(dot(n,view)));
     const float nl = saturate(dot(n,sun));
     const float nh = saturate(dot(n,h));
@@ -164,8 +172,13 @@ float3 lightSurface(Varying input, float3 base, float3 n, float3 eye, float faci
     float3 reflection = atmosphere(reflectedDir,env)*envF*(1-0.68*roughness);
     float3 irradiance=weatherSun(input.world);
     if(environmentEnabled()){
-        ambient=diffuseEnvironment(input.world,n,irradiance);
         reflection=weatherSky(reflectedDir)*envF*(1.-.68*roughness);
+        RoomSample room;
+        if(roomAt(input.world,normalize(input.normal)*facing,float4(reflectedDir,roughness),room)) {
+            float openness;
+            ambient=roomEnvironment(room,n,irradiance,openness);
+            reflection*=saturate(.08+.36*openness+room.reflectedWindow);
+        } else ambient=diffuseEnvironment(input.world,n,irradiance);
     }
     float3 result = (ambient*diffuse+reflection)*ao + direct*irradiance*sunLight;
     for (int j=0; j<int(lighting.localCount.x); ++j)

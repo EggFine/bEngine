@@ -3,6 +3,8 @@ struct Sprite
     float4 rect;
     float4 uvRect;
     float4 screen;
+    float4 tint;
+    float4 effect;
 };
 
 [[vk::push_constant]] ConstantBuffer<Sprite> sprite;
@@ -36,6 +38,8 @@ float4 sampleAtlas(float2 uv)
 [shader("fragment")]
 float4 fragmentMain(Quad input) : SV_Target
 {
+    // Solid, premultiplied HUD rectangles need no atlas texel.
+    if (sprite.effect.w == -1) return float4(sprite.tint.rgb*sprite.tint.a,sprite.tint.a);
     float2 dx = 0.25*ddx(input.uv);
     float2 dy = 0.25*ddy(input.uv);
     return 0.25 * (sampleAtlas(input.uv-dx-dy) + sampleAtlas(input.uv+dx-dy) +
