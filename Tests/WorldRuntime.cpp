@@ -1,5 +1,6 @@
 #include "Runtime/WorldRuntime.hpp"
 #include "Runtime/WorldBuild.hpp"
+#include "Modules/Physics/Ragdoll.hpp"
 #include "Core/File.hpp"
 #include <atomic>
 #include <set>
@@ -183,7 +184,62 @@ void residency() {
     settle(w, {72,3,-32});
     auto back = w.scene().find(41);
     check(back && w.scene().get<WorldObject>(back)->data == "on", "RAM backing store");
-    check(w.physics()->get(w.scene().get<scene::RigidBody>(back)->id()).motion == physics::Motion::Free, "Motion change lost");
+    const auto reloaded = w.physics()->get(w.scene().get<scene::RigidBody>(back)->id());
+    check(reloaded.motion == physics::Motion::Free, "Motion change lost");
+    check(reloaded.collision == physics::CollisionMode::Automatic, "Wrong default for a version 1 object");
+}
+
+// A fast, bulky body has to keep its collision policy through an origin
+// shift and streaming before it can hit and wake a sleeping figure.
+void streamedImpact() {
+    using physics::CollisionMode;
+    auto options = tiny();
+    std::shared_ptr<physics::World> world;
+    options.instantiate = [&](scene::Registry& registry, scene::Entity e, const WorldObject& object) {
+        physics::Body ball;
+        ball.shape = physics::Shape::sphere(.2f);
+        ball.mass = object.mass;
+        scene::bindBody(registry, e, world, ball);
+    };
+    WorldRuntime w(options);
+    world = w.physics();
+    settle(w, home);
+    const auto initial = w.spawn(7, home, {"ballast", {}, {}, physics::Motion::Free, .5f, CollisionMode::Continuous});
+    auto id = w.scene().get<scene::RigidBody>(initial)->id();
+    check(world->get(id).collision == CollisionMode::Continuous, "Spawn ignored collision policy");
+    world->setVelocity(id, {120, 0, 0});
+    settle(w, away);
+    check(!world->contains(id), "Test body stayed resident");
+    settle(w, home);
+    const auto back = w.scene().find(7);
+    check(back && w.scene().get<scene::RigidBody>(back), "Missing reloaded projectile");
+    id = w.scene().get<scene::RigidBody>(back)->id();
+    check(world->get(id).collision == CollisionMode::Continuous, "Streaming lost collision policy");
+
+    physics::Limb limb;
+    limb.shape = physics::Shape::box({.04f, .25f, .18f});
+    limb.mass = 8;
+    auto anatomy = std::make_shared<physics::Anatomy>(std::vector{limb});
+    const physics::Pose target[]{{w.local(home + glm::dvec3(1, 0, 0))}};
+    physics::Ragdoll figure(*world, anatomy, target);
+    figure.release(0);
+    check(figure.resting(), "Target is not asleep");
+    w.update(home, 1. / 60);
+    bool struck = false;
+    for (const auto& c : world->contacts()) {
+        if ((c.a == id && figure.limb(c.b) == 0) || (c.b == id && figure.limb(c.a) == 0))
+            struck = c.impulse > 0;
+    }
+    check(struck && !figure.resting(), "Fast body missed the sleeping limb");
+    w.erase(back);
+    w.update(home, 1. / 60);
+    check(figure.recover(target), "A woken figure could not recover");
+    for (int tick = 0; tick < 90; ++tick) {
+        figure.follow(target);
+        w.update(home, 1. / 60);
+    }
+    check(!figure.recovering() && figure.idle() && !figure.released(), "Recovery did not finish");
+    check(glm::distance(figure.centre(), target[0].position) < .01f, "Recovery missed the target");
 }
 
 void walkAcrossBoundary() {
@@ -234,6 +290,7 @@ void saveAndTravel() {
         const auto e = w.spawn(crate, home, {"crate", "before", glm::vec3(.25f)});
         const auto body = w.scene().get<scene::RigidBody>(e)->id();
         w.physics()->setVelocity(body, {1,0,0});
+        w.physics()->setCollision(body, physics::CollisionMode::Discrete);
         for (int i = 0; i < 10; ++i) w.update(home, 1./60);
         check(w.scene().local(e).position.y < home.y, "Simulation not running");
         w.scene().get<WorldObject>(e)->data = payload;
@@ -246,6 +303,7 @@ void saveAndTravel() {
         auto now = w.scene().get<scene::RigidBody>(restored)->id();
         const auto data = w.physics()->get(now);
         check(glm::distance(data.position, exact.position) < 1e-4f && data.velocity == exact.velocity, "Physics snapshot");
+        check(data.collision == physics::CollisionMode::Discrete, "Runtime collision change lost");
         check(w.scene().get<WorldObject>(restored)->data == payload, "Data lost");
         save(w, book);
         w.physics()->place(now, {{97,2,-32}, {1,0,0,0}});
@@ -265,6 +323,8 @@ void saveAndTravel() {
         settle(w, {96,3,-32});
         auto e = w.scene().find(crate);
         check(e && w.scene().get<WorldObject>(e)->data == payload, "Reopened save lost entity");
+        const auto saved = w.scene().get<scene::RigidBody>(e)->id();
+        check(w.physics()->get(saved).collision == physics::CollisionMode::Discrete, "Save lost collision policy");
         w.erase(e);
         settle(w, home);
         settle(w, {96,3,-32});
@@ -312,6 +372,7 @@ int main() try {
     plan();
     jobs();
     residency();
+    streamedImpact();
     walkAcrossBoundary();
     saveAndTravel();
     realTown();

@@ -142,5 +142,6 @@ if (runtime.ready(be::worldChunk(playerPosition))) {
 4. 在两帧之间调用 `update`。上传分页，全部完成且存档区域可读后才发布地块。已有同一地块时保留它直到替换完成。切换不同尺寸的地块时，远景可能等新网格完成才出现。焦点区块没有碰撞前暂停物理步进。需要角色时先用 `motor().reset` 放在地面，再向 `update` 传入 Drive 指针。
 5. `maxTiles` 限制计划中的地块数。`uploadBytes`、`commitsPerFrame` 限制每帧几何数据量和发布数量。`commitMilliseconds` 是上传批次之间检查的主线程软限时。单次驱动调用、碰撞装入和对象恢复可能超时。`gpuBytes` 估算常驻顶点、索引和绘制记录，另检查设备报告的可用空间。驱动分配、替换时短暂共存的旧页以及纹理有独立开销。如果优先级提高或其他地块缩小，因几何预算被淘汰的地块有空间时会重新排队。其他错误可通过 `stats()` 中的 rejected 和 lastError 查看，处理后可调用 `retry()`。
 6. 渲染时在 Renderer 之后构造 WorldRenderer，作为第二个参数传给 WorldRuntime。初始化 Renderer 时用带材质的基础场景并设置正的 streamedParts。用 WorldOptions::materials 指向该场景的材质。所有页退场前保留 Renderer 和原场景。第三个参数是可选的 Ledger，省略时只在内存中保留改动。
-7. `spawn` 创建的根实体由运行时管理。生成全局唯一的非零 ID，保存下一个可用 ID。卸载时存储绝对位置、旋转、缩放、盒形刚体信息、速度、角速度、休眠状态和 WorldObject 的 prefab、data。物体越界时把记录移到新区域。用 `erase` 同时移除实体和记录。自定义组件、子树、关节和形状要由游戏将状态写入 data，并在 instantiate 中重建。直接加入 Registry 的其他实体由游戏管理。
+7. `spawn` 创建的根实体由运行时管理。生成全局唯一的非零 ID，保存下一个可用 ID。卸载时存储绝对位置、旋转、缩放、盒形刚体信息、速度、角速度、休眠状态、碰撞检测模式和 WorldObject 的 prefab、data。物体越界时把记录移到新区域。用 `erase` 同时移除实体和记录。自定义组件、子树、关节和形状要由游戏将状态写入 data，并在 instantiate 中重建。直接加入 Registry 的其他实体由游戏管理。
+   `WorldObject::collision` 决定根刚体的[碰撞检测方式](Physics.md#高速移动与连续碰撞)。`instantiate` 创建自定义碰撞体时也会应用这个设置。卸载和保存时以实际刚体当前的设置为准。默认模式继续使用第 1 版对象记录，显式选择离散或连续模式的物体使用第 2 版记录。新版本可以加载旧存档，旧版本无法读取第 2 版对象记录。
 8. `runtime.save(head, compose)` 将活动对象和已经卸载的对象一起提交。等待 Ledger 的 Saved 通知再报告完成。加载时解析存档头的 Table，校验种子和两个生成器版本，传给新的 Ledger。运行时保留记录类型 `0x42454f31`。存档槽共享和损坏恢复参见 [世界账本](Ledger.md)。

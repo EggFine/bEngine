@@ -52,6 +52,8 @@ struct WorldObject {
     glm::vec3 halfExtent{};   // Positive on all axes for a box collider.
     physics::Motion motion = physics::Motion::Free;
     float mass{};
+    // A streamed root owns this setting even when instantiate supplies a custom collider.
+    physics::CollisionMode collision = physics::CollisionMode::Automatic;
 };
 
 struct WorldOptions {

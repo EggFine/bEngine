@@ -20,7 +20,10 @@ scene::PersistentId identity(const ledger::Key& key) {
 std::string Objects::encode(const State& s) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << std::setprecision(std::numeric_limits<double>::max_digits10) << "1";
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
+    // Keep the original record for objects using the default collision policy.
+    if (s.object.collision == physics::CollisionMode::Automatic) out << "1";
+    else out << "2 " << int(s.object.collision);
     auto vector = [&](auto v) { out << ' ' << v.x << ' ' << v.y << ' ' << v.z; };
     vector(s.position);
     vector(s.rotation);
@@ -40,6 +43,13 @@ Objects::State Objects::decode(const std::string& bytes) {
     in.imbue(std::locale::classic());
     int version{}, motion{};
     in >> version;
+    if (version == 2) {
+        int mode{};
+        in >> mode;
+        if (!in || mode < 0 || mode > int(physics::CollisionMode::Continuous))
+            throw std::runtime_error("Invalid world object collision mode");
+        s.object.collision = physics::CollisionMode(mode);
+    } else if (version != 1) throw std::runtime_error("Unsupported world object version");
     auto vector = [&](auto& v) { in >> v.x >> v.y >> v.z; };
     vector(s.position);
     vector(s.rotation);
@@ -49,7 +59,7 @@ Objects::State Objects::decode(const std::string& bytes) {
     vector(s.spin);
     vector(s.object.halfExtent);
     in >> s.asleep >> motion >> s.object.mass >> std::quoted(s.object.prefab) >> std::quoted(s.object.data);
-    if (!in || version != 1 || motion < 0 || motion > int(physics::Motion::Free) || in.peek() != EOF)
+    if (!in || motion < 0 || motion > int(physics::Motion::Free) || in.peek() != EOF)
         throw std::runtime_error("Invalid world object record");
     s.object.motion = physics::Motion(motion);
     return s;
@@ -57,6 +67,7 @@ Objects::State Objects::decode(const std::string& bytes) {
 
 scene::Entity Objects::create(scene::PersistentId id, const State& s, glm::dvec3 origin) {
     if (!id || live_.contains(id)) throw std::invalid_argument("Missing or duplicate persistent id");
+    if (s.object.collision > physics::CollisionMode::Continuous) throw std::invalid_argument("Invalid collision mode");
     const auto key = location(worldChunk(s.position), id);
     const auto e = scene.create(id, {glm::vec3(s.position - origin), s.rotation, s.scale});
     try {
@@ -67,6 +78,7 @@ scene::Entity Objects::create(scene::PersistentId id, const State& s, glm::dvec3
             b.shape = physics::Shape::box(s.object.halfExtent);
             b.mass = s.object.mass;
             b.motion = s.object.motion;
+            b.collision = s.object.collision;
             b.tag = id;
             b.velocity = s.velocity;
             b.spin = s.spin;
@@ -76,7 +88,9 @@ scene::Entity Objects::create(scene::PersistentId id, const State& s, glm::dvec3
         if (options_.instantiate) options_.instantiate(scene, e, s.object);
         if (auto* body = scene.get<scene::RigidBody>(e); body && s.object.halfExtent == glm::vec3(0)) {
             if (&body->world() != physics_.get()) throw std::invalid_argument("Wrong world for prefab");
-            if (physics_->get(body->id()).motion == physics::Motion::Free)
+            const auto current = physics_->get(body->id());
+            if (current.collision != s.object.collision) physics_->setCollision(body->id(), s.object.collision);
+            if (current.motion == physics::Motion::Free)
                 physics_->setVelocity(body->id(), s.velocity, s.spin);
         }
         live_.emplace(id, Tracked{e, key});
@@ -163,7 +177,10 @@ void Objects::sync(const Chunks& keep, glm::dvec3 origin, int64_t time, bool sav
         if (saving || leaving || tracked.key.at.chunk != c) {
             const auto next = location(c, id);
             auto saved = *object;
-            if (scene.get<scene::RigidBody>(e)) saved.motion = body.motion;
+            if (scene.get<scene::RigidBody>(e)) {
+                saved.motion = body.motion;
+                saved.collision = body.collision;
+            }
             const auto bytes = encode({std::move(saved), absolute, rotation, transform.scale, body.velocity, body.spin, body.asleep});
             if (ledger_) ledger_->put(next, bytes, time);
             else memory_[next] = bytes;
