@@ -66,6 +66,8 @@ struct Route {
 };
 class Navigation {
     std::vector<Node> nodes_;
+    using Cell=std::pair<int64_t,int64_t>;
+    std::map<Cell,std::vector<uint32_t>> spatial_;
 public:
     void rebuild(const std::vector<std::shared_ptr<District>>&);
     size_t size() const { return nodes_.size(); }

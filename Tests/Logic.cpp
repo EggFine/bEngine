@@ -13,7 +13,7 @@ struct Folder {
 };
 }
 int main(int argc,char** argv) try {
-    check(argc==3,"Missing test assets");
+    check(argc==4,"Missing test assets");
     Folder tmp;
     fs::create_directories(tmp.path);
     auto script=tmp.path/"rules.be",module=tmp.path/fromUtf8(argv[1]).filename();
@@ -33,10 +33,10 @@ int main(int argc,char** argv) try {
     check(!logic.poll() && !logic.error().empty() && logic.revision()==1,"Partial build");
     logic.dispatch("take",1);
     check(logic.get("loot")==4 && logic.get("score")==40,"Retain native");
-    fs::copy_file(fromUtf8(argv[1]),module,fs::copy_options::overwrite_existing);
+    fs::copy_file(fromUtf8(argv[3]),module,fs::copy_options::overwrite_existing);
     check(logic.poll() && logic.revision()==2,"Reload");
     logic.dispatch("take",1);
-    check(logic.get("loot")==11 && logic.get("score")==50,"State continuity");
+    check(logic.get("loot")==11 && logic.get("score")==70,"State continuity");
     logic.compile("on bad\nset loot 5\nclamp loot 9 1\nend");
     bool failed=false;
     try {logic.dispatch("bad");}catch(const std::exception&){failed=true;}

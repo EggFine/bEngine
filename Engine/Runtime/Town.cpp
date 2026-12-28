@@ -7,6 +7,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <utility>
+#include <unordered_map>
 
 namespace be::play {
 namespace {
@@ -171,6 +172,7 @@ void District::link(uint32_t a, uint32_t b) {
 
 void Navigation::rebuild(const std::vector<std::shared_ptr<District>>& tiles) {
     nodes_.clear();
+    spatial_.clear();
     for (const auto& tile : tiles) {
         const auto base=uint32_t(nodes_.size());
         for (auto n : tile->nodes) {
@@ -180,11 +182,14 @@ void Navigation::rebuild(const std::vector<std::shared_ptr<District>>& tiles) {
     }
     // Roads are sampled independently on either side of a chunk boundary.
     // Join nearby samples and project each entrance onto its closest street.
-    using Cell=std::pair<int64_t,int64_t>;
     std::map<Cell,std::vector<uint32_t>> cells;
     const auto cell=[](glm::dvec3 p) -> Cell { return {int64_t(std::floor(p.x/6)),int64_t(std::floor(p.z/6))}; };
-    for (uint32_t i=0; i<nodes_.size(); ++i)
-        if (nodes_[i].area==Area::Street) cells[cell(nodes_[i].position)].push_back(i);
+    for (uint32_t i=0; i<nodes_.size(); ++i) {
+        const auto p=nodes_[i].position;
+        if (!(glm::length(p)<1e14)) throw std::invalid_argument("Invalid navigation point");
+        if (nodes_[i].area==Area::Street) cells[cell(p)].push_back(i);
+        spatial_[{int64_t(std::floor(p.x/16)),int64_t(std::floor(p.z/16))}].push_back(i);
+    }
     for (uint32_t i=0; i<nodes_.size(); ++i) {
         const auto& n=nodes_[i];
         const bool street=n.area==Area::Street;
@@ -213,12 +218,26 @@ Route Navigation::path(glm::dvec3 from, glm::dvec3 to, const std::function<bool(
     const auto nearest=[&](glm::dvec3 p) {
         double best=24.*24.;
         uint32_t found=UINT32_MAX;
-        for (uint32_t i=0;i<nodes_.size();++i) {
-            const auto& n=nodes_[i];
-            if (n.gate && !passable(n.gate)) continue;
-            const auto dy=p.y-n.position.y;
-            const auto d=distance2(p,n.position)+8*dy*dy;
-            if (d<best) { best=d; found=i; }
+        if (!(glm::length(p)<1e14)) return found;
+        const auto x=int64_t(std::floor(p.x/16)), z=int64_t(std::floor(p.z/16));
+        // A candidate must lie within 24 m, including across a negative
+        // cell boundary. Break ties in the original stable node order.
+        for(int dx=-2;dx<=2;++dx) for(int dz=-2;dz<=2;++dz) {
+            const auto lo=glm::dvec2(x+dx,z+dz)*16.;
+            const auto q=glm::dvec2(p.x,p.z);
+            auto delta=q-glm::clamp(q,lo,lo+16.);
+            if(glm::dot(delta,delta)>best) continue;
+            auto group=spatial_.find({x+dx,z+dz});
+            if (group==spatial_.end()) continue;
+            for (auto i:group->second) {
+                const auto& n=nodes_[i];
+                const auto dy=p.y-n.position.y;
+                const auto d=distance2(p,n.position)+8*dy*dy;
+                if (d>best || (d==best && (found==UINT32_MAX || i>=found))) continue;
+                if (n.gate && !passable(n.gate)) continue;
+                best=d;
+                found=i;
+            }
         }
         return found;
     };
@@ -234,28 +253,31 @@ Route Navigation::path(glm::dvec3 from, glm::dvec3 to, const std::function<bool(
     };
     using Pair=std::pair<double,uint32_t>;
     std::priority_queue<Pair,std::vector<Pair>,std::greater<>> open;
-    std::vector<double> cost(nodes_.size(),std::numeric_limits<double>::infinity());
-    std::vector<uint32_t> parent(nodes_.size(),UINT32_MAX);
-    cost[start]=0;
+    // Keep each search local to the nodes it actually touches.
+    struct Visit { double cost; uint32_t parent; };
+    std::unordered_map<uint32_t,Visit> seen;
+    seen.reserve(64);
+    seen.emplace(start,Visit{0,UINT32_MAX});
     open.emplace(0,start);
     while (!open.empty()) {
         const auto [rank,i]=open.top();
         open.pop();
         const auto& n=nodes_[i];
+        const double cost=seen.at(i).cost;
         if (i==end) {
             Route r;
-            r.length=cost[i];
-            for (auto k=i;k!=UINT32_MAX;k=parent[k]) r.steps.push_back(nodes_[k]);
+            r.length=cost;
+            for (auto k=i;k!=UINT32_MAX;k=seen.at(k).parent) r.steps.push_back(nodes_[k]);
             std::reverse(r.steps.begin(),r.steps.end());
             return r;
         }
-        if (rank>cost[i]+glm::distance(n.position,nodes_[end].position)+1e-6) continue;
+        if (rank>cost+glm::distance(n.position,nodes_[end].position)+1e-6) continue;
         for (auto j:n.links) {
             const auto& next=nodes_.at(j);
-            const double candidate=cost[i]+glm::distance(n.position,next.position);
-            if (candidate>=cost[j] || (next.gate && !passable(next.gate)) || blocked(n.position,next.position)) continue;
-            parent[j]=i;
-            cost[j]=candidate;
+            const double candidate=cost+glm::distance(n.position,next.position);
+            if (auto it=seen.find(j);it!=seen.end() && candidate>=it->second.cost) continue;
+            if ((next.gate && !passable(next.gate)) || blocked(n.position,next.position)) continue;
+            seen.insert_or_assign(j,Visit{candidate,i});
             open.emplace(candidate+glm::distance(next.position,nodes_[end].position),j);
         }
     }

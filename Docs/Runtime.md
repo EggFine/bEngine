@@ -27,6 +27,11 @@ out/build/release/bin/bEngineWorldSandbox --smoke-test town.png
 | Tab | 从相机向下找到可站立面，切换步行和飞行 |
 | 空格、左 Ctrl | 飞行时升降，步行时跳跃和蹲下 |
 | E | 在视线命中的近处表面放一盏灯 |
+| F、L、X | 开关、上锁或解锁、破坏 |
+| R、T | 从打开的储物家具取一件物品、放回一件 |
+| G、Q | 生成可移动的箱子、抓住或松开 |
+| N | 在最近的可用入口放置一名 NPC |
+| F3、F6 | 切换性能信息、导出最近 240 帧的 frames.csv |
 | F5、F9 | 保存、重新加载上次保存的城镇和相机位置 |
 | Home、Esc | 回到起点、退出 |
 
@@ -37,7 +42,7 @@ out/build/release/bin/bEngineWorldSandbox --smoke-test town.png
 ```sh
 cmake --preset ci -DSDL_UNIX_CONSOLE_BUILD=ON
 cmake --build --preset ci
-ctest --preset ci -R 'asset_manager|scene_assets|entities|world_runtime|ledger'
+ctest --preset ci -R 'asset_manager|scene_assets|entities|world_runtime|ledger|gameplay|editor|session|logic|server|scale'
 ```
 
 ## 选择模块
@@ -132,7 +137,7 @@ if (runtime.ready(be::worldChunk(playerPosition))) {
 ```
 
 1. 输入绝对米坐标，X 向东，Y 向上，Z 向南。世界布局的 Z 向北，`worldChunk` 负责转换。相机和刚体使用 `local` 坐标。浮动原点改变后，用 `absolute` 转回世界坐标，给 SceneView 标记 cameraCut。
-2. `planWorld` 按相机位置和移动方向预测目标。64、256、1024 米的地块在对齐边界细分。最近的一层有房屋，模拟半径内有碰撞，更近处生成室内。默认让带铰链的门扇敞开。暂时没有内部生成器的地块使用简化体块。
+2. `planWorld` 按相机位置和移动方向预测目标。64、256、1024 米的地块在对齐边界细分。最近的一层有房屋，模拟半径内有碰撞，更近处生成室内。默认让带铰链的门扇敞开。示例启用 `interactive`，外门初始关闭，室内门初始打开。详细说明见[交互与开发工具](Gameplay.md)。暂时没有内部生成器的地块使用简化体块。
 3. 每个运行时有一个生成线程，复用生成器和网格缓存。工作线程生成网格、建筑和静态碰撞。相机改变方向后重新排序，已过期的任务在生成阶段之间取消。正在执行的单次网格构建或碰撞烘焙会先返回，结果不会发布。
 4. 在两帧之间调用 `update`。上传分页，全部完成且存档区域可读后才发布地块。已有同一地块时保留它直到替换完成。切换不同尺寸的地块时，远景可能等新网格完成才出现。焦点区块没有碰撞前暂停物理步进。需要角色时先用 `motor().reset` 放在地面，再向 `update` 传入 Drive 指针。
 5. `maxTiles` 限制计划中的地块数。`uploadBytes`、`commitsPerFrame` 限制每帧几何数据量和发布数量。`commitMilliseconds` 是上传批次之间检查的主线程软限时。单次驱动调用、碰撞装入和对象恢复可能超时。`gpuBytes` 估算常驻顶点、索引和绘制记录，另检查设备报告的可用空间。驱动分配、替换时短暂共存的旧页以及纹理有独立开销。如果优先级提高或其他地块缩小，因几何预算被淘汰的地块有空间时会重新排队。其他错误可通过 `stats()` 中的 rejected 和 lastError 查看，处理后可调用 `retry()`。

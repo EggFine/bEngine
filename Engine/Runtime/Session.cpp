@@ -98,7 +98,7 @@ struct Server::Impl {
         auto h=world.physics()->cast(world.local(eyes),world.local(f->center),0,physics::SeeObstacles);
         if(h && reach*(1-h.fraction)>glm::length(f->half)+.08) return false;
         p.lastUse=sim.time.tick+1;
-        return world.town().act(cmd.feature,cmd.action,&p.hand,0,99,p.id);
+        return world.town().act(cmd.feature,cmd.action,&p.hand,0,99,Civilian|p.id);
     }
     void input(Peer& p) {
         p.wire->poll(192,Timeout);

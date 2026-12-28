@@ -1,5 +1,6 @@
 #include "Runtime/WorldBuild.hpp"
 #include "Runtime/District.hpp"
+#include "Runtime/Lighting.hpp"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -68,10 +69,12 @@ void append(WorldTile& tile, WorldPage page, size_t budget, std::stop_token stop
 
 struct Houses {
     kit::Library library;
+    std::vector<RoomLight> lights;
+    bool lit{};
     struct House { kit::Frame frame; std::vector<kit::Instance> pieces; };
     std::vector<House> houses;
 
-    void add(const mesh::Placement& plot, bool inside, WorldTile& result, const play::Changes& changes) {
+    void add(const mesh::Placement& plot, const mesh::TileMesh& terrain, bool inside, WorldTile& result, const play::Changes& changes) {
         if (plot.plot.building == BuildingType::None) return;
         const auto req = request(plot.plot);
         if (req) {
@@ -83,8 +86,12 @@ struct Houses {
                 // The kit authors hinged leaves open. Only shut leaves
                 // receive the closing rotation, before cooking collision.
                 auto pieces = inside && result.district
-                    ? play::populate(*result.district,changes,library,b,frame)
+                    ? play::populate(*result.district,changes,library,b,frame,terrain)
                     : kit::assemble(library,b,{.shell = !inside});
+                if (inside && lit) {
+                    auto rooms = lighting(b,frame,result.district.get());
+                    if (!rooms.empty()) lights.push_back(std::move(rooms));
+                }
                 houses.push_back({frame,std::move(pieces)});
                 ++result.buildings;
                 result.interiors += inside;
@@ -100,7 +107,7 @@ struct Houses {
 
 } // namespace
 
-TileBuilder::TileBuilder(const WorldOptions& o) : seed_(o.seed), materials_(o.materials), pageBytes_(o.uploadBytes), interactive_(o.interactive) {}
+TileBuilder::TileBuilder(const WorldOptions& o) : seed_(o.seed), materials_(o.materials), pageBytes_(o.uploadBytes), interactive_(o.interactive), lighting_(o.roomLighting && o.renderPages), render_(o.renderPages) {}
 WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop, const play::Changes& changes) {
     if (req.tile.level < 0 || req.tile.level >= mesh::Levels) throw std::invalid_argument("Unknown tile level");
     const auto c = req.tile.origin();
@@ -138,7 +145,7 @@ WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop, const play:
         d.originHeight.w = -1;
         d.placement = {1, 0};
         d.drawDistance = 100000;
-        ground.parts.push_back(d);
+        if (render_) ground.parts.push_back(d);
         if (req.collision && r.solid) {
             const auto start = terrain.indices.begin() + r.firstIndex;
             solid.insert(solid.end(), start, start + r.indexCount);
@@ -150,11 +157,12 @@ WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop, const play:
     }
     ground.vertices = std::move(terrain.vertices);
     ground.indices = std::move(terrain.indices);
-    append(result, std::move(ground), pageBytes_, stop);
+    if (render_) append(result, std::move(ground), pageBytes_, stop);
     Houses block;
+    block.lit = lighting_;
     for (const auto& plot : terrain.plots) {
         if (stop.stop_requested()) return {};
-        block.add(plot, req.interiors, result, changes);
+        block.add(plot, terrain, req.interiors, result, changes);
     }
     // Shared kit geometry, one placement per occurrence, including collision.
     const auto& shapes = block.library.shapes();
@@ -166,6 +174,14 @@ WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop, const play:
         if (stop.stop_requested()) return {};
         const auto& shape = shapes[k];
         if (uses[k].empty()) continue;
+        if (req.collision && !shape.solid.empty()) {
+            models.push_back({shape.points, shape.solid});
+            for (const auto& [frame, instance] : uses[k]) {
+                const auto turn = kit::turned(frame.turn, instance->turn);
+                places.push_back({uint32_t(models.size() - 1), kit::place(frame, instance->position), std::atan2(turn.y, turn.x)});
+            }
+        }
+        if (!render_) continue;
         const auto cost = shape.vertices.size() * sizeof(Vertex) + (shape.indices.size() + shape.lodIndices.size()) * sizeof(uint32_t)
                         + shape.ranges.size() * uses[k].size() * sizeof(DrawRange);
         if (page.bytes() + cost > pageBytes_) {
@@ -176,18 +192,24 @@ WorldTile TileBuilder::build(WorldRequest req, std::stop_token stop, const play:
         page.vertices.insert(page.vertices.end(), shape.vertices.begin(), shape.vertices.end());
         for (auto i : shape.indices) page.indices.push_back(i + base);
         for (auto i : shape.lodIndices) page.lodIndices.push_back(i + base);
-        if (req.collision) models.push_back({shape.points, shape.solid});
         for (const auto& [frame, instance] : uses[k]) {
             for (const auto& r : shape.ranges)
                 page.parts.push_back(kit::draw(frame, *instance, r, first + r.firstIndex, lod, materials_.buildings[size_t(r.surface)]));
-            if (req.collision && !shape.solid.empty()) {
-                const auto turn = kit::turned(frame.turn, instance->turn);
-                places.push_back({uint32_t(models.size() - 1), kit::place(frame, instance->position), std::atan2(turn.y, turn.x)});
-            }
         }
     }
     append(result, std::move(page), pageBytes_, stop);
     if (stop.stop_requested()) return {};
+    WorldPage lightPage;
+    for (auto& light : block.lights) {
+        const auto cost = light.words.size() * sizeof(uint32_t) + 64;
+        if (cost > pageBytes_) continue; // Optional detail under a very small upload budget.
+        if (lightPage.bytes() + cost > pageBytes_) {
+            result.pages.push_back(std::move(lightPage));
+            lightPage = {};
+        }
+        lightPage.rooms.push_back(std::move(light));
+    }
+    if (!lightPage.rooms.empty()) result.pages.push_back(std::move(lightPage));
     // Exact triangles keep the street/threshold boundary identical to rendering.
     if (req.collision) result.collision = character::Collision::cook(models, places, 0);
     return result;

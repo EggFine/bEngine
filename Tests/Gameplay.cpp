@@ -135,6 +135,7 @@ void house() {
     o.interiorDistance=12;
     o.maxTiles=1;
     o.interactive=true;
+    o.roomLighting=true;
     ledger::Table table;
     table.folder="town";
     table.origin=worldOrigin(o.seed);
@@ -164,8 +165,35 @@ void house() {
             if (storage) break;
         }
         require(storage && door,"No connected upstairs cupboard");
+        // At this seed a side door meets a high retaining wall. It is a
+        // real feature but cannot be an entrance to the street network.
+        const auto* hillside=t.find(7369524244947873414ull);
+        require(hillside && std::ranges::none_of(d->nodes.at(hillside->node).links,
+            [&](auto i){return d->nodes.at(i).area==Area::Entry;}),"Retaining wall route");
+        const auto threshold=d->nodes.at(t.find(door)->node).position;
+        auto direction=threshold-guard.feet;
+        direction.y=0;
+        direction=glm::normalize(direction);
+        const auto middle=threshold+glm::dvec3(0,1.15,0);
+        auto obstructed=[&] {
+            auto h=w.physics()->cast(w.local(middle-direction*.45),w.local(middle+direction*.45),.05f,physics::SeeLevel);
+            return bool(h);
+        };
+        require(obstructed(),"Closed door has no collision");
         require(t.act(door,Action::Open) && !w.settled(),"Open house");
+        w.update(home,0);
+        require(w.ready(worldChunk(home)) && obstructed(),"Gap during asynchronous edit");
         settle(w);
+        require(!obstructed(),"Open door still blocks passage");
+        auto& motor=w.motor();
+        motor.reset(w.local(guard.feet+glm::dvec3(0,.07,0)),float(std::atan2(direction.x,-direction.z)));
+        character::Drive drive;
+        drive.movement={0,1};
+        drive.heading=float(std::atan2(direction.x,-direction.z));
+        for(int step=0;step<80;++step) w.update(home,1./60,&drive);
+        auto inside=w.absolute(motor.state().feet);
+        std::cout<<"Door crossing "<<glm::dot(inside-threshold,direction)<<" m, elevation "<<inside.y-threshold.y<<" m\n";
+        require(glm::dot(inside-threshold,direction)>.25 && inside.y>threshold.y-.4,"Motor crossing");
         require(t.find(door)->state.open && t.act(storage,Action::Open),"Rebake");
         inventory::Item hand;
         require(t.act(storage,Action::Take,&hand) && !t.act(storage,Action::Take,&hand) && hand.count==1,"Take");

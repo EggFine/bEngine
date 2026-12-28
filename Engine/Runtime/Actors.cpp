@@ -204,11 +204,11 @@ double Profiler::percentile(double p) const {
 std::string Profiler::csv() const {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out<<"frame_ms,simulation_ms,render_ms,upload_ms,tiles,queued,gpu_bytes,bodies\n";
+    out<<"frame_ms,simulation_ms,render_ms,upload_ms,tiles,queued,gpu_bytes,bodies,physics_ms,gpu_ms,draws,scene_triangles\n";
     for(size_t i=count_;i;--i) {
         const auto& f=latest(i-1);
         out<<f.milliseconds<<','<<f.simulation<<','<<f.render<<','<<f.upload<<','<<f.resident<<','
-           <<f.queued<<','<<f.gpuBytes<<','<<f.bodies<<'\n';
+           <<f.queued<<','<<f.gpuBytes<<','<<f.bodies<<','<<f.physics<<','<<f.gpu<<','<<f.draws<<','<<f.triangles<<'\n';
     }
     return out.str();
 }

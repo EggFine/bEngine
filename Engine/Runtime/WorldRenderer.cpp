@@ -3,6 +3,33 @@
 
 namespace be {
 namespace {
+class LightingPage final : public ResidentPage {
+    Renderer& renderer_;
+    std::vector<RoomLight> lights_;
+    std::vector<uint32_t> visible_;
+    void retire() {
+        for (auto id : visible_) renderer_.removeRooms(id);
+        visible_.clear();
+    }
+public:
+    LightingPage(Renderer& r, const WorldPage& p) : renderer_(r), lights_(p.rooms) {}
+    void place(glm::vec3 offset) override {
+        std::vector<uint32_t> next;
+        next.reserve(lights_.size());
+        try {
+            for (auto light : lights_) {
+                light.origin += offset;
+                next.push_back(renderer_.addRooms(light));
+            }
+        } catch (...) {
+            for (auto id : next) renderer_.removeRooms(id);
+            throw;
+        }
+        retire();
+        visible_ = std::move(next);
+    }
+    ~LightingPage() override { retire(); }
+};
 class Page final : public ResidentPage {
     Renderer& renderer_;
     std::vector<DrawRange> local_;
@@ -32,6 +59,7 @@ public:
 } // namespace
 
 std::unique_ptr<ResidentPage> WorldRenderer::upload(const WorldPage& page) {
+    if (!page.rooms.empty()) return std::make_unique<LightingPage>(renderer_, page);
     return std::make_unique<Page>(renderer_, page);
 }
 size_t WorldRenderer::availableBytes() const {

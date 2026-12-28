@@ -15,7 +15,7 @@ struct Sprite {
     glm::vec4 rect; // Normalized top-left position and size in the viewport.
     glm::vec4 uv;   // Normalized top-left position and size in the atlas.
     glm::vec4 tint{1};
-    glm::vec4 effect{};
+    glm::vec4 effect{}; // W = -1 draws a solid tint in the default overlay.
     glm::vec4 params{};
     uint32_t picture{}; // From Renderer::addPicture, to show that instead of the atlas. Zero: the atlas.
 };

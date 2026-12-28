@@ -6,5 +6,6 @@
 namespace be::play {
 void streets(District&,const world::mesh::TileMesh&);
 std::vector<building::kit::Instance> populate(District&,const Changes&,building::kit::Library&,
-                                              building::Building&,const building::kit::Frame&);
+                                              building::Building&,const building::kit::Frame&,
+                                              const world::mesh::TileMesh&);
 }

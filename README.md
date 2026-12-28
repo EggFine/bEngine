@@ -156,6 +156,8 @@ On Windows you can also double-click `Run.cmd` to build and open the 3D sandbox,
 
 [Explore a generated town](Docs/Runtime.md) on foot or in flight. Drag with the left mouse button to look around, move with WASD and switch modes with Tab. Press E to place a lamp, F5 to save and F9 to reload. Requires the Vulkan SDK.
 
+[Gameplay and tools](Docs/Gameplay.md) covers prefab editing, hot reload, multiplayer, benchmarks and packaging. Use F on doors, windows and cabinets, R to take, T to store and N to spawn an NPC near an entrance.
+
 ```sh
 cmake --preset release -DBENGINE_WORLD_RUNTIME=ON
 cmake --build --preset release --target bEngineWorldSandbox
@@ -321,6 +323,9 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::Entities` | `BENGINE_ENTITIES`, mixed rendering or 3D | Transforms, persistent IDs, component queries and draw lists. Optional EntityPhysics and EntityAudio adapters. |
 | `bEngine::SceneAssets` | `BENGINE_WORLD_RUNTIME` or 3D | Async glTF, PNG and JPEG import from files or packs. |
 | `bEngine::WorldRuntime` | `BENGINE_WORLD_RUNTIME` | Tile scheduling, nearby interiors and collision, floating origin and saved changes. Link WorldRenderer for Vulkan. |
+| `bEngine::Gameplay` | `BENGINE_WORLD_RUNTIME` | [Interaction and editing](Docs/Gameplay.md), prefabs, NPC perception and routing, animation and frame profiling. |
+| `bEngine::Logic` | `BENGINE_WORLD_RUNTIME` | Numeric event scripts and reloadable native modules. |
+| `bEngine::Session` | `BENGINE_WORLD_RUNTIME` | Weather, resident schedules, fixed-step server and interpolated client snapshots. |
 | `bEngine::Scene3D` | `BENGINE_ENTITIES` / `BENGINE_MIXED` or `BENGINE_3D` | [Scene nodes and camera](Docs/Mixed.md#交互场景), path sampling, ray picking, daylight and static glTF caching. |
 | `bEngine::Playback` | On demand | [Events, timelines and state replay](Docs/Playback.md), usable without a window. |
 | `bEngine::Network` | On demand | Nonblocking framed IPv4 connections and LAN announcements. |

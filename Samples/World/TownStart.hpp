@@ -11,6 +11,7 @@ inline WorldOptions options(bool compact=false) {
     WorldOptions o;
     o.seed=seed;
     o.interactive=true;
+    o.renderPages=false;
     o.viewDistance=o.simulationDistance=o.interiorDistance=compact?16.f:76.f;
     o.maxTiles=compact?1:16;
     return o;

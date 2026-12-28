@@ -1,0 +1,121 @@
+"""Stage a CMake install, smoke-test it and verify a reproducible ZIP layout."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import subprocess
+import tempfile
+import zipfile
+
+
+MANIFEST = "release.json"
+
+
+def record(data):
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def entry(name, executable):
+    info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+    info.create_system = 3
+    info.external_attr = (0o100755 if executable else 0o100644) << 16
+    info.compress_type = zipfile.ZIP_DEFLATED
+    return info
+
+
+def verify(path):
+    with zipfile.ZipFile(path) as archive:
+        manifest = json.loads(archive.read(MANIFEST))
+        if manifest["format"] != 1 or not manifest["files"]:
+            raise ValueError("Unsupported or empty manifest")
+        names = archive.namelist()
+        expected = set(manifest["files"]) | {MANIFEST}
+        if set(names) != expected or len({name.casefold() for name in names}) != len(names):
+            raise ValueError("Missing, unexpected or duplicate file")
+        for name, expected_record in manifest["files"].items():
+            item = PurePosixPath(name)
+            if (not item.parts or item.is_absolute() or ".." in item.parts or ":" in name
+                    or "\\" in name or item.as_posix() != name or name == MANIFEST):
+                raise ValueError(f"Invalid path {name}")
+            if record(archive.read(name)) != expected_record:
+                raise ValueError(f"Damaged file {name}")
+    print(f"Verified {len(names) - 1} files in {path}")
+
+
+def package(root, output):
+    files = {}
+    with zipfile.ZipFile(output, "w") as archive:
+        for path in sorted(root.rglob("*")):
+            if path.is_symlink():
+                raise ValueError(f"Unexpected link {path}")
+            if not path.is_file():
+                continue
+            name = path.relative_to(root).as_posix()
+            if name == MANIFEST:
+                raise ValueError(f"Reserved name {name}")
+            data = path.read_bytes()
+            files[name] = record(data)
+            archive.writestr(entry(name, bool(path.stat().st_mode & 0o111)), data)
+        manifest = {"format": 1, "files": files}
+        archive.writestr(entry(MANIFEST, False), json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+    verify(output)
+
+
+def tool(folder, name):
+    return folder / (name + (".exe" if os.name == "nt" else ""))
+
+
+def smoke(folder, gpu):
+    env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIO_DRIVER="dummy")
+    for app, args in (("bEngineEditor", ["--smoke-test"]),
+                      ("bEngineBenchmark", ["--quick"]),
+                      ("bEngineServer", ["--compact", "--port", "0", "--ticks", "3"])):
+        subprocess.run([tool(folder, app), *args], cwd=folder, env=env, check=True, timeout=120)
+    if gpu:
+        subprocess.run([tool(folder, "bEngineWorldSandbox"), "--smoke-test"],
+                       cwd=folder, check=True, timeout=150)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path, nargs="?")
+    parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument("--assets", type=Path, help="Cook a game directory into Content.bepack")
+    parser.add_argument("--pcm", action="store_true", help="Pre-decode packed sound effects")
+    parser.add_argument("--smoke", action="store_true", help="Run the installed editor, benchmark and server")
+    parser.add_argument("--gpu", action="store_true", help="Also run the installed Vulkan town")
+    parser.add_argument("--verify", type=Path, help="Check a ZIP without extracting it")
+    args = parser.parse_args()
+    if args.verify:
+        verify(args.verify)
+        return
+    if not args.build or not args.output or args.output.suffix.lower() != ".zip":
+        parser.error("Expected BUILD OUTPUT.zip or --verify FILE.zip")
+    if args.pcm and not args.assets:
+        parser.error("--pcm requires --assets")
+    target = args.output.resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix="release-") as temp:
+        root = Path(temp) / "install"
+        subprocess.run(["cmake", "--install", args.build.resolve(), "--prefix", root], check=True)
+        for license_file in ("bEngine.txt", "bEngine-NOTICE.txt"):
+            if not (root / "Licenses" / license_file).is_file():
+                raise ValueError(f"Missing {license_file}")
+        if args.assets:
+            assets = args.assets.resolve()
+            if assets in root.parents or assets in target.parents:
+                parser.error("Keep the staging area and output outside the input assets")
+            cmd = [tool(root, "bEnginePack"), assets, root / "Content.bepack"]
+            subprocess.run(cmd + (["--pcm"] if args.pcm else []), check=True)
+        if args.smoke or args.gpu:
+            smoke(root, args.gpu)
+        archive = Path(temp) / target.name
+        package(root, archive)
+        os.replace(archive, target)
+    print(target)
+
+
+if __name__ == "__main__":
+    main()

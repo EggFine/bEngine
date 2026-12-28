@@ -73,7 +73,9 @@ std::vector<WorldRequest> planWorld(const WorldOptions& o, glm::dvec3 p, glm::dv
     return plan;
 }
 size_t WorldPage::bytes() const {
-    return vertices.size() * sizeof(Vertex) + (indices.size() + lodIndices.size()) * sizeof(uint32_t) + parts.size() * sizeof(DrawRange);
+    size_t lighting = 0;
+    for (const auto& room : rooms) lighting += room.words.size() * sizeof(uint32_t) + 64;
+    return lighting + vertices.size() * sizeof(Vertex) + (indices.size() + lodIndices.size()) * sizeof(uint32_t) + parts.size() * sizeof(DrawRange);
 }
 size_t WorldTile::bytes() const {
     size_t n = 0;

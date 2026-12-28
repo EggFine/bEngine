@@ -24,3 +24,5 @@ jobs:
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSROOT=%%i"
           call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           cmake --workflow --preset ci
+      - name: Smoke-test and verify the installed tools
+        run: python Tools/Release.py out/build/ci out/bEngine-win64.zip --smoke --assets Samples/World/Assets

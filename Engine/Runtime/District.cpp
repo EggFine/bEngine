@@ -36,7 +36,7 @@ void streets(District& d,const world::mesh::TileMesh& m) {
 }
 
 std::vector<kit::Instance> populate(District& d,const Changes& changes,kit::Library& library,
-                                    building::Building& b,const kit::Frame& frame) {
+                                    building::Building& b,const kit::Frame& frame,const world::mesh::TileMesh& terrain) {
     using namespace building;
     const auto seed=b.request.building;
     auto id=[&](Kind kind,int floor,int index) { return det::child(det::child(seed,uint64_t(kind)),floor,index); };
@@ -86,9 +86,18 @@ std::vector<kit::Instance> populate(District& d,const Changes& changes,kit::Libr
             else if(c.floor==b.ground) {
                 auto out=wall.vertical()?glm::vec3(1,0,0):glm::vec3(0,0,-1);
                 if (wall.low==Outside) out=-out;
-                auto p=at+out*1.25f;
-                p.y-=kit::metres(kit::plinth(b));
-                d.link(threshold,d.node(world(p),Area::Entry));
+                // The level pad can meet a tall retaining wall along a side
+                // or rear entrance. Do not connect through that wall, or
+                // spawn a character inside a neighbouring hillside.
+                auto p=kit::place(frame,at+out*1.25f);
+                const float pad=p.y-kit::metres(kit::plinth(b));
+                bool walkable=true;
+                for(float distance:{.14f,.55f,.95f,1.25f}) {
+                    auto sample=kit::place(frame,at+out*distance);
+                    p.y=terrain.height(sample.x,sample.z);
+                    if(std::abs(p.y-pad)>.35f) walkable=false;
+                }
+                if(walkable) d.link(threshold,d.node(base(d.chunk)+glm::dvec3(p),Area::Entry));
             }
         }
     }

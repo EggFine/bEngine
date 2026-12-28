@@ -1,6 +1,7 @@
 #include "Core/Log.hpp"
 #include "Interaction.hpp"
 #include "Remote.hpp"
+#include "Runtime/PrefabView.hpp"
 #include "Platform/Paths.hpp"
 #include "Renderer/Perspective.hpp"
 #include "Renderer/Renderer.hpp"
@@ -107,7 +108,7 @@ struct State {
     }
 };
 
-int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},unsigned short port=0) {
+int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},unsigned short port=0,fs::path prefab={}) {
     VideoSystem video;
     const auto dir = prefPath("WorldSandbox");
     const auto head = dir / "town.sav";
@@ -119,6 +120,7 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
     WorldOptions options;
     options.seed = seed;
     options.interactive = true;
+    options.roomLighting = true;
     options.viewDistance = smoke ? 100 : 220;
     if (smoke) options.maxTiles = quick || online ? 1 : 12;
     options.simulationDistance = 96;
@@ -141,6 +143,22 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
     ValidationLog validation;
     Renderer renderer(window, *log, validation, config, base);
     WorldRenderer display(renderer);
+    if(quick) prefab=basePath()/"Assets"/"Lantern.beprefab";
+    std::unique_ptr<AssetManager> library;
+    AssetHandle<play::Prefab> model;
+    std::unique_ptr<play::PrefabView> preview;
+    std::optional<glm::dvec3> anchor;
+    if(!prefab.empty()) {
+        AssetOptions root;
+        root.root=fs::absolute(prefab).parent_path();
+        library=std::make_unique<AssetManager>(root);
+        play::registerPrefabs(*library);
+        model=library->loadAsync<play::Prefab>(pathText(prefab.filename()));
+        library->wait();
+        if(!model.ready()) throw std::runtime_error(model.error());
+        preview=std::make_unique<play::PrefabView>(renderer);
+    }
+    double worldSeconds=0;
     std::unique_ptr<ledger::Ledger> ledger;
     std::unique_ptr<WorldRuntime> runtime;
     std::optional<uint32_t> markers;
@@ -186,6 +204,7 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
             table = *saved;
         }
         logic.restore(next.variables);
+        worldSeconds=std::clamp(logic.get("world.seconds"),0.,1e11);
         session.grip.drop();
         runtime.reset();
         ledger.reset();
@@ -298,6 +317,7 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
         }
         if (save && ledger) {
             state.variables=logic.variables();
+            state.variables["world.seconds"]=worldSeconds;
             w.save(head, [&](const auto& table) { return state.write(table); });
             status = "Saving";
         }
@@ -335,6 +355,13 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
             if (!parts.empty()) markers = renderer.addChunk(parts);
             previousLights = std::move(lights);
         }
+        if(preview) {
+            if(!anchor) anchor=state.position+glm::dvec3(forward)*4.-glm::dvec3(0,.9,0);
+            if(now-report>std::chrono::milliseconds(250)) library->poll();
+            if(preview->refresh(model,w.local(*anchor))) status="Prefab "+std::to_string(model.version());
+            if(!model.error().empty()) status=model.error();
+            preview->lights(draws.lights);
+        }
         if (now - report > std::chrono::milliseconds(250)) {
             report = now;
             if(!smoke && logic.poll()) status="Logic "+std::to_string(logic.revision());
@@ -349,21 +376,49 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
         if (window.isMinimized() || size.width <= 0 || size.height <= 0) { SDL_Delay(16); continue; }
         auto view = perspectiveView(size, eye, eye + forward, 1.f, .05f, 8000.f, std::chrono::duration<float>(now - began).count());
         view.cameraCut = !frames || previous != w.origin();
-        view.solarHour = 8.5f;
+        worldSeconds+=dt;
+        play::Clock calendar{online?remote.client.state().tick:uint64_t(worldSeconds*play::Clock::Hz)};
+        auto sky=calendar.sample();
+        view.solarHour=sky.hour;
         view.exposureEV=float(std::clamp(logic.get("exposure"),-5.,5.));
         view.environment.enabled = true;
-        view.environment.clouds = false;
-        if(online) {
-            auto sky=play::Clock{remote.client.state().tick}.sample();
-            view.solarHour=sky.hour;
-            view.environment.weather=sky.weather;
-        }
+        view.environment.clouds = !smoke;
+        view.environment.weather=sky.weather;
         view.lights = std::span(draws.lights).first(std::min<size_t>(8, draws.lights.size()));
+        std::vector<Sprite> hud;
+        auto rect=[&](float x,float y,float width,float height,glm::vec4 color) {
+            Sprite item;
+            item.rect={x/size.width,y/size.height,width/size.width,height/size.height};
+            item.tint=color;
+            item.effect.w=-1;
+            hud.push_back(item);
+        };
+        if(!smoke || quick) {
+            auto x=size.width*.5f,y=size.height*.5f;
+            glm::vec4 tint=session.prompt.empty()?glm::vec4(.95f):glm::vec4(.15f,1,.76f,1);
+            for (float q:{-9.f,3.f}) {
+                rect(x+q,y-1,6,2,tint);
+                rect(x-1,y+q,2,6,tint);
+            }
+        }
+        if(session.debug) {
+            rect(15,15,250,86,{0,.02f,.04f,.76f});
+            auto& profile=session.profiler;
+            for(size_t k=0;k<profile.size();++k) {
+                const auto& f=profile.latest(k);
+                auto h=float(std::clamp(f.milliseconds*2,1.,76.));
+                rect(259.f-float(k),96-h,1,h,h<34?glm::vec4(.13f,.88f,.7f,1):glm::vec4(1,.51f,.14f,1));
+            }
+            rect(20,63,240,1,{1,1,1,.5f});
+        }
+        view.overlay=hud;
         const auto rendered=Clock::now();
         if (!renderer.draw(view, smoke && frames == 2 ? capture : nullptr)) continue;
         const auto ms=[](auto duration){return std::chrono::duration<double,std::milli>(duration).count();};
+        const auto gpu=renderer.timings();
         session.profiler.record({ms(Clock::now()-now),ms(rendered-now),ms(Clock::now()-rendered),
-            w.stats().commitMilliseconds,w.stats().tiles,w.stats().queued,w.stats().gpuBytes,w.physics()->stats().bodies});
+            w.stats().commitMilliseconds,w.stats().tiles,w.stats().queued,w.stats().gpuBytes,w.physics()->stats().bodies,
+            w.physics()->stats().milliseconds,gpu.timed?gpu.gpuTotal:0.,gpu.draws,gpu.passTriangles[FrameTimings::Scene]});
         ++frames;
         // Exercise changes while previous draws are in flight. The quick
         // test adds a lamp, then reloads the starting tile without a save.
@@ -391,7 +446,8 @@ int main(int argc, char** argv) try {
         if(port<1 || port>65535) throw std::invalid_argument("Invalid port");
         return run(std::string_view(argv[1])=="--connect-test",nullptr,{},argv[2],static_cast<unsigned short>(port));
     }
+    if (argc==3 && std::string_view(argv[1])=="--prefab") return run(false,nullptr,{},{},0,fromUtf8(argv[2]));
     if (argc==3 && std::string_view(argv[1])=="--plugin") return run(false,nullptr,fromUtf8(argv[2]));
     if (std::string_view(argv[1]) == "--smoke-test" && argc <= 3) return run(true, argc == 3 ? argv[2] : nullptr);
-    throw std::invalid_argument("Usage: bEngineWorldSandbox [--smoke-test [file.png] | --plugin path | --connect IPv4 port]");
+    throw std::invalid_argument("Usage: bEngineWorldSandbox [--smoke-test [file.png] | --plugin path | --prefab file | --connect IPv4 port]");
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

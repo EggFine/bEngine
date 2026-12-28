@@ -156,6 +156,8 @@ Windows 上也可以双击 `Run.cmd` 构建并打开 3D 沙盒，或双击 `RunN
 
 [世界运行时示例](Docs/Runtime.md)支持飞行、步行、进入建筑和跨区块保存物体。按住鼠标左键转动视角，WASD 移动，Tab 切换步行和飞行。按 E 放灯，F5 保存，F9 重新载入。需要 Vulkan SDK。
 
+[玩法与开发工具](Docs/Gameplay.md)覆盖预制体编辑、热重载、联机、基准测试和发布。按 F 操作门窗或柜子，R 取物，T 存入，N 在附近入口生成 NPC。
+
 ```sh
 cmake --preset release -DBENGINE_WORLD_RUNTIME=ON
 cmake --build --preset release --target bEngineWorldSandbox
@@ -321,6 +323,9 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::Entities` | `BENGINE_ENTITIES`、混合绘制或 3D | 层级变换、持久 ID、组件查询和绘制列表。可选 EntityPhysics、EntityAudio。 |
 | `bEngine::SceneAssets` | `BENGINE_WORLD_RUNTIME` 或 3D | 从文件或资源包异步导入 glTF、PNG 和 JPEG。 |
 | `bEngine::WorldRuntime` | `BENGINE_WORLD_RUNTIME` | 地块调度、近处室内与碰撞、浮动原点和世界账本。启用 3D 时可链接 WorldRenderer。 |
+| `bEngine::Gameplay` | `BENGINE_WORLD_RUNTIME` | [交互与编辑器](Docs/Gameplay.md)、预制体、NPC 感知和寻路、动画控制器、帧耗时记录。 |
+| `bEngine::Logic` | `BENGINE_WORLD_RUNTIME` | 事件脚本和支持热重载的原生插件接口。 |
+| `bEngine::Session` | `BENGINE_WORLD_RUNTIME` | 天气、居民日程、固定步长服务端、客户端快照和插值。 |
 | `bEngine::Scene3D` | `BENGINE_ENTITIES` / `BENGINE_MIXED` 或 `BENGINE_3D` | [场景与镜头](Docs/Mixed.md#交互场景)，含父子变换、路径、射线拾取、日照及静态 glTF 模型缓存。 |
 | `bEngine::Playback` | 按需链接 | [事件、时间轴与回放](Docs/Playback.md)，支持无窗口运行。 |
 | `bEngine::Network` | 按需链接 | 非阻塞 IPv4 消息通道与局域网房间广播。 |

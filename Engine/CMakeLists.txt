@@ -103,7 +103,7 @@ if(BENGINE_3D OR BENGINE_WORLD_RUNTIME)
     add_subdirectory(Modules/BuildingKit)
 endif()
 if(BENGINE_3D OR BENGINE_WORLD_RUNTIME)
-    add_library(bEngineClimate STATIC Environment/Weather.cpp Environment/Climate.cpp)
+    add_library(bEngineClimate STATIC Environment/Weather.cpp Environment/Climate.cpp Renderer/RoomLight.cpp)
     add_library(bEngine::Climate ALIAS bEngineClimate)
     target_include_directories(bEngineClimate PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(bEngineClimate PUBLIC glm::glm-header-only)
@@ -124,7 +124,6 @@ target_sources(bEngine PRIVATE
     Renderer/Perspective.cpp
     Renderer/LodSelection.cpp
     Scene/Merge.cpp
-    Renderer/RoomLight.cpp
     Renderer/TemporalHistory.cpp
     RHI/Vulkan/Context.cpp
     RHI/Vulkan/Compositor.cpp

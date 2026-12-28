@@ -5,6 +5,7 @@
 #include "Modules/World/Mesh/Mesh.hpp"
 #include "Scene/EntityPhysics.hpp"
 #include "Runtime/Town.hpp"
+#include "Renderer/RoomLight.hpp"
 #include <stop_token>
 
 namespace be {
@@ -19,6 +20,7 @@ struct WorldPage {
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices, lodIndices;
     std::vector<DrawRange> parts;
+    std::vector<RoomLight> rooms; // Lighting-only pages have no geometry.
     size_t bytes() const;
 };
 struct WorldTile {
@@ -62,6 +64,8 @@ struct WorldOptions {
     size_t uploadBytes = 16u << 20, gpuBytes = 512u << 20;
     double commitMilliseconds = 2; // Soft main-thread limit, checked between uploads.
     WorldMaterials materials;
+    bool renderPages = true; // Disable on dedicated servers. Collision and features are unchanged.
+    bool roomLighting = false; // Indoor daylight and rain shelter for detailed buildings.
     bool interactive = false; // Generate interaction targets, furniture and navigation.
     // Called on the owning thread for new and restored roots. Add visual
     // children, assets, custom shapes or other game-specific components here.

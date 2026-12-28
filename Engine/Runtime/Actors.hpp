@@ -55,6 +55,8 @@ public:
 struct FrameSample {
     double milliseconds{}, simulation{}, render{}, upload{};
     size_t resident{}, queued{}, gpuBytes{}, bodies{};
+    double physics{},gpu{};
+    size_t draws{},triangles{};
 };
 class Profiler {
     std::array<FrameSample,240> frames_{};

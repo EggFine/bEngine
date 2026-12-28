@@ -28,6 +28,7 @@ void simulation() {
 void network() {
     WorldRuntime world(town::options(true));
     auto start=town::prepare(world);
+    check(!world.stats().gpuBytes && !world.stats().uploadedBytes,"Headless geometry");
     Server server(world,{start.feet});
     Client a,b;
     auto connect=[&](Client& c){check(c.connect("127.0.0.1",server.port()),"Connect");};
