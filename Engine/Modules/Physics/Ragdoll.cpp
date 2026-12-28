@@ -218,6 +218,7 @@ struct Ragdoll::Impl final : Tenant {
     float shown=0;              // How much of the blows is drawn while it follows.
     float letting=0;            // Seconds over which it lets go.
     float age=0,calm=0,slept=0; // Seconds since released, since it nearly stopped, and since it came to rest.
+    float alignment=0; // Weight of the end-effector fit, advanced only at fixed steps.
     float spent=0;              // The clock of the joints. Once it has come to rest they are limp for good, whatever wakes it.
     struct Rise {
         glm::quat local; // Initial rotation relative to the parent.
@@ -339,6 +340,7 @@ struct Ragdoll::Impl final : Tenant {
         // An assisted stance may be to one side of the caller's animation.
         // Once released, draw the body at its actual location.
         interrupted=!rising.empty()||bool(request);
+        if(rising.empty())alignment=0;
         loose=true;relaxed=false;letting=std::max(seconds,0.f);age=calm=slept=spent=0;
         // An arm that reached through a wall would stay in it for good.
         const auto from=on(now(body(parts[0])),about.centres[0]);
@@ -346,7 +348,7 @@ struct Ragdoll::Impl final : Tenant {
             parts[i].through=bool(world.cast(from,on(now(body(parts[i])),about.centres[i]),0,SeeObstacles));
         relayer(layer::limb);
         asleep=!body(parts[0]).IsActive();
-        if(asleep){age=std::max(letting,Long);spent=Flat;}
+        if(asleep){age=std::max(letting,Long);spent=Flat;alignment=1;}
     }
     void checkTarget(std::span<const Pose> target) const {
         need(target.size()>=parts.size(),"Too few recovery poses");
@@ -538,7 +540,10 @@ struct Ragdoll::Impl final : Tenant {
                 hold=0;
             }
         }
-        if(!rising.empty())elapsed+=h;
+        if(!rising.empty()){
+            elapsed+=h;
+            if(!loose)alignment=std::min(alignment,std::max(0.f,2*(1-elapsed/duration)));
+        }
         const float progress=rising.empty()?0.f:glm::smoothstep(0.f,duration,elapsed);
         std::optional<GetUp::Bend> bend;
         if(hold>0)for(size_t i=0;i<parts.size();++i){
@@ -670,6 +675,10 @@ struct Ragdoll::Impl final : Tenant {
             }
         }
         if(roused&&fastest>.7f){roused=false;age=std::min(age,1.2f);} // Pushed for real. It has to settle anew.
+        // Near full extension a small endpoint displacement can produce
+        // a large change of bend angle. Keep the solver's own rotations
+        // through fast impacts and blend in the fit once motion subsides.
+        alignment=std::clamp(alignment+(fastest<.7f?h:-h)/.2f,0.f,1.f);
         calm=fastest<(age>5?.35f:.12f)?calm+h:0;
         if(calm>.4f&&age>1.2f)rest();
     }
@@ -753,7 +762,7 @@ struct Ragdoll::Impl final : Tenant {
             out[i]={place-turn*l.at,turn};
         }
         if(about.human&&(loose||!rising.empty())){
-            const float weight=loose?glm::smoothstep(.8f,1.f,drawn):1-glm::smoothstep(.5f,1.f,elapsed/duration);
+            const float weight=glm::smoothstep(0.f,1.f,alignment)*glm::smoothstep(.8f,1.f,drawn);
             if(weight>0)for(auto i:{Human::LeftArm,Human::RightArm,Human::LeftThigh,Human::RightThigh})
                 fitLimb(out,size_t(i),weight);
         }
