@@ -1,10 +1,12 @@
 #include "Modules/Physics/World.hpp"
+#include "PhysicsLoads.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <string_view>
 #include <vector>
 using namespace be::physics;
@@ -290,6 +292,162 @@ void testContacts(){
     const bool first=c.a==bottle;
     check((first?c.b:c.a)==ground&&(first?c.tagA:c.tagB)==77&&(first?c.kindA:c.kindB)==Glass&&(first?c.kindB:c.kindA)==Stone,"who, and of what",0);
 }
+void testTraces(){
+    World w({.threads=0,.gravity={0,-6,0}});
+    const auto id=w.add({.shape=Shape::sphere(.25f),.mass=2,.tag=99,.drag=0});
+    w.update(frame);
+    check(w.traces().empty(),"step tracing starts disabled");
+    w.setTracing(true);
+    w.setVelocity(id,{});
+    w.push(id,{4,0,0});
+    w.update(0);
+    check(w.traces().empty(),"a frame with no step has no trace");
+    w.shift({30,0,0});
+    w.update(2*frame);
+    auto log=w.traces();
+    check(log.size()==2&&log[0].step==2&&log[1].step==3,"trace every fixed step, preserving the world clock");
+    if(log.size()!=2||log[0].bodies.empty())return;
+    const auto& a=log[0];
+    const auto& b=a.bodies[0];
+    check(b.id==id&&b.tag==99&&a.external.size()==1&&a.external[0].prior&&a.external[0].body==id&&
+          a.external[0].point.x==30&&a.external[0].impulse.x==4&&a.external[0].work==4&&log[1].external.empty(),
+          "an impulse before a zero-step update enters the next step once after rebasing");
+    check((b.factors&(ExternalImpulse|GravityLoad))==(ExternalImpulse|GravityLoad)&&a.before==4&&
+          std::abs(b.gravity.y+.2f)<1e-6f&&glm::length(b.gravity-b.netImpulse)<1e-6f&&
+          std::abs(a.after-4.01)<.00001&&a.after==log[1].before&&a.momentumAfter==log[1].momentumBefore,
+          "gravity, net impulse, momentum and kinetic energy share fixed-step boundaries");
+    w.setTracing(false);
+    check(w.traces().empty(),"disabling tracing releases the last update");
+
+    // A queued hit may be the only thing that happens in a sleeping world.
+    World idle({.threads=0,.gravity={0,0,0}});
+    BreakableWall wall(idle,{});
+    idle.setTracing(true);
+    wall.hit(1,wall.centre(20),{0,0,160});
+    idle.update(frame);
+    if(idle.traces().empty()){check(false,"missing sleeping world trace");return;}
+    const auto& step=idle.traces().front();
+    check(step.before==0&&step.solved==0&&step.after>0&&step.fractures.size()==1&&
+          step.external.size()==1&&!step.external[0].prior&&step.external[0].impulse.z==160&&
+          std::abs(step.external[0].work-step.after)<.001,
+          "a scripted hit accounts for its external work after solving");
+    check(std::ranges::any_of(step.bodies,&StepBody::removed)&&
+          std::ranges::any_of(step.bodies,&StepBody::created),
+          "a recook records removed and newly created body IDs");
+
+    // One swept impact every other step between two walls, but just one
+    // public contact per pair for the whole frame.
+    World box({.threads=0,.most=8,.gravity={0,0,0}});
+    for(float z:{-1.f,1.f})box.add({.shape=Shape::box({1,1,.1f}),.motion=Motion::Fixed,.position={0,0,z}});
+    auto elastic=materials::rubber;
+    elastic.bounce=1;
+    box.add({.shape=Shape::sphere(.1f),.material=elastic,.mass=1,.velocity={0,0,60},
+             .drag=.5f,.collision=CollisionMode::Continuous});
+    box.setTracing(true);
+    box.update(8*frame);
+    size_t hits=0;
+    bool strongest=box.contacts().size()==2;
+    for(const auto& c:box.contacts()){
+        float peak=0;
+        for(const auto& s:box.traces())for(const auto& t:s.contacts)if(t.reported&&c.a==t.a&&c.b==t.b){
+            peak=std::max(peak,t.impulse);
+            ++hits;
+        }
+        strongest&=peak==c.impulse;
+    }
+    check(strongest&&hits==4,"four distinct hits publish the two strongest frame contacts",double(hits));
+}
+
+// The same shot is safe to reconcile only when the wall is its sole contact.
+// Resting contacts and hinges can disappear from the public event stream.
+struct ShotResult {
+    glm::vec3 velocity{};
+    size_t reported{};
+    std::vector<StepTrace> steps;
+};
+ShotResult shoot(std::string_view mode,bool trace,int threads=0,int batch=1,int length=1){
+    World w({.threads=threads,.together=1,.gravity={0,0,0}});
+    WallSpec spec;
+    spec.key.building=1;
+    spec.columns=2;spec.rows=1;spec.size={1,.5f,.15f};
+    spec.strength=45;spec.anchorStrength=30;
+    BreakableWall wall(w,spec);
+    std::unique_ptr<BreakableWall> side;
+    Body ball;
+    ball.shape=Shape::sphere(.05f);ball.mass=34;ball.drag=0;
+    ball.material.bounce=.5f;ball.material.friction=0;
+    ball.velocity={0,0,5.6f};ball.position={.25f,.25f,-.125f};
+    ball.collision=CollisionMode::Discrete;
+    if(mode=="corner"){
+        spec.base.rotation=glm::angleAxis(1.5707963268f,glm::vec3(0,1,0));
+        spec.key.building=2;
+        side=std::make_unique<BreakableWall>(w,spec);
+        ball.position.x=.125f;ball.velocity.x=-5.6f;
+    }
+    if(mode=="ground"||mode=="sliding"||mode=="driven"){
+        w.add({.shape=Shape::box({3,.5f,3}),.motion=mode=="driven"?Motion::Driven:Motion::Fixed,.position={0,-.5f,0}});
+        ball.position.y=.05f;
+        if(mode=="sliding")ball.position.z=-.219f;
+    }
+    const auto id=w.add(ball);
+    if(mode=="hinge")w.join({.body=id,.to=wall.fixed(),.at={0,.25f,-.125f}});
+    if(mode=="held")w.hold(id,{{.25f,.25f,1.f}},100);
+    w.setTracing(trace);
+    ShotResult result;
+    for(int i=0;i<length;i+=batch){
+        w.update(batch*frame);
+        result.reported+=w.contacts().size();
+        for(const auto& s:w.traces())result.steps.push_back(s);
+    }
+    result.velocity=w.get(id).velocity;
+    return result;
+}
+void testAttribution(){
+    struct Trial {const char* mode;uint32_t factors;};
+    for(auto [mode,factors]:std::array<Trial,7>{{{"isolated",0},{"corner",OtherContact},
+            {"ground",OtherContact},{"sliding",OtherContact},{"driven",OtherContact|DrivenControl},
+            {"hinge",JointConstraint},{"held",HeldControl}}}){
+        const int n=mode==std::string_view("sliding")?2:1;
+        const auto r=shoot(mode,true,0,n,n),plain=shoot(mode,false,0,n,n);
+        const size_t expected=mode==std::string_view("corner")?2:1;
+        if(r.steps.size()!=size_t(n)){check(false,"missing step");continue;}
+        const auto& t=r.steps.back();
+        bool ok=plain.steps.empty()&&r.velocity==plain.velocity&&plain.reported==r.reported&&
+                r.reported==expected&&t.fractures.size()==expected&&t.corrections.size()==expected&&
+                size_t(std::ranges::count(t.contacts,true,&StepContact::reported))==expected&&
+                t.external.empty()&&!t.full;
+        for(const auto& c:t.corrections){
+            ok&=c.estimated>0&&!c.exceeded&&(c.factors&factors)==factors;
+            if(factors)ok&=!c.isolated&&c.returned==0&&r.velocity.z<0;
+            else ok&=c.isolated&&c.returned>0&&c.transferred>0&&c.momentumError<.05&&
+                     c.after<=c.before*1.001&&t.after==c.after&&t.solved<t.after&&r.velocity.z>0;
+        }
+        for(const auto& c:t.contacts)if(c.reported){
+            ok&=std::abs(glm::dot(c.beforeA-c.beforeB,c.normal)-c.speed)<.001f&&
+                glm::dot(c.afterA-c.afterB,c.normal)<.01f;
+        }
+        if(factors&JointConstraint)ok&=t.joints.size()==1&&t.joints[0].active&&t.joints[0].to!=Id::None;
+        if((factors&OtherContact)&&expected==1)ok&=t.contacts.size()>=2;
+        check(ok,mode,r.velocity.z);
+    }
+    const auto events=[](const ShotResult& shot){
+        std::vector<double> out;
+        for(const auto& s:shot.steps){
+            out.insert(out.end(),{double(s.step),s.before,s.solved,s.after});
+            for(const auto& c:s.contacts)out.insert(out.end(),{double(uint32_t(c.a)),double(uint32_t(c.b)),c.impulse,c.speed});
+            for(const auto& c:s.corrections)out.insert(out.end(),{double(uint32_t(c.released)),c.returned,c.transferred});
+            for(const auto& f:s.fractures){
+                out.push_back(double(f.building));
+                for(auto bond:f.broken)out.push_back(bond);
+            }
+        }
+        return out;
+    };
+    const auto reference=events(shoot("corner",true,0,1,4));
+    bool same=!reference.empty();
+    for(int threads:{0,2,4})for(int batch:{1,4})same&=reference==events(shoot("corner",true,threads,batch,4));
+    check(same,"step events agree with 0/2/4 workers and 1/4 steps per update");
+}
 void testQueries(){
     World w(inlined());
     floor(w);
@@ -488,6 +646,118 @@ void testWrong(){
     check(!w.contains(id)&&throws([&]{w.pose(id);})&&w.add({.shape=Shape::sphere(1)})!=id,"an old id never names a new body",0);
 }
 
+// Independent checks of both linear momentum and rotational kinetic energy.
+// These use the sphere and brick dimensions, independent of Jolt's inertia API.
+struct ImpactBalance {
+    glm::vec3 momentum{};
+    float before{},after{};
+    void incoming(const Body& shot){
+        momentum+=shot.mass*shot.velocity;
+        before+=.5f*shot.mass*glm::dot(shot.velocity,shot.velocity);
+    }
+    void outgoing(const World& w,Id id,glm::vec3 moments){
+        const auto body=w.get(id);
+        const float mass=w.mass(id);
+        const auto local=glm::conjugate(body.rotation)*body.spin;
+        momentum-=mass*body.velocity;
+        after+=.5f*mass*(glm::dot(body.velocity,body.velocity)+glm::dot(moments*local,local));
+    }
+    void finish(const World& w,const BreakableWall& wall,std::span<const Id> shots){
+        for(auto id:shots)outgoing(w,id,glm::vec3(.4f*.05f*.05f));
+        const auto size=wall.spec().debrisSize();
+        const auto moments=(glm::dot(size,size)-size*size)/12.f;
+        for(unsigned i=0;i<wall.groups();++i)outgoing(w,wall.groupBody(i),moments);
+    }
+};
+struct ImpactChecks {
+    unsigned trials{},failed{};
+    float peakRatio{},peakError{};
+    void record(const ImpactBalance& trial,bool valid){
+        const float ratio=trial.after/trial.before;
+        const float error=glm::length(trial.momentum);
+        if(!valid||!(ratio<=1.001f&&error<.05f)){
+            std::printf("FAIL  impact %u  energy ratio %.7f  momentum error %.7f\n",trials,ratio,error);
+            ++failed;
+        }
+        peakRatio=std::max(peakRatio,ratio);
+        peakError=std::max(peakError,error);
+        ++trials;
+    }
+    void report(const char* name) const {
+        std::printf("%s  %u %s  failures %u  max energy ratio %.7f  max momentum error %.7f kg m/s\n",
+                    failed?"FAIL":"PASS",trials,name,failed,peakRatio,peakError);
+    }
+};
+int verifyImpacts(){
+    std::mt19937 generator(9012);
+    const auto sample=[&](float lo,float hi){return std::uniform_real_distribution<float>(lo,hi)(generator);};
+    ImpactChecks single,simultaneous;
+    for(int workers:{0,2}){
+        World w({.threads=workers,.together=1,.gravity={0,0,0}});
+        w.setTracing(true);
+        for(int i=0;i<300;++i){
+            WallSpec spec;
+            spec.strength=129;
+            spec.density=sample(200,2200);
+            const float z=sample(-30,30),y=sample(-5,5),x=sample(-30,30);
+            spec.base.position={x,y,z};
+            const auto turn=glm::angleAxis(sample(-3,3),glm::vec3(0,1,0));
+            spec.base.rotation=turn;
+            BreakableWall wall(w,spec);
+            Body shot;
+            shot.material.friction=0;shot.material.bounce=sample(0,1);
+            shot.drag=shot.damping=0;shot.shape=Shape::sphere(.05f);shot.mass=std::exp(sample(.1f,5.4f));
+            const float side=i%2?1.f:-1.f;
+            const float depth=sample(.127f,.45f),dy=sample(-.08f,.08f),dx=sample(-.085f,.085f);
+            shot.velocity=turn*glm::vec3(0,0,side*(185/shot.mass));
+            shot.position=wall.centre(20)+turn*glm::vec3(dx,dy,-side*depth);
+            ImpactBalance balance;
+            balance.incoming(shot);
+            const std::array shots{w.add(shot)};
+            for(int n=0;n<60&&wall.groups()==0;++n)w.update(frame);
+            balance.finish(w,wall,shots);
+            const auto log=w.traces();
+            single.record(balance,wall.groups()==1&&wall.supported()==47&&!wall.attached(20)&&!w.stats().full&&
+                          log.size()==1&&log[0].corrections.size()==1&&log[0].corrections[0].isolated&&
+                          !log[0].corrections[0].exceeded);
+            w.remove(shots[0]);
+        }
+    }
+    single.report("single-brick impacts, seed 9012");
+    for(int workers:{0,2,4})for(int batch:{1,2})for(bool sameCell:{true,false})
+    for(bool addTap:{false,true})for(bool reverse:{false,true}){
+        World w({.threads=workers,.together=1,.gravity={0,0,0}});
+        BreakableWall wall(w,{});
+        ImpactBalance balance;
+        std::vector<Id> shots;
+        for(int side:{-1,1}){
+            Body shot;
+            shot.shape=Shape::sphere(.05f);shot.mass=34;shot.drag=0;
+            shot.material.friction=0;shot.material.bounce=.65f;
+            shot.position=wall.centre(sameCell||side>0?20:26);
+            const float direction=float(reverse?-side:side);
+            shot.position.z-=direction*.24f;
+            shot.velocity.z=direction*190/34;
+            shots.push_back(w.add(shot));
+            balance.incoming(shot);
+        }
+        bool valid=true;
+        if(addTap){
+            // A scripted input is a fixed-step boundary. The centre tap adds
+            // momentum perpendicular to the impact, hence J^2 / (2 m) work.
+            w.update(frame);
+            valid=wall.hit(1,wall.centre(20),{7,0,0});
+            w.update(frame);
+            balance.momentum.x+=7;
+            balance.before+=.5f*49/33.75f;
+        }else for(int i=0;i<2;i+=batch)w.update(batch*frame);
+        balance.finish(w,wall,shots);
+        simultaneous.record(balance,valid&&wall.groups()==(sameCell?1u:2u)&&w.contacts().size()==2&&!w.stats().full);
+    }
+    simultaneous.report("simultaneous impacts");
+    return single.failed||simultaneous.failed;
+}
+
 // Both ways in turns, so a processor that slows down as it warms up slows both.
 void bench(){
     struct Way {const char* name;int threads;std::unique_ptr<World> world;std::vector<Id> ids;std::vector<double> times;double awake{};};
@@ -520,8 +790,10 @@ void bench(){
 }
 int main(int argc,char** argv){
     if(argc>1&&std::string_view(argv[1])=="--bench"){bench();return 0;}
+    if(argc>1&&std::string_view(argv[1])=="--verify-impacts")return verifyImpacts();
+    if(argc>1&&std::string_view(argv[1])=="--bench-loads"){loads::run(argc>2&&std::string_view(argv[2])=="--csv");return 0;}
     testMass();testRest();testStack();testSurface();testSpeed();testCollisionModes();testHinge();testContacts();testQueries();testHold();testDriven();
-    testAgain();testBetween();testAreas();testShift();testWrong();
+    testTraces();testAttribution();testAgain();testBetween();testAreas();testShift();testWrong();
     std::printf("%s\n",fails?"FAILED":"All physics tests passed");
     return fails!=0;
 }

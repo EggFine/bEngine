@@ -147,6 +147,74 @@ struct Stats {
     bool full{};                  // Ran out of room for contacts since the world was made. Some were ignored.
 };
 
+// Attribution flags. A measured change in momentum under a constraint, for
+// example, cannot in general be assigned to one particular contact.
+enum StepFactor : uint32_t {
+    OtherContact=1, JointConstraint=2, HeldControl=4, DrivenControl=8,
+    LimbControl=16, ExternalImpulse=32, GravityLoad=64, DampingLoss=128,
+    ContactFriction=256, Unresolved=512
+};
+struct StepBody {
+    Id id=Id::None;
+    uint64_t tag{};
+    float mass{};
+    uint32_t factors{};
+    glm::vec3 velocityBefore{},velocitySolved{},velocityAfter{};
+    glm::vec3 spinBefore{},spinSolved{},spinAfter{};
+    glm::vec3 steering{},gravity{},netImpulse{}; // Velocity changes times mass, gravity is an estimate.
+    glm::vec3 force{},torque{}; // Accumulated on entry to the solver, excluding gravity.
+    double before{},solved{},after{}; // Measured kinetic energies (J) of free bodies.
+    bool created{},removed{};
+};
+struct StepJoint {
+    Joint joint=Joint::None;
+    Id body=Id::None,to=Id::None;
+    glm::vec3 impulse{}; // Linear impulse of the hinge point constraint (Ns).
+    glm::vec2 swing{};   // Angular impulses in the two constrained axes (Nms).
+    float limit{},motor{};
+    bool locked{},active{};
+};
+struct StepContact : Contact {
+    glm::vec3 beforeA{},beforeB{},afterA{},afterB{}; // Velocities at the contact point.
+    uint32_t factors{};
+    bool reported{}; // Selected for the strongest-per-pair result of this fixed step.
+};
+struct StepCorrection {
+    Id striker=Id::None,released=Id::None;
+    glm::vec3 point{},normal{}; // Normal from striker to released body.
+    float estimated{},returned{},transferred{}; // Estimate, then actual applied impulses in Ns.
+    double before{},after{},momentumError{};
+    uint32_t factors{};
+    bool isolated{},exceeded{}; // Only check conservation for isolated impacts.
+};
+struct StepImpulse {
+    Id body=Id::None;
+    glm::vec3 point{},impulse{};
+    double work{}; // Measured change in kinetic energy at application.
+    bool prior{};  // Already in the start state, issued between updates.
+};
+struct StepFracture {
+    uint64_t building{};
+    int32_t floor{},source{};
+    uint16_t sourceCell=0xffff;
+    std::vector<uint16_t> broken,damaged;
+    std::vector<uint64_t> released;
+    unsigned detached{},pending{};
+    bool failed{},deferred{};
+};
+struct StepTrace {
+    uint64_t step{};
+    double before{},solved{},after{}; // Before steering, after the solver and after tenant responses.
+    glm::dvec3 momentumBefore{},momentumAfter{};
+    bool full{};
+    std::vector<StepBody> bodies;
+    std::vector<StepContact> contacts;
+    std::vector<StepCorrection> corrections;
+    std::vector<StepImpulse> external;
+    std::vector<StepFracture> fractures;
+    std::vector<StepJoint> joints;
+};
+
 // One thread at a time may use a world. The same calls in the same order give
 // the same result to the last bit, whatever the number of threads.
 class World final {
@@ -202,6 +270,9 @@ public:
     void update(double seconds);
     float ahead() const; // Share of a step by which now is past the last one.
     const Stats& stats() const;
+    // Off by default. Records every fixed step of the latest update.
+    void setTracing(bool);
+    std::span<const StepTrace> traces() const;
     // Since the last update began, in an order that repeats:
     std::span<const Contact> contacts() const; // One for a pair that touched anew, with the hardest of its blows.
     std::span<const Joint> gave() const;       // Locks that gave way.

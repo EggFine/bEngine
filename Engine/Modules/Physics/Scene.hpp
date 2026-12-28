@@ -61,10 +61,13 @@ protected:
     struct Walker {JPH::BodyID body;glm::vec3 feet{},goal{};float height{};bool moving{};};
     std::vector<Walker> walkers;
 };
+struct Fracture;
 struct Access {
     static Scene& scene(World&);
     static void reserveForOwner(World&,Id,Tenant&); // Route impacts and exclude the body from World::take.
     static void transfer(World&,const Impact&,Id striker,Id released);
+    static void fracture(World&,const Fracture&);
+    static bool restrained(const World&,Id);
     static const JPH::Shape* shape(const Shape&);
     static JPH::BodyID body(Id id){return JPH::BodyID(uint32_t(id));}
 };

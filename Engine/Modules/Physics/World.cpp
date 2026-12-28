@@ -1,4 +1,5 @@
 #include "Modules/Physics/Scene.hpp"
+#include "Modules/Physics/Telemetry.hpp"
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -113,7 +114,8 @@ struct World::Impl final : Scene,JPH::ContactListener {
         unsigned joints{};
         Tenant* owner{};
         uint64_t lastImpact{};
-        bool held{},multiple{};
+        uint32_t factors{};
+        bool held{},answered{};
         Pose goal;float force{};
     };
     struct Link {
@@ -149,6 +151,8 @@ struct World::Impl final : Scene,JPH::ContactListener {
     std::vector<uint32_t> touched,stirring; // Told of in this update, and moved in the last one.
     std::vector<BodyID> before;
     Stats stats;
+    bool stepFull{};
+    std::unique_ptr<detail::Telemetry> trace;
     double accumulator{};
     uint64_t count{1},updates{};
     unsigned bodies{};
@@ -158,7 +162,10 @@ struct World::Impl final : Scene,JPH::ContactListener {
         const int cores=int(std::max(1u,std::thread::hardware_concurrency()));
         options.threads=o.threads<0?std::min(cores/4,4):std::min(o.threads,cores);
         if(options.threads)pool=std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs,JPH::cMaxPhysicsBarriers,options.threads);
-        system.Init(o.bodies,0,o.bodies*2,o.bodies,layers,layers,layers);
+        // A compound can create many contacts with one other body. A small
+        // body budget for debris must not also starve the contact solver.
+        const auto capacity=std::max(256u,o.bodies);
+        system.Init(o.bodies,0,capacity*2,capacity,layers,layers,layers);
         auto settings=system.GetPhysicsSettings();
         settings.mPenetrationSlop=.005f; // A can must not sink into the floor by a third of itself.
         system.SetPhysicsSettings(settings);
@@ -229,6 +236,18 @@ struct World::Impl final : Scene,JPH::ContactListener {
         placed.push_back(id.GetIndex());
         ++bodies;
         return Id(id.GetIndexAndSequenceNumber());
+    }
+    void push(Id id,glm::vec3 impulse,const glm::vec3* point){
+        auto& s=at(id);
+        if(s.about.motion!=Motion::Free)return;
+        auto& api=system.GetBodyInterface();
+        const auto* body=trace?system.GetBodyLockInterfaceNoLock().TryGetBody(s.body):nullptr;
+        const float before=body?detail::kinetic(*body):0;
+        s.factors|=ExternalImpulse;
+        if(point)api.AddImpulse(s.body,j(impulse),j(*point));
+        else api.AddImpulse(s.body,j(impulse));
+        if(body)trace->impulse(id,point?*point:g(body->GetCenterOfMassPosition()),impulse,
+                              double(detail::kinetic(*body))-before);
     }
     void remove(Id id){
         auto& s=at(id);
@@ -425,12 +444,19 @@ struct World::Impl final : Scene,JPH::ContactListener {
         const auto arm=JPH::Vec3(point-body.GetCenterOfMassPosition()).Cross(normal);
         return body.GetMotionProperties()->GetInverseMass()+arm.Dot(body.GetInverseInertia().Multiply3x3(arm));
     }
-    static float energy(const JPH::Body& body){
-        const auto& p=*body.GetMotionProperties();
-        const auto w=(body.GetRotation()*p.GetInertiaRotation()).Conjugated()*body.GetAngularVelocity();
-        const auto inv=p.GetInverseInertiaDiagonal();
-        if(inv.ReduceMin()<=0||p.GetInverseMass()<=0)return -1;
-        return .5f*(body.GetLinearVelocity().LengthSq()/p.GetInverseMass()+w.Dot(w/inv));
+    // Record the constraints while they still exist: breaking a wall can
+    // remove its hinges before the owner asks us to reconcile the impact.
+    // Called under listening. The union is independent of callback order.
+    void touch(Slot* s,const JPH::Body& other,bool friction){
+        if(!s||s->about.motion!=Motion::Free)return;
+        if(s->lastImpact!=count-1){
+            s->lastImpact=count-1;s->factors=0;s->answered=false;
+            if(s->joints)s->factors|=JointConstraint;
+            if(s->held)s->factors|=HeldControl;
+            if(s->about.role==Role::Limb)s->factors|=LimbControl;
+        }else s->factors|=OtherContact;
+        if(other.IsKinematic())s->factors|=DrivenControl;
+        if(friction)s->factors|=ContactFriction;
     }
 
     // Called from worker threads. Jolt can create a manifold up to 2 cm
@@ -441,40 +467,69 @@ struct World::Impl final : Scene,JPH::ContactListener {
         if((a.GetObjectLayer()==layer::walker||b.GetObjectLayer()==layer::walker)&&m.mPenetrationDepth>.07f)settings.mIsSensor=true;
         if(settings.mIsSensor)return;
         const JPH::SubShapeIDPair pair(a.GetID(),m.mSubShapeID1,b.GetID(),m.mSubShapeID2);
-        if(persisted&&!std::binary_search(approaching.begin(),approaching.end(),pair))return;
+        const bool quiet=persisted&&!std::binary_search(approaching.begin(),approaching.end(),pair);
+        const bool track=trace||!tenants.empty();
+        const auto note=[&](Slot* sa,Slot* sb){
+            touch(sa,b,settings.mCombinedFriction>0);
+            touch(sb,a,settings.mCombinedFriction>0);
+        };
+        if(quiet&&!track)return;
+        const bool supported=m.mPenetrationDepth>=-system.GetPhysicsSettings().mPenetrationSlop;
+        if(quiet&&supported&&!trace){
+            // A rolling/sliding or resting contact can still change what
+            // the solver does to a striker. It is not another new blow.
+            const std::lock_guard lock(listening);
+            note(find(a.GetID()),find(b.GetID()));
+            return;
+        }
         JPH::Vec3 point=JPH::Vec3::sZero();
         for(auto p:m.mRelativeContactPointsOn1)point+=p;
         const auto where=m.mBaseOffset+point/float(std::max<JPH::uint>(1,JPH::uint(m.mRelativeContactPointsOn1.size())));
         const auto n=m.mWorldSpaceNormal;
         const float va=a.GetPointVelocity(where).Dot(n),vb=-b.GetPointVelocity(where).Dot(n);
         const float speed=va+vb;
-        if(m.mPenetrationDepth+std::max(0.f,speed)*float(options.step)<-1e-5f){
+        if(!(quiet&&supported)&&m.mPenetrationDepth+std::max(0.f,speed)*float(options.step)<-1e-5f){
+            if(quiet)return;
             const std::lock_guard lock(listening);
             nextApproaching.push_back(pair);
             return;
         }
-        if(speed<options.faint)return;
+        const bool report=!quiet&&speed>=options.faint;
+        if(!report&&!trace){
+            if(track){
+                const std::lock_guard lock(listening);
+                note(find(a.GetID()),find(b.GetID()));
+            }
+            return;
+        }
         const float ease=give(a,where,n)+give(b,where,n);
         Blow blow{a.GetID().GetIndexAndSequenceNumber(),b.GetID().GetIndexAndSequenceNumber(),{}};
         auto& c=blow.contact;
-        const auto* sa=find(a.GetID());
-        const auto* sb=find(b.GetID());
+        auto* sa=find(a.GetID());
+        auto* sb=find(b.GetID());
         if(sa){c.a=Id(blow.a);c.kindA=sa->about.material.kind;}
         if(sb){c.b=Id(blow.b);c.kindB=sb->about.material.kind;}
         if(a.GetObjectLayer()==layer::solid)c.incoming=va;
         if(b.GetObjectLayer()==layer::solid)c.incoming=vb;
         if(sa&&sb){
-            if(sa->owner&&a.IsStatic()&&b.IsDynamic())c.energy=energy(b);
-            if(sb->owner&&b.IsStatic()&&a.IsDynamic())c.energy=energy(a);
+            if(sa->owner&&a.IsStatic()&&b.IsDynamic())c.energy=detail::kinetic(b);
+            if(sb->owner&&b.IsStatic()&&a.IsDynamic())c.energy=detail::kinetic(a);
         }
         if(a.GetObjectLayer()==layer::walker)c.kindA=Flesh;
         if(b.GetObjectLayer()==layer::walker)c.kindB=Flesh;
         c.tagA=a.GetUserData();c.tagB=b.GetUserData();
         c.point=g(where);c.normal=g(n);c.speed=speed;
         const float bounce=speed>system.GetPhysicsSettings().mMinVelocityForRestitution?settings.mCombinedRestitution:0;
-        c.impulse=ease>0?(1+bounce)*speed/ease:0;
+        c.impulse=ease>0?(1+bounce)*std::max(speed,0.f)/ease:0;
         const std::lock_guard lock(listening);
-        blows.push_back(blow);
+        if(track)note(sa,sb);
+        if(report)blows.push_back(blow);
+        if(trace){
+            auto& t=trace->pairs.emplace_back(blow.a,blow.b,StepContact{}).contact;
+            static_cast<Contact&>(t)=c;
+            t.beforeA=g(a.GetPointVelocity(where));t.beforeB=g(b.GetPointVelocity(where));
+            t.reported=report;
+        }
     }
     void OnContactAdded(const JPH::Body& a,const JPH::Body& b,const JPH::ContactManifold& m,JPH::ContactSettings& s) override {
         contact(a,b,m,s,false);
@@ -532,13 +587,13 @@ struct World::Impl final : Scene,JPH::ContactListener {
         if(!s||s->moved==count)return;
         s->moved=count;
         s->from=s->now;
-        JPH::RVec3 p;JPH::Quat q;
-        system.GetBodyInterface().GetPositionAndRotation(id,p,q);
-        s->now={g(p),g(q)};
+        // The solver workers have finished. Read the pose and velocities
+        // directly under the same single-threaded ownership as the damping.
+        auto* b=system.GetBodyLockInterfaceNoLock().TryGetBody(id);
+        s->now={g(b->GetPosition()),g(b->GetRotation())};
         // Nothing rolls for ever on a real floor.
         if(s->about.motion==Motion::Free&&s->about.role!=Role::Leaf&&!s->held){
-            const auto& locks=system.GetBodyLockInterfaceNoLock();
-            if(auto* b=locks.TryGetBody(id);b&&b->IsActive()&&b->GetLinearVelocity().LengthSq()<.16f){
+            if(b->IsActive()&&b->GetLinearVelocity().LengthSq()<.16f){
                 const float keep=1-2*float(options.step);
                 b->SetLinearVelocity(b->GetLinearVelocity()*keep);
                 b->SetAngularVelocity(b->GetAngularVelocity()*keep);
@@ -548,12 +603,17 @@ struct World::Impl final : Scene,JPH::ContactListener {
     }
     void step(int left){
         const float h=float(options.step);
+        stepFull=false;
+        if(trace)trace->begin(count,*this,slots);
         steer(h,left);
+        if(trace)trace->steered(*this,h);
         ++count;
         const auto awake=system.GetNumActiveBodies(JPH::EBodyType::RigidBody);
         if(!awake){
             approaching.clear();
+            if(trace)trace->solved(*this,slots,links);
             for(auto* t:tenants)t->after(h,count-1);
+            if(trace)trace->finish(*this,slots);
             return;
         }
         const size_t first=blows.size();
@@ -561,7 +621,11 @@ struct World::Impl final : Scene,JPH::ContactListener {
         before.assign(active,active+awake);
         JPH::JobSystem* jobs=&alone;
         if(pool&&awake>=options.together)jobs=pool.get();
-        if(system.Update(h,1,&temp,jobs)!=JPH::EPhysicsUpdateError::None)stats.full=true;
+        if(system.Update(h,1,&temp,jobs)!=JPH::EPhysicsUpdateError::None){
+            stepFull=stats.full=true;
+            if(trace)trace->current->full=true;
+        }
+        if(trace)trace->solved(*this,slots,links);
         approaching.swap(nextApproaching);
         nextApproaching.clear();
         std::sort(approaching.begin(),approaching.end());
@@ -576,9 +640,11 @@ struct World::Impl final : Scene,JPH::ContactListener {
                 t->impacts.clear();
             }
         }
+        if(trace)trace->finish(*this,slots);
     }
     void update(double seconds){
         ++updates;
+        if(trace)trace->steps.clear();
         for(auto* t:tenants)t->begin();
         blows.clear();contacts.clear();gave.clear();stops.clear();touched.clear();
         accumulator+=std::max(0.,seconds);
@@ -595,8 +661,9 @@ struct World::Impl final : Scene,JPH::ContactListener {
         if(steps){
             for(auto& d:drives)d.there=true;
             // Whoever moved before is told of once more: it has come to rest now.
-            auto still=std::exchange(stirring,touched);
-            for(auto i:still)if(slots[i].listed!=updates){slots[i].listed=updates;touched.push_back(i);}
+            const auto active=touched.size();
+            for(auto i:stirring)if(slots[i].listed!=updates){slots[i].listed=updates;touched.push_back(i);}
+            stirring.assign(touched.begin(),touched.begin()+active);
             moved.clear();
         }
         for(auto i:placed)if(!slots[i].body.IsInvalid()&&slots[i].listed!=updates){slots[i].listed=updates;touched.push_back(i);}
@@ -614,17 +681,18 @@ struct World::Impl final : Scene,JPH::ContactListener {
     // both within a fixed step and, for World::contacts(), across the frame.
     Tenant* recipient(Id id){
         auto* s=find(Access::body(id));
-        if(!s)return nullptr;
-        s->multiple=s->lastImpact==count;
-        s->lastImpact=count;
-        return s->owner;
+        return s?s->owner:nullptr;
     }
     void collect(size_t first,bool dispatch,bool publish){
         const auto key=[](const Blow& b){
             const auto& c=b.contact;
             return std::tuple(b.a,b.b,-c.impulse,-c.speed,c.point.x,c.point.y,c.point.z,c.normal.x,c.normal.y,c.normal.z);
         };
-        std::ranges::sort(std::span(blows).subspan(first),{},key);
+        std::ranges::sort(std::span(blows).subspan(first),[&](const Blow& x,const Blow& y){
+            if(x.a!=y.a)return x.a<y.a;
+            if(x.b!=y.b)return x.b<y.b;
+            return key(x)<key(y);
+        });
         for(size_t i=first;i<blows.size();++i){
             if(i!=first&&blows[i].a==blows[i-1].a&&blows[i].b==blows[i-1].b)continue;
             const auto& c=blows[i].contact;
@@ -681,6 +749,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
         }
         for(auto& w:walkers){w.feet+=by;w.goal+=by;}
         for(auto& d:drives)d.to.position+=by;
+        if(trace)for(auto& p:trace->pending)p.point+=by;
         for(auto* t:tenants)t->shift(by);
     }
     Hit cast(glm::vec3 from,glm::vec3 to,float radius,uint32_t seen,Id except) const {
@@ -813,10 +882,17 @@ void World::setVelocity(Id id,glm::vec3 v,glm::vec3 w){
     }
 }
 void Access::reserveForOwner(World& w,Id id,Tenant& owner){w.impl->at(id).owner=&owner;}
+bool Access::restrained(const World& w,Id id){
+    const auto& s=w.impl->at(id);
+    return s.held||s.joints||s.about.motion!=Motion::Free;
+}
+void Access::fracture(World& w,const Fracture& f){
+    if(auto* trace=w.impl->trace.get())trace->fracture(f);
+}
 // The solver hit a fixed wall. Replace that normal response with a contact
 // against the newly freed mass. Tangential friction stays with the wall.
 void Access::transfer(World& w,const Impact& c,Id striker,Id released){
-    const auto* s=w.impl->find(body(striker));
+    auto* s=w.impl->find(body(striker));
     if(!s||s->about.motion!=Motion::Free||!(c.impulse>0))return;
     const auto& locks=w.impl->system.GetBodyLockInterfaceNoLock();
     const auto& a=*locks.TryGetBody(s->body);
@@ -826,11 +902,14 @@ void Access::transfer(World& w,const Impact& c,Id striker,Id released){
     if(ka<=0||kb<=0)return;
     const float u=a.GetPointVelocity(point).Dot(n),v=b.GetPointVelocity(point).Dot(n);
     float undo=0;
-    if(c.energy>=0&&!s->multiple&&!s->joints&&!s->held&&s->about.role!=Role::Limb){
+    uint32_t factors=s->factors;
+    if(c.energy<0||s->answered||w.impl->stepFull||s->lastImpact!=w.impl->count-1)factors|=Unresolved;
+    s->answered=true;
+    if(!(factors&(OtherContact|JointConstraint|HeldControl|DrivenControl|LimbControl|ExternalImpulse|Unresolved))){
         // A partial stop or rebound may already have happened. Only replace
         // the speed actually lost. Cap the work u*J + ka*J*J/2 by the loss
         // of kinetic energy, even for a spinning, off-centre striker.
-        const float loss=std::max(0.f,c.energy-World::Impl::energy(a));
+        const float loss=std::max(0.f,c.energy-detail::kinetic(a));
         const float restored=std::min(c.speed,std::sqrt(u*u+2*ka*loss));
         undo=std::clamp((restored-u)/ka,0.f,c.impulse);
     }
@@ -839,16 +918,24 @@ void Access::transfer(World& w,const Impact& c,Id striker,Id released){
     const float closing=std::max(0.f,u+ka*undo-v);
     const float rebound=std::clamp(-u,0.f,closing);
     const float impulse=(closing+rebound)/(ka+kb);
-    if(undo!=impulse)w.push(striker,g(n)*(undo-impulse),c.point);
-    if(impulse>0)w.push(released,g(n)*impulse,c.point);
+    auto& api=w.impl->system.GetBodyInterface();
+    const auto oldVelocity=g(b.GetLinearVelocity());
+    const float oldEnergy=w.impl->trace?detail::kinetic(b):0;
+    if(undo!=impulse)api.AddImpulse(s->body,n*(undo-impulse),point);
+    if(impulse>0)api.AddImpulse(body(released),n*impulse,point);
+    if(auto* t=w.impl->trace.get()){
+        StepCorrection response{striker,released,c.point,g(n),c.impulse,undo,impulse};
+        response.factors=factors;
+        t->correction(response,a,b,oldVelocity,oldEnergy);
+    }
 }
 void World::push(Id id,glm::vec3 impulse){
     need(finite(impulse),"Invalid impulse");
-    if(auto& s=impl->at(id);s.about.motion==Motion::Free)impl->system.GetBodyInterface().AddImpulse(s.body,j(impulse));
+    impl->push(id,impulse,nullptr);
 }
 void World::push(Id id,glm::vec3 impulse,glm::vec3 at){
     need(finite(impulse)&&finite(at),"Invalid impulse");
-    if(auto& s=impl->at(id);s.about.motion==Motion::Free)impl->system.GetBodyInterface().AddImpulse(s.body,j(impulse),j(at));
+    impl->push(id,impulse,&at);
 }
 void World::hold(Id id,const Pose& p,float force){
     auto& s=impl->at(id);
@@ -889,6 +976,14 @@ std::vector<Id> World::around(glm::vec3 centre,float radius) const {return impl-
 void World::update(double seconds){impl->update(seconds);}
 float World::ahead() const {return float(impl->accumulator/impl->options.step);}
 const Stats& World::stats() const {return impl->stats;}
+void World::setTracing(bool on){
+    if(on&&!impl->trace)impl->trace=std::make_unique<detail::Telemetry>();
+    if(!on)impl->trace.reset();
+}
+std::span<const StepTrace> World::traces() const {
+    if(!impl->trace)return {};
+    return impl->trace->steps;
+}
 std::span<const Contact> World::contacts() const {return impl->contacts;}
 std::span<const Joint> World::gave() const {return impl->gave;}
 std::span<const Stop> World::stops() const {return impl->stops;}

@@ -284,6 +284,194 @@ void joined(){
 }
 // Measure the whole update (including frame contact publication) when a
 // pile of loose props hits the ground in a district of idle partitions.
+
+void fatigue(){
+    WallSpec spec;
+    for(auto material:{WallMaterial::Classic,WallMaterial::Brick,WallMaterial::Wood}){
+        spec.preset(material);
+        World w({.threads=0});
+        BreakableWall wall(w,spec);
+        auto strike=[&](unsigned serial,float impulse){
+            check(wall.hit(serial,wall.centre(20),{0,0,impulse}),"fatigue hit");
+            w.update(dt);
+        };
+        for(unsigned i=1;i<=60;++i)strike(i,15);
+        check(wall.save().damage.empty()&&!wall.groups(),"subthreshold fatigue");
+        strike(61,80);
+        if(material==WallMaterial::Wood){
+            check(wall.groups()==1,"wood preset threshold");
+            continue;
+        }
+        strike(62,80);
+        if(material==WallMaterial::Classic){
+            for(unsigned i=63;i<80;++i)strike(i,80);
+            check(!wall.groups()&&wall.save().damage.empty(),"changed classic behaviour");
+            continue;
+        }
+        const auto saved=wall.save();
+        check(saved.damage.size()==4&&saved.broken.empty()&&saved.damage.front().second>.65f,
+              "wrong subcritical response");
+        World copy({.threads=0});
+        BreakableWall resumed(copy,spec,saved);
+        resumed.hit(63,resumed.centre(20),{0,0,80});
+        copy.update(dt);
+        strike(63,80);
+        check(wall.groups()==1&&wall.save().damage.empty()&&wall.save().broken==resumed.save().broken&&
+              w.get(wall.groupBody(0)).velocity==copy.get(resumed.groupBody(0)).velocity,"lost accumulated damage");
+    }
+    // A massive load resting on top creates large support impulses every step.
+    // It is not an impact, even when the world reports slow contacts.
+    World w({.threads=0,.faint=0});
+    spec.preset(WallMaterial::Brick);
+    BreakableWall wall(w,spec);
+    w.add({.shape=Shape::box({.2f,.2f,.2f}),.mass=1200,.position={.25f,3.2f,0}});
+    for(int i=0;i<180;++i)w.update(dt);
+    check(wall.save().damage.empty()&&!wall.groups(),"resting load cracked wall");
+}
+
+WallSpec panel(){
+    WallSpec s;
+    s.columns=2;s.rows=2;s.size={1,1,.15f};
+    s.secondary=true;
+    return s;
+}
+WallState airborne(){
+    WallState state;
+    state.broken={4,5};
+    state.debris={{{0,1,2,3},{{0,2,0},glm::angleAxis(.43f,glm::normalize(glm::vec3(1,-2,4)))},
+                   {1,2,3},{.7f,-2,.3f},false}};
+    return state;
+}
+struct Totals {
+    double mass{},energy{};
+    glm::dvec3 momentum{},angular{};
+};
+// Integrate each cuboid independently, including its spin about its own centre.
+Totals measure(World& w,BreakableWall& wall){
+    Totals t;
+    using glm::dvec3;
+    auto d=dvec3(wall.spec().debrisSize());
+    for(const auto& piece:wall.pieces(false)){
+        auto b=w.get(piece.body);
+        const auto cells=std::ranges::count(wall.pieces(false),piece.body,&WallPiece::body);
+        const double m=w.mass(piece.body)/double(cells);
+        const dvec3 spin=b.spin,p=piece.pose.position;
+        const dvec3 v=dvec3(b.velocity)+glm::cross(spin,p-dvec3(b.position));
+        const auto r=glm::dmat3(glm::mat3_cast(piece.pose.rotation));
+        const dvec3 inertia=m/12.*(glm::dot(d,d)-d*d);
+        const dvec3 local=r*(inertia*(glm::transpose(r)*spin));
+        t.mass+=m;t.momentum+=m*v;
+        t.angular+=glm::cross(p,m*v)+local;
+        t.energy+=.5*(m*glm::dot(v,v)+glm::dot(local,spin));
+    }
+    return t;
+}
+void secondary(){
+    const Options quiet{.threads=0,.gravity={}};
+    World w(quiet),control(quiet);
+    BreakableWall wall(w,panel(),airborne()),uncut(control,panel(),airborne());
+    check(wall.separate(2,std::array<uint16_t,4>{0,1,2,3}),"seam selection");
+    w.update(dt);control.update(dt);
+    const auto a=measure(control,uncut),b=measure(w,wall);
+    check(wall.groups()==4&&wall.pending()==0&&wall.events().front().source==0,"secondary groups");
+    check(std::abs(a.mass-b.mass)<.001&&glm::distance(a.momentum,b.momentum)<.001&&
+          glm::distance(a.angular,b.angular)<.001&&std::abs(a.energy-b.energy)<.001,"split changed momentum or energy");
+    for(auto p:wall.pieces(false))
+        check(glm::distance(p.pose.position,uncut.pieces(false)[p.cell].pose.position)<1.e-5f,"split teleported cell");
+
+    World tight({.threads=0,.gravity={},.bodies=2});
+    BreakableWall queue(tight,panel(),airborne());
+    const auto dummy=tight.add({.shape=Shape::sphere(.2f),.motion=Motion::Fixed,.position={7,0,0}});
+    const auto id=queue.groupBody(0);
+    const std::array<uint16_t,2> line{0,3};
+    check(queue.separate(0,line)&&queue.separate(1,line),"cannot queue cut");
+    tight.update(dt);
+    check(queue.pending()==1&&queue.groupBody(0)==id&&queue.groups()==1&&
+          queue.events().front().deferred&&queue.save().broken.size()==2,"queue destroyed parent");
+    const auto saved=queue.save();
+    tight.remove(dummy);
+    World copy(quiet);
+    BreakableWall restored(copy,panel(),saved);
+    tight.update(dt);copy.update(dt);
+    check(queue.groups()==2&&!queue.pending()&&restored.groups()==2&&
+          queue.save().broken==restored.save().broken,"failed capacity retry");
+
+    World held(quiet);
+    BreakableWall carrying(held,panel(),airborne());
+    const auto picked=carrying.groupBody(0);
+    held.hold(picked,held.pose(picked),500);
+    carrying.separate(1,line);
+    held.update(dt);
+    check(carrying.pending()==1&&carrying.groupBody(0)==picked,"split held body");
+    held.drop(picked);
+    held.update(dt);
+    check(carrying.groups()==2&&!carrying.pending(),"held cut never resumed");
+
+    auto s=panel();
+    s.splitsPerStep=1;
+    WallState two;
+    two.broken={0,3,4,5};
+    two.debris={{{0,2},{{-.25f,2,0}}},{{1,3},{{.25f,2,0}}}};
+    for(int workers:{0,2,4}){
+        World stage({.threads=workers,.together=1});
+        BreakableWall batched(stage,s,two);
+        batched.separate(1,std::array<uint16_t,1>{2});
+        batched.separate(0,std::array<uint16_t,1>{1});
+        stage.update(dt);
+        check(batched.groups()==3&&batched.pending()==1&&batched.events().front().source==1&&
+              batched.events().back().deferred,"per-step split budget");
+        stage.update(dt);
+        check(batched.groups()==4&&batched.events().front().source==0&&!batched.pending(),"FIFO retry");
+    }
+    World fall({.threads=0});
+    ground(fall);
+    two=airborne();two.debris.front().pose={{0,2,0}};
+    two.debris.front().velocity={};two.debris.front().spin={};
+    BreakableWall dropped(fall,s,two);
+    for(int i=0;i<120&&dropped.groups()==1;++i)fall.update(dt);
+    check(dropped.groups()>1&&std::abs(total(fall,dropped)-135)<.01,"Jolt landing did not break panel");
+}
+
+void structure(){
+    World w({.threads=0});
+    WallSpec s;
+    s.members={{7001,MemberKind::Beam,{0,.55f,2},{3.8f,.22f,.44f},80,{0,7},{}},
+               {7002,MemberKind::Slab,{0,.75f,2},{3,.18f,1},90,{},{0}}};
+    BreakableWall wall(w,s);
+    const auto beam=wall.memberBody(0),slab=wall.memberBody(1);
+    wall.hit(1,wall.centre(20),{0,0,-160});w.update(dt);
+    check(wall.events().front().released.empty()&&w.get(beam).motion==Motion::Fixed,"partition dropped beam");
+    wall.hit(2,wall.centre(0),{0,0,-55});w.update(dt);
+    check(wall.anchors()==1&&w.get(beam).motion==Motion::Fixed,"single support failed");
+    wall.hit(3,wall.centre(7),{0,0,-55});w.update(dt);
+    check(wall.events().back().released==std::vector<uint64_t>{7001,7002}&&
+          w.get(beam).motion==Motion::Free&&w.get(slab).motion==Motion::Free,"chained release");
+    w.update(dt*3);w.shift({61,0,17});
+    const auto state=wall.save();
+    check(state.members[0].velocity.y<0&&state.members[0].pose.position.y<.55f,"released beam did not fall");
+    World copy({.threads=0});
+    BreakableWall restored(copy,wall.spec(),state);
+    const auto b=copy.get(restored.memberBody(1));
+    check(glm::distance(w.get(slab).position,b.position)<.0001f&&w.get(slab).velocity==b.velocity,"member restore");
+    s.members[0].parents={1};
+    try{BreakableWall invalid(w,s);check(false,"support cycle accepted");}catch(const std::invalid_argument&){}
+
+    // No floor or scripted hits. With the upper slab as the only other
+    // collider, the translating wall can break only on contact with it.
+    auto falling=panel();
+    falling.members={{777,MemberKind::Slab,{0,3.5f,0},{1.1f,.2f,.4f},240,{0,1},{}}};
+    auto saved=airborne();
+    saved.debris.front().pose={{0,2,0}};
+    saved.debris.front().velocity=saved.debris.front().spin={};
+    saved.members={{777,{{0,3.5f,0}},{0,-6,0},{},true,false}};
+    World crash({.threads=0});
+    BreakableWall target(crash,falling,saved);
+    for(int i=0;i<60&&target.groups()==1;++i)crash.update(dt);
+    check(target.groups()>1&&target.events().back().source==0&&
+          std::ranges::any_of(crash.contacts(),[](const Contact& c){return c.tagA==777||c.tagB==777;}),
+          "released structural slab did not trigger secondary damage");
+}
+
 void benchContacts(){
     using Clock=std::chrono::steady_clock;
     for(int many:{0,128,1024}){
@@ -351,6 +539,7 @@ int main(int argc,char** argv){
         for(int workers:{0,2})for(int batch:{1,4})
             check(shoot(workers,batch)==reference,"nondeterministic fracture events");
         approach();transfer();supports();simultaneous();oblique();capacity();separated();joined();resume();
+        fatigue();secondary();structure();
         std::puts("Fracture checks passed");
     }catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}
 }
