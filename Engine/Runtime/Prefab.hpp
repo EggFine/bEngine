@@ -29,6 +29,14 @@ struct Prefab {
     std::vector<scene::Entity> instantiate(scene::Registry&, AssetManager&, scene::Entity mount,
                                           const std::shared_ptr<physics::World>& = {}) const;
 };
+// Editor and headless playtests use identical box proxies. Asset references
+// are never resolved and all simulation state belongs to this preview.
+struct PrefabPreview {
+    std::shared_ptr<physics::World> world = std::make_shared<physics::World>();
+    scene::Registry scene;
+    std::vector<scene::Entity> nodes;
+    PrefabPreview(const Prefab&, AssetManager&);
+};
 void registerPrefabs(AssetManager&);
 // Owner must clear before the registry is destroyed or the instance discarded.
 class Instance {

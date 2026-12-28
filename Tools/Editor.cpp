@@ -27,29 +27,13 @@ struct Snapshot {
     Prefab model;
     int item=-1;
 };
-struct Preview {
-    std::shared_ptr<physics::World> world=std::make_shared<physics::World>();
-    scene::Registry scene;
-    std::vector<scene::Entity> nodes;
-    Preview(const Prefab& p,AssetManager& assets) {
-        physics::Body ground;
-        ground.motion=physics::Motion::Fixed;
-        ground.position.y=-.25f;
-        ground.shape=physics::Shape::box({100,.25,100});
-        world->add(ground);
-        // The editor draws the oriented collider or mesh bounds as a proxy.
-        auto layout=p;
-        for(auto& part:layout.parts) { part.mesh.clear(); part.sound.clear(); }
-        nodes=layout.instantiate(scene,assets,{},world);
-    }
-};
 struct Editor {
     SDL_Renderer* r;
     fs::path path;
     AssetManager assets;
     Snapshot doc;
     std::vector<Snapshot> undo,redo;
-    std::unique_ptr<Preview> preview;
+    std::unique_ptr<PrefabPreview> preview;
     Profiler profile;
     std::vector<glm::mat4> matrices;
     glm::vec2 center{},dragStart{},panStart{};
@@ -58,6 +42,7 @@ struct Editor {
     int slider=-1,scroll{};
     bool dragging{},panning{},iso{},grid=true,debug=true;
     std::string message="Ready",saved;
+    std::optional<std::string> disk;
 
     Editor(SDL_Renderer* renderer,fs::path file):r(renderer),path(std::move(file)) {
         if(fs::exists(path)) load();
@@ -109,20 +94,39 @@ struct Editor {
         doc.model.parts=std::move(kept);
         doc.item=int(doc.model.parts.size())-1;
     }
+    std::optional<std::string> readDisk() const {
+        if (!fs::exists(path)) return {};
+        return readFile(path,32u<<20);
+    }
     void save() {
+        if (readDisk()!=disk) throw std::runtime_error("File changed externally. Press O to reload.");
         auto text=doc.model.text();
         writeFileReplacing(path,text);
+        disk=text;
         saved=std::move(text);
         message="Saved "+pathText(path.filename());
     }
-    void load() {
-        auto next=Prefab::parse(readFile(path,32u<<20));
+    void reload(std::string bytes) {
+        auto next=Prefab::parse(bytes);
+        disk=std::move(bytes);
         if (!doc.model.materials.empty()) mark();
         doc.model=std::move(next);
         saved=doc.model.text();
         doc.item=doc.model.parts.empty()?-1:0;
         scroll=0;
         message="Loaded "+pathText(path.filename());
+    }
+    void load() { reload(readFile(path,32u<<20)); }
+    void watch() {
+        if (preview || dragging || panning || slider>=0) return;
+        auto bytes=readDisk();
+        if (bytes==disk) return;
+        if (!bytes) { message="File removed externally";return; }
+        if (doc.model.text()!=saved) {
+            message="File changed externally. Press O to reload.";
+            return;
+        }
+        reload(std::move(*bytes));
     }
     void layout() {
         matrices.clear();
@@ -136,7 +140,7 @@ struct Editor {
         cancel();
         if(k==SDLK_SPACE) {
             if (preview) preview.reset();
-            else preview=std::make_unique<Preview>(doc.model,assets);
+            else preview=std::make_unique<PrefabPreview>(doc.model,assets);
             return;
         }
         if(k==SDLK_F3) {debug=!debug;return;}
@@ -397,7 +401,20 @@ int run(int argc,char** argv) {
         if(e.surface().color.r>.02f) throw std::runtime_error("Editor slider");
         e.key(SDLK_S);e.key(SDLK_DELETE);e.key(SDLK_Z);
         if(e.doc.model.text()!=e.saved) throw std::runtime_error("Editor undo");
-        e.key(SDLK_Y);e.key(SDLK_O);fs::remove(temp);
+        e.key(SDLK_Y);e.key(SDLK_O);
+        auto external=e.doc.model;
+        external.parts.front().name="External";
+        writeFileReplacing(temp,external.text());
+        e.watch();
+        if (e.part().name!="External") throw std::runtime_error("Editor external refresh");
+        e.key(SDLK_D);
+        writeFileReplacing(temp,external.text()+"\n");
+        e.watch();
+        bool blocked=false;
+        try { e.save(); } catch (const std::runtime_error&) { blocked=true; }
+        if (!blocked || e.doc.model.parts.size()!=external.parts.size()+1 ||
+            readFile(temp,32u<<20)!=external.text()+"\n") throw std::runtime_error("Editor external conflict");
+        e.key(SDLK_O);fs::remove(temp);
         if(e.doc.model.text()!=e.saved || e.part().body!=2) throw std::runtime_error("Editor load");
         e.key(SDLK_TAB);e.key(SDLK_SPACE);
         for (int i=0;i<60;++i) scene::simulate(e.preview->scene,*e.preview->world,1./60);
@@ -412,7 +429,7 @@ int run(int argc,char** argv) {
         if(e.doc.model.text()!=e.saved) throw std::runtime_error("Editor play leaked into file");
         return 0;
     }
-    auto last=Clock::now();
+    auto last=Clock::now(),nextWatch=last;
     for(;;) {
         auto now=Clock::now();
         auto dt=std::chrono::duration<double>(now-last).count();last=now;
@@ -430,6 +447,10 @@ int run(int argc,char** argv) {
                 else e.zoom=std::clamp(e.zoom+ev.wheel.y*6.f,16.f,196.f);
             }
         } catch(const std::exception& err){ e.message=err.what(); }
+        if (now>=nextWatch) {
+            nextWatch=now+std::chrono::milliseconds(500);
+            try { e.watch(); } catch (const std::exception& err) { e.message=err.what(); }
+        }
         if(e.preview) scene::simulate(e.preview->scene,*e.preview->world,std::min(dt,.05));
         e.draw();SDL_RenderPresent(r);SDL_Delay(12);
     }

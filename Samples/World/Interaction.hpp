@@ -2,7 +2,7 @@
 #include "Audio/Impact.hpp"
 #include "Audio/Output.hpp"
 #include "Runtime/Actors.hpp"
-#include "Runtime/Logic.hpp"
+#include "Runtime/Playtest.hpp"
 #include <SDL3/SDL.h>
 
 namespace {
@@ -52,13 +52,7 @@ struct Interaction {
             }
         }
         auto sounds=t.events();
-        for(auto& e:sounds) {
-            const char* action=e.action==Action::Take?"take":e.action==Action::Break?"break":"use";
-            for(auto& signal:logic.dispatch(action,1)) {
-                if(signal.name=="investigate") e.audible*=1+float(std::clamp(signal.value,0.,2.));
-            }
-        }
-        logic.dispatch("tick",-dt*.05);
+        dispatchInteractions(logic,sounds,dt);
         if (sound && sound->available()) {
             mixer.listener({{eye.x,eye.y,eye.z},{},{forward.x,forward.y,forward.z}});
             for (auto& e:sounds) {

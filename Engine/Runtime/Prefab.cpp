@@ -79,6 +79,17 @@ Prefab Prefab::parse(std::string_view bytes) {
     result.validate();
     return result;
 }
+PrefabPreview::PrefabPreview(const Prefab& p,AssetManager& assets) {
+    physics::Body ground;
+    ground.motion=physics::Motion::Fixed;
+    ground.position.y=-.25f;
+    ground.shape=physics::Shape::box({100,.25,100});
+    world->add(ground);
+    // The editor draws the oriented collider or mesh bounds as a proxy.
+    auto layout=p;
+    for(auto& part:layout.parts) { part.mesh.clear(); part.sound.clear(); }
+    nodes=layout.instantiate(scene,assets,{},world);
+}
 void registerPrefabs(AssetManager& manager) {
     manager.loader<Prefab>([](const AssetSource& src) {
         const auto raw=src.read();
