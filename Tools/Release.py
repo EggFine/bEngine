@@ -73,6 +73,29 @@ def smoke(folder, gpu):
                       ("bEngineBenchmark", ["--quick"]),
                       ("bEngineServer", ["--compact", "--port", "0", "--ticks", "3"])):
         subprocess.run([tool(folder, app), *args], cwd=folder, env=env, check=True, timeout=120)
+    server = tool(folder, "bEngineMCP")
+    if server.exists():
+        def request(index, method, **params):
+            msg = {"jsonrpc": "2.0", "method": method, "params": params}
+            if index:
+                msg["id"] = index
+            return json.dumps(msg) + "\n"
+
+        messages = (request(1, "initialize", protocolVersion="2025-11-25", capabilities={},
+                            clientInfo={"name": "release", "version": "1"})
+                    + request(None, "notifications/initialized")
+                    + request(2, "prompts/list")
+                    + request(3, "tools/call", name="scene_preview", arguments={"path": "Lantern.beprefab"}))
+        response = subprocess.run([server, "--project", folder / "Assets", "--read-only"],
+                                  input=messages, stdout=subprocess.PIPE, check=True, timeout=30, encoding="utf-8")
+        init, skills, preview = [json.loads(line)["result"] for line in response.stdout.splitlines()]
+        if (init["serverInfo"]["name"] != "bengine" or preview["isError"] or
+                preview["content"][1]["mimeType"] != "image/png" or len(skills["prompts"]) != 3):
+            raise ValueError("Installed MCP server failed its smoke test")
+        for skill in skills["prompts"]:
+            if not (folder / ".agents/skills" / skill["name"] / "SKILL.md").is_file():
+                raise ValueError("Missing installed skill")
+        print("Verified the installed MCP server, skills and preview")
     if gpu:
         subprocess.run([tool(folder, "bEngineWorldSandbox"), "--smoke-test"],
                        cwd=folder, check=True, timeout=150)
@@ -84,7 +107,7 @@ def main():
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--assets", type=Path, help="Cook a game directory into Content.bepack")
     parser.add_argument("--pcm", action="store_true", help="Pre-decode packed sound effects")
-    parser.add_argument("--smoke", action="store_true", help="Run the installed editor, benchmark and server")
+    parser.add_argument("--smoke", action="store_true", help="Run the installed editor, benchmark, server and optional MCP tools")
     parser.add_argument("--gpu", action="store_true", help="Also run the installed Vulkan town")
     parser.add_argument("--verify", type=Path, help="Check a ZIP without extracting it")
     args = parser.parse_args()

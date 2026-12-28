@@ -1,3 +1,10 @@
+if(TARGET bEngineMCP)
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME engine.mcp COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/MCP.py"
+             $<TARGET_FILE:bEngineMCP> "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(engine.mcp PROPERTIES LABELS town TIMEOUT 150)
+endif()
+
 if(TARGET bEngineServer)
     add_executable(bEngineSessionTests Session.cpp)
     target_link_libraries(bEngineSessionTests PRIVATE bEngine::Session)
