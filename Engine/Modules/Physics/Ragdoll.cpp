@@ -250,6 +250,7 @@ struct Ragdoll::Impl final : Tenant {
                     b.spin=turning(p.now.rotation*glm::conjugate(old.rotation))/seconds;
                 }
                 p.id=world.add(b);p.body=Access::body(p.id);
+                Access::reserveForOwner(world,p.id,*this);
                 auto& api=scene.system.GetBodyInterface();
                 api.SetCollisionGroup(p.body,JPH::CollisionGroup(about.kin,0x80000000u|parts[0].body.GetIndex(),JPH::uint32(i)));
                 api.SetMaxLinearVelocity(p.body,MaxSpeed);api.SetMaxAngularVelocity(p.body,MaxSpin);
@@ -507,16 +508,21 @@ struct Ragdoll::Impl final : Tenant {
             }else b.SetLinearVelocityClamped(b.GetLinearVelocity()*.7f+j(glm::normalize(from-to)*1.1f));
         }
     }
-    void after(float h,uint64_t step,std::span<const Contact> contacts) override {
-        if(!loose&&rising.empty()&&knockdown>0){
-            for(const auto& c:contacts){
+    void after(float h,uint64_t step) override {
+        if(!loose&&knockdown>0){
+            const Impact* strongest=nullptr;
+            for(const auto& c:impacts){
+                // During a get-up the limbs also touch the floor and push
+                // against props. Count only the incoming solid's share.
                 if(c.impulse<knockdown)continue;
-                const auto hit=std::ranges::find_if(parts,[&](const Part& p){return p.id==c.a||p.id==c.b;});
-                if(hit==parts.end())continue;
+                if(!rising.empty()&&(c.incoming<=0||c.impulse*c.incoming<c.speed*knockdown))continue;
+                if(!strongest||c.impulse>strongest->impulse)strongest=&c;
+            }
+            if(strongest){
+                const auto hit=std::ranges::find_if(parts,[&](const Part& p){return p.id==strongest->a||p.id==strongest->b;});
                 // Jolt already transferred the impulse.
                 if(about.human)release(0,Human::slump(int(hit-parts.begin()),uint32_t(step)));
                 else release(0,{});
-                break;
             }
         }
         if(!loose)return;

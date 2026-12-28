@@ -5,6 +5,7 @@
 #include <map>
 #include <numeric>
 #include <stdexcept>
+#include <tuple>
 
 namespace be::physics {
 namespace {
@@ -99,7 +100,7 @@ struct BreakableWall::Impl final : Tenant {
     }
     Id add(const Body& b){
         const auto id=world.add(b);
-        Access::reserveForOwner(world,id);
+        Access::reserveForOwner(world,id,*this);
         return id;
     }
     void remove(Id id){if(id!=Id::None&&world.contains(id))world.remove(id);}
@@ -197,32 +198,46 @@ struct BreakableWall::Impl final : Tenant {
     }
     // A hit transmits its greatest load to bonds of the struck cell. Use
     // distance in cell widths so strength does not depend on the grid scale.
+    vec3 localPoint(const Impact& c) const {return glm::conjugate(spec.base.rotation)*(c.point-spec.base.position);}
     std::vector<float> loads() const {
         std::vector<float> stress(count);
-        for(const auto& hit:queued){
-            const float impulse=glm::length(hit.impulse);
+        const auto load=[&](vec3 point,float impulse){
             for(auto i:fixed.cells){
-                const auto delta=glm::vec2((centre(i)-hit.point)/unit);
+                const auto delta=glm::vec2((centre(i)-point)/unit);
                 stress[i]=std::max(stress[i],impulse/(1+4*glm::dot(delta,delta)));
             }
-        }
+        };
+        for(const auto& hit:queued)load(hit.point,glm::length(hit.impulse));
+        for(const auto& hit:impacts)load(localPoint(hit),hit.impulse);
         return stress;
     }
     bool fit(std::vector<Cells>& islands,bool remains,Fracture& result) const {
         // Account for level collision, walkers and the slot returned by the old wall.
         const size_t free=scene.system.GetMaxBodies()-scene.system.GetNumBodies();
         const size_t limit=std::min(free+size_t(!remains),size_t(spec.maxDebris)-debris.size());
-        while(islands.size()>limit){
-            if(islands.size()<2)return false;
-            std::ranges::sort(islands,{},[](const Cells& c){return std::pair(c.size(),c.front());});
-            if(islands[1].size()>4)return false;
-            auto& a=islands[0];
-            a.insert(a.end(),islands[1].begin(),islands[1].end());
-            std::ranges::sort(a);
-            islands.erase(islands.begin()+1);
+        if(islands.size()<=limit)return true;
+        if(!limit)return false;
+        // Only join neighbours across an original edge. A compound spanning
+        // intact masonry or an earlier hole would act like an invisible beam.
+        Cells owner(count,Foundation);
+        for(uint16_t i=0;i<islands.size();++i)for(auto cell:islands[i])owner[cell]=i;
+        for(size_t remaining=islands.size();remaining>limit;--remaining){
+            auto best=std::tuple(size_t(9),Foundation,Foundation);
+            for(const auto& bond:bonds){
+                if(bond.b==Foundation)continue;
+                const auto [a,b]=std::minmax(owner[bond.a],owner[bond.b]);
+                if(a==b||b==Foundation||islands[a].size()>4||islands[b].size()>4)continue;
+                best=std::min(best,std::tuple(islands[a].size()+islands[b].size(),a,b));
+            }
+            const auto [size,a,b]=best;
+            if(size>8)return false;
+            for(auto cell:islands[b])owner[cell]=a;
+            islands[a].insert(islands[a].end(),islands[b].begin(),islands[b].end());
+            std::ranges::sort(islands[a]);
+            islands[b].clear();
             ++result.merged;
         }
-        std::ranges::sort(islands,{},[](const Cells& c){return c.front();});
+        std::erase_if(islands,[](const Cells& c){return c.empty();});
         return true;
     }
     void split(Fracture& result,const std::vector<bool>& broken){
@@ -246,6 +261,7 @@ struct BreakableWall::Impl final : Tenant {
         }
         std::vector<Group> moving;
         std::vector<Body> bodies;
+        std::vector<Id> released(count,Id::None);
         for(const auto& c:islands){
             moving.push_back({c,average(c)});
             bodies.push_back(collider(moving.back(),false));
@@ -265,36 +281,35 @@ struct BreakableWall::Impl final : Tenant {
             if(!world.contains(fixed.body))fixed.body=add(previous);
             throw;
         }
+        const auto original=fixed.body;
         fixed=std::move(next);
         for(auto& g:moving){
-            for(auto i:g.cells)attached[i]=false;
+            for(auto i:g.cells){attached[i]=false;released[i]=g.body;}
             debris.push_back(std::move(g));
         }
         result.detached=std::move(islands);
-        // A simultaneous tap on masonry that stayed put cannot accelerate
-        // a distant fragment. Transfer each impulse only to the group it hit.
+        // First reconcile solver contacts, then apply explicit external
+        // impulses exactly once. Intact cells never kick distant fragments.
+        for(const auto& c:impacts){
+            const auto id=released[struck(localPoint(c))];
+            if(id!=Id::None)Access::transfer(world,c,c.a==original?c.b:c.a,id);
+        }
         for(const auto& hit:queued){
-            const auto cell=struck(hit.point);
-            for(size_t i=debris.size()-result.detached.size();i<debris.size();++i){
-                if(!std::ranges::binary_search(debris[i].cells,cell))continue;
-                world.push(debris[i].body,spec.base.rotation*hit.impulse,at(spec.base,hit.point));
-                break;
-            }
+            const auto id=released[struck(hit.point)];
+            if(id!=Id::None)world.push(id,spec.base.rotation*hit.impulse,at(spec.base,hit.point));
         }
     }
     void begin() override {events.clear();}
     void before(float,int) override {}
     void shift(vec3 by) override {spec.base.position+=by;}
-    void after(float,uint64_t step,std::span<const Contact> contacts) override {
-        if(fixed.body==Id::None)return;
-        const auto back=glm::conjugate(spec.base.rotation);
-        for(const auto& c:contacts){
-            if(c.a!=fixed.body&&c.b!=fixed.body)continue;
+    void after(float,uint64_t step) override {
+        if(fixed.body==Id::None||(queued.empty()&&impacts.empty()))return;
+        std::erase_if(impacts,[&](const Impact& c){
+            if(c.a!=fixed.body&&c.b!=fixed.body)return true;
             const auto other=c.a==fixed.body?c.b:c.a;
-            if(std::ranges::find(debris,other,&Group::body)!=debris.end())continue;
-            queued.push_back({0,back*(c.point-spec.base.position),back*c.normal*(c.a==fixed.body?-c.impulse:c.impulse)});
-        }
-        if(queued.empty())return;
+            return std::ranges::find(debris,other,&Group::body)!=debris.end();
+        });
+        if(queued.empty()&&impacts.empty())return;
         Fracture result;
         result.step=step;result.wall=spec.key;
         auto broken=cut;
@@ -336,6 +351,7 @@ Id BreakableWall::fixed() const{return impl->fixed.body;}
 unsigned BreakableWall::anchors() const{return impl->anchors();}
 unsigned BreakableWall::supported() const{return unsigned(impl->fixed.cells.size());}
 unsigned BreakableWall::groups() const{return unsigned(impl->debris.size());}
+Id BreakableWall::groupBody(unsigned i) const{return impl->debris.at(i).body;}
 std::vector<WallPiece> BreakableWall::pieces(bool interpolate) const {
     std::vector<WallPiece> out(impl->count);
     for(auto i:impl->fixed.cells)out[i]={i,fixed(),{centre(i),spec().base.rotation},true};

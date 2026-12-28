@@ -32,11 +32,18 @@ struct Layers final : JPH::BroadPhaseLayerInterface,JPH::ObjectVsBroadPhaseLayer
     const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer) const override{return "";}
 #endif
 };
+// Only the solver's clients need these pre-solve quantities. Public contacts
+// remain estimates against the shapes that existed at the start of the step.
+struct Impact : Contact {
+    float incoming{}; // Normal speed contributed by an incoming solid, for a limb.
+    float energy=-1;  // Kinetic energy of an isolated striker against a partition.
+};
 // Something made of bodies that has a say in every step of the world.
 struct Tenant {
+    std::vector<Impact> impacts; // Only pairs touching a body owned by this tenant.
     virtual void before(float h,int left)=0; // `left` counts the steps of the update still to go, this one included.
     virtual void begin() {}
-    virtual void after(float h,uint64_t step,std::span<const Contact>)=0;
+    virtual void after(float h,uint64_t step)=0;
     virtual void shift(glm::vec3 by)=0;      // The world has moved its origin.
 protected:
     ~Tenant()=default;
@@ -56,7 +63,8 @@ protected:
 };
 struct Access {
     static Scene& scene(World&);
-    static void reserveForOwner(World&,Id); // Exclude the body from World::take.
+    static void reserveForOwner(World&,Id,Tenant&); // Route impacts and exclude the body from World::take.
+    static void transfer(World&,const Impact&,Id striker,Id released);
     static const JPH::Shape* shape(const Shape&);
     static JPH::BodyID body(Id id){return JPH::BodyID(uint32_t(id));}
 };

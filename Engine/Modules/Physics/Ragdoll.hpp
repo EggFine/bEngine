@@ -87,7 +87,8 @@ public:
     const Anatomy& anatomy() const;
 
     void follow(std::span<const Pose>); // Where the animation has the limbs by the end of the next update.
-    // Opt in to falling on solid-body hits while following. Zero disables it.
+    // Opt in to falling on solid-body hits while following or getting up.
+    // During a get-up, only the incoming solid's share counts. Zero disables it.
     // Positive values are a minimum estimated contact impulse in Ns.
     void fallOnImpact(float minimum);
     // A blow in Ns at a point of the world. `daze` from 0 to 1 is how much of

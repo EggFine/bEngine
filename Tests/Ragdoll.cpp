@@ -385,6 +385,35 @@ void testGetUp(){
     for(int i=0;i<25;++i)w.update(frame);
     check(!doll.recovering()&&doll.released()&&doll.centre().y<0,"a collapsing floor interrupts getting up");
 }
+void testImpactDuringGetUp(){
+    const auto rig=person();
+    for(float threshold:{0.f,8.f,1000.f}){
+        World w({.threads=2,.together=1});
+        ground(w);
+        Ragdoll doll(w,rig,lying(*rig,{0,.135f,0}));
+        doll.fallOnImpact(threshold);
+        doll.release(0);
+        const auto target=standing({0,.01f,0});
+        check(doll.recover(target),"start an interruptible get-up");
+        for(int i=0;i<64;++i)w.update(frame);
+        check(doll.recovering(),"floor contact must not cause a second knockdown");
+        Poses p;
+        doll.pose(target,p);
+        const auto& chest=rig->limbs()[Human::Chest].shape;
+        const auto at=on(p[Human::Chest],.5f*(chest.low()+chest.high()));
+        Body ball;
+        ball.shape=Shape::sphere(.06f);ball.mass=3;
+        ball.position=at-glm::vec3(.8f,0,0);
+        ball.velocity.x=55;
+        const auto id=w.add(ball);
+        w.update(frame);
+        const bool hit=std::ranges::any_of(w.contacts(),[&](const Contact& c){
+            return (c.a==id||c.b==id)&&c.impulse>8;
+        });
+        check(hit,"projectile actually struck the rising body");
+        check(doll.released()==(threshold==8)&&doll.recovering()==(threshold!=8),"get-up respects the knockdown threshold",threshold);
+    }
+}
 void testMovingStance(){
     const auto rig=person();
     const auto flat=lying(*rig,{0,.135f,0});
@@ -588,7 +617,7 @@ int main(int argc,char** argv){
     if(argc>1&&std::string_view(argv[1])=="--bench-get-up"){benchGetUp();return 0;}
     if(argc>1&&std::string_view(argv[1])=="--bench"){bench();return 0;}
     if(argc>2&&std::string_view(argv[1])=="--trace")trace=open(argv[2]);
-    testFalls();testMany();testBlows();testRecovery();testGetUp();testMovingStance();testPacked();testHeap();
+    testFalls();testMany();testBlows();testRecovery();testGetUp();testImpactDuringGetUp();testMovingStance();testPacked();testHeap();
     if(trace)std::fclose(trace);
     std::printf("%s\n",fails?"FAILED":"All ragdoll tests passed");
     return fails!=0;

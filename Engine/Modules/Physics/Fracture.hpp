@@ -81,6 +81,7 @@ public:
     unsigned anchors() const;
     unsigned supported() const;
     unsigned groups() const;
+    Id groupBody(unsigned index) const; // In save().debris order. The wall retains ownership.
     std::vector<WallPiece> pieces(bool interpolate=true) const;
     WallState save() const;
 };
