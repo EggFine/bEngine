@@ -166,39 +166,47 @@ static std::unique_ptr<ResidentPage> upload(WorldDisplay& display, const WallSpe
 void ResidentWall::stage(WorldDisplay& display, const WallSpec& s, const WallState& state, const WorldOptions& options) {
     s.cellSize(); // Validate the grid before reserving memory.
     const auto rotation = glm::normalize(s.base.rotation);
-    visible.resize(size_t(s.columns)*s.rows);
-    for (uint16_t i=0; i<visible.size(); ++i)
-        visible[i] = {i,Id::None,{s.base.position+rotation*s.cellCentre(i),rotation},true};
+    std::vector<WallPiece> pieces(size_t(s.columns)*s.rows);
+    for (uint16_t i=0; i<pieces.size(); ++i)
+        pieces[i] = {i,Id::None,{s.base.position+rotation*s.cellCentre(i),rotation},true};
     for (const auto& d : state.debris) {
         if (d.cells.empty()) throw std::runtime_error("Empty wall fragment");
         glm::vec3 centre{};
         for (auto i : d.cells) centre += s.cellCentre(i);
         centre /= float(d.cells.size());
         const auto q = rotation*glm::normalize(d.pose.rotation);
+        const auto position = s.base.position+rotation*d.pose.position;
+        visible.push_back({position,q});
         for (auto i : d.cells)
-            visible[i] = {i,Id::None,{s.base.position+rotation*d.pose.position+q*(s.cellCentre(i)-centre),q},false};
+            pieces[i] = {i,Id::None,{position+q*(s.cellCentre(i)-centre),q},false};
     }
-    page = upload(display,s,s.base.position,options,visible);
+    page = upload(display,s,s.base.position,options,pieces);
 }
 
-bool ResidentWall::draw(WorldDisplay& display, glm::vec3 offset, const WorldOptions& options, WorldStats& stats) {
-    if (!wall->groups()) return true;
-    const auto& s = wall->spec();
-    auto current = wall->pieces();
-    bool changed = false;
-    for (auto& piece : current) {
-        auto& p = piece.pose;
-        p.position -= offset;
-        const auto& old = visible[piece.cell];
-        if (piece.attached != old.attached || p.position != old.pose.position || p.rotation != old.pose.rotation)
-            changed = true;
+bool ResidentWall::draw(WorldDisplay& display, const physics::World& world, glm::vec3 offset,
+                        const WorldOptions& options, WorldStats& stats) {
+    // Groups only append. Avoid expanding the full grid for a sleeping wall.
+    // Keep dirty set across a deferred or failed upload, even after sleep.
+    const auto groups = wall->groups();
+    if (visible.size()!=groups) {
+        visible.resize(groups);
+        dirty = true;
     }
-    if (!changed) return true;
+    for (unsigned i=0; i<groups; ++i) {
+        auto p = world.pose(wall->groupBody(i));
+        p.position -= offset;
+        if (visible[i].position!=p.position || visible[i].rotation!=p.rotation) dirty = true;
+        visible[i] = p;
+    }
+    if (!dirty) return true;
+    const auto& s = wall->spec();
     const auto bytes = wallBytes(s);
     if (bytes > options.uploadBytes-stats.uploadedBytes) return false;
+    auto current = wall->pieces();
+    for (auto& piece : current) piece.pose.position -= offset;
     auto next = upload(display,s,s.base.position-offset,options,current);
     next->place(offset);
-    visible = std::move(current);
+    dirty = false;
     page = std::move(next);
     stats.uploadedBytes += bytes;
     return true;

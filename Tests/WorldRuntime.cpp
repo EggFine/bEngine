@@ -382,6 +382,55 @@ void wallBudget() {
     check(tight.ready({0,0}) && tight.walls().size()==2,"Wall staging retry failed");
 }
 
+// The detail request changes while collision stays live. Trigger a hit
+// between wall uploads, after staging has read the original tile.
+void wallSwap() {
+    auto o = tiny();
+    o.uploadBytes = 48*(24*sizeof(Vertex)+36*sizeof(uint32_t))+sizeof(DrawRange);
+    constexpr physics::WallKey key{81,0,1};
+    o.generate = [](WorldRequest req, std::stop_token stop) {
+        auto t = flat(req,stop);
+        if (req.collision && req.tile.origin()==world::ChunkPos{0,0}) {
+            for (int i=0; i<3; ++i) {
+                if (req.interiors && i!=1) continue;
+                physics::WallSpec s;
+                s.key={81,0,i};
+                s.base.position={22.f+10*i,0,-32};
+                t.walls.push_back(s);
+            }
+        }
+        return t;
+    };
+    Display display;
+    WorldRuntime w(o,&display);
+    settle(w,home,o.uploadBytes);
+    auto* wall=w.wall(key);
+    check(wall && w.walls().size()==1,"Original partition missing");
+    const glm::dvec3 next{75,3,-32};
+    const auto until=std::chrono::steady_clock::now()+10s;
+    do {
+        w.update(next,0);
+        if (display.lastWall==22.f) break;
+        std::this_thread::sleep_for(1ms);
+    } while (std::chrono::steady_clock::now()<until && !w.settled());
+    check(display.lastWall==22.f && w.wall(key)==wall,"No intermediate wall upload");
+    check(wall->hit(1,wall->centre(20),{0,0,180}),"Missed pending impact");
+    w.update(next,1./60);
+    settle(w,next,o.uploadBytes);
+    wall=w.wall(key);
+    check(wall && wall->supported()==47 && wall->save().serial==1,"Publishing a new tile rewound a live impact");
+    const auto body=wall->pieces(false)[20].body;
+    settle(w,home,o.uploadBytes);
+    check(w.walls().size()==1 && w.wall(key)->pieces(false)[20].body==body,"Retained fragment lost its solver body");
+    for (int i=0; i<420; ++i) w.update(home,1./60);
+    check(!w.physics()->awake(body),"Fragment did not sleep on the floor");
+    const auto uploads=display.uploads;
+    for (int i=0; i<8; ++i) w.update(home,1./60);
+    check(display.uploads==uploads,"Sleeping fragment triggered redundant uploads");
+    w.physics()->push(body,{0,60,0});
+    for (int i=0; i<3; ++i) w.update(home,1./60);
+    check(display.uploads>uploads,"Wake-up did not refresh the page");
+}
 void wallTravel() {
     Folder dir;
     auto o = tiny();
@@ -512,6 +561,7 @@ int main() try {
     walkAcrossBoundary();
     saveAndTravel();
     wallBudget();
+    wallSwap();
     wallTravel();
     realTown();
     std::cout << "World planning, streaming, collision, migration and saves passed\n";
