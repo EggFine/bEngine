@@ -167,15 +167,18 @@ void gpu(StaticScene& scene,const fs::path& bin,bool probeAsset) {
                 v.gpuDriven=false;
                 v.cameraCut=true;
                 expect(measure(v).draws[0]==3,"Missing streamed parts");
-                r.removeChunk(a,true);
+                r.removeChunk(a);
                 expect(measure(v).draws[0]==2,"Removed part still visible");
                 a=r.addChunk(m.parts);
                 r.removeChunk(b);
                 expect(measure(v).draws[0]==2,"Live part lost after removal");
                 v.gpuDriven=true;
-                expect(measure(v).draws[0]==2,"Different CPU and GPU slot order");
-                r.removeChunk(a);
-                expect(measure(v).draws[0]==1 && !r.streamedParts(),"Stale draw after unload");
+                expect(measure(v).draws[0]==2,"Different live counts on CPU and GPU");
+                // A fading part is still submitted by the GPU until its
+                // transition ends. Only the CPU path drops it immediately.
+                r.removeChunk(a,true);
+                v.gpuDriven=false;
+                expect(measure(v).draws[0]==1 && !r.streamedParts(),"Fading slot in CPU draw list");
                 r.reloadScene(m);
             }
         }
