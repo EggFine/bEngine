@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <iostream>
 #include <sstream>
 #include <iomanip>
@@ -32,10 +33,14 @@ struct Editor {
     fs::path path;
     AssetManager assets;
     Snapshot doc;
-    std::vector<Snapshot> undo,redo;
+    std::deque<Snapshot> undo,redo;
     std::unique_ptr<PrefabPreview> preview;
     Profiler profile;
     std::vector<glm::mat4> matrices;
+    struct Face {float depth;std::array<glm::vec2,4> v;glm::vec3 rgb;uint32_t stroke;};
+    std::vector<Face> faces;
+    std::optional<bool> modified;
+    bool layoutDirty=true;
     glm::vec2 center{},dragStart{},panStart{};
     glm::vec3 before{};
     float zoom=60;
@@ -56,8 +61,18 @@ struct Editor {
     Part& part() { return doc.model.parts.at(doc.item); }
     Surface& surface() { return doc.model.materials.at(part().material); }
     void cancel() { dragging=false; panning=false; slider=-1; }
+    // Preserve exact text equality after undo and edits that cancel out.
+    bool changed() {
+        if (!modified) modified=doc.model.text()!=saved;
+        return *modified;
+    }
+    void invalidate() {
+        modified.reset();
+        layoutDirty=true;
+    }
     void mark() {
-        if(undo.size()>=64) undo.erase(undo.begin());
+        invalidate();
+        if(undo.size()>=64) undo.pop_front();
         undo.push_back(doc);
         redo.clear();
     }
@@ -67,6 +82,7 @@ struct Editor {
         (back?redo:undo).push_back(std::move(doc));
         doc=std::move(source.back());
         source.pop_back();
+        invalidate();
     }
     void box(glm::vec3 p) {
         if(doc.model.parts.size()>=65536) return;
@@ -82,13 +98,15 @@ struct Editor {
     void erase() {
         mark();
         std::vector<int> remap;
+        remap.reserve(doc.model.parts.size());
         std::vector<Part> kept;
-        for(auto p:doc.model.parts) {
+        kept.reserve(doc.model.parts.size()-1);
+        for(auto& p:doc.model.parts) {
             if(int(remap.size())==doc.item || (p.parent>=0 && remap.at(p.parent)<0)) remap.push_back(-1);
             else {
                 if (p.parent>=0) p.parent=remap[p.parent];
                 remap.push_back(int(kept.size()));
-                kept.push_back(p);
+                kept.push_back(std::move(p));
             }
         }
         doc.model.parts=std::move(kept);
@@ -104,6 +122,7 @@ struct Editor {
         writeFileReplacing(path,text);
         disk=text;
         saved=std::move(text);
+        modified=false;
         message="Saved "+pathText(path.filename());
     }
     void reload(std::string bytes) {
@@ -112,6 +131,8 @@ struct Editor {
         if (!doc.model.materials.empty()) mark();
         doc.model=std::move(next);
         saved=doc.model.text();
+        modified=false;
+        layoutDirty=true;
         doc.item=doc.model.parts.empty()?-1:0;
         scroll=0;
         message="Loaded "+pathText(path.filename());
@@ -122,19 +143,22 @@ struct Editor {
         auto bytes=readDisk();
         if (bytes==disk) return;
         if (!bytes) { message="File removed externally";return; }
-        if (doc.model.text()!=saved) {
+        if (changed()) {
             message="File changed externally. Press O to reload.";
             return;
         }
         reload(std::move(*bytes));
     }
     void layout() {
+        if (!preview && !layoutDirty) return;
         matrices.clear();
+        matrices.reserve(doc.model.parts.size());
         for(size_t i=0;i<doc.model.parts.size();++i) {
             auto& p=doc.model.parts[i];
             if (preview) matrices.push_back(preview->scene.worldMatrix(preview->nodes[i]));
             else matrices.push_back((p.parent<0?glm::mat4(1):matrices.at(p.parent))*p.transform.matrix());
         }
+        layoutDirty=bool(preview);
     }
     void key(SDL_Keycode k) {
         cancel();
@@ -209,9 +233,11 @@ struct Editor {
         if(panning) {center=panStart; center+=dragStart-ground(at);return;}
         if(preview || doc.item<0) return;
         if(slider>=0) {
+            invalidate();
             auto f=fields().at(slider);
             *f.value=std::lerp(f.lo,f.hi,std::clamp((at.x-1015.f)/115.f,0.f,1.f));
         } else if (dragging) {
+            invalidate();
             auto delta=ground(at)-dragStart;
             glm::vec4 diff(delta.x,0,delta.y,0);
             if(part().parent>=0) diff=glm::inverse(matrices.at(part().parent))*diff;
@@ -281,8 +307,7 @@ struct Editor {
             line(project({x,0,center.y-45}),project({x,0,center.y+45}),x==0?0x3f90cf:0x20303c);
             line(project({center.x-45,0,z}),project({center.x+45,0,z}),z==0?0xcc6253:0x20303c);
         }
-        struct Face {float depth;std::array<glm::vec2,4> v;glm::vec3 rgb;uint32_t stroke;};
-        std::vector<Face> faces;
+        faces.clear();
         for(size_t i=0;i<matrices.size();++i) {
             const auto& p=doc.model.parts[i];
             if (!p.visible && !debug) continue;
@@ -377,7 +402,7 @@ struct Editor {
         }
         rect(0,698,Width,42,selected);
         text(16,715,(preview?"PLAY   /   ":"EDIT   /   ")+pathText(path.filename())+
-            (saved==doc.model.text()?"":" *")+"     "+message);
+            (changed()?" *":"")+"     "+message);
         text(795,715,"TAB camera   SPACE play   F3 debug   G snap",accent);
     }
 };
@@ -394,13 +419,16 @@ int run(int argc,char** argv) {
     auto temp=fs::temp_directory_path()/("editor-"+std::to_string(Clock::now().time_since_epoch().count())+".beprefab");
     Editor e(r,smoke?temp:fromUtf8(argc>1?argv[1]:"Scene.beprefab"));
     if(smoke) {
+        e.layout();
         e.press({569,365},SDL_BUTTON_LEFT,1);e.motion({629,365});e.cancel();
+        e.layout();
+        if (!e.changed() || e.matrices[0][3].x!=1) throw std::runtime_error("Stale editor layout");
         if(e.part().transform.position.x!=1) throw std::runtime_error("Editor dragging");
         e.key(SDLK_B);e.key(SDLK_P);e.key(SDLK_N);
         e.press({1016,330},SDL_BUTTON_LEFT,1);e.cancel();
         if(e.surface().color.r>.02f) throw std::runtime_error("Editor slider");
         e.key(SDLK_S);e.key(SDLK_DELETE);e.key(SDLK_Z);
-        if(e.doc.model.text()!=e.saved) throw std::runtime_error("Editor undo");
+        if(e.changed() || e.doc.model.text()!=e.saved) throw std::runtime_error("Editor undo");
         e.key(SDLK_Y);e.key(SDLK_O);
         auto external=e.doc.model;
         external.parts.front().name="External";
@@ -426,7 +454,9 @@ int run(int argc,char** argv) {
         SDL_DestroySurface(pixels);
         SDL_RenderPresent(r);
         e.key(SDLK_SPACE);
-        if(e.doc.model.text()!=e.saved) throw std::runtime_error("Editor play leaked into file");
+        e.layout();
+        if(e.changed() || e.doc.model.text()!=e.saved || e.matrices[0][3].y!=e.part().transform.position.y)
+            throw std::runtime_error("Editor play leaked into document");
         return 0;
     }
     auto last=Clock::now(),nextWatch=last;

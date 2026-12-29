@@ -44,6 +44,7 @@ Json encode(const Prefab& scene) {
 void checkLayout(const Prefab& scene) {
     scene.validate();
     std::vector<glm::mat4> world;
+    world.reserve(scene.parts.size());
     for (auto& p:scene.parts) {
         auto matrix=p.transform.matrix();
         if (p.parent!=-1) matrix=world.at(p.parent)*matrix;
@@ -54,6 +55,8 @@ void checkLayout(const Prefab& scene) {
 }
 Prefab decode(const Json& data) {
     Prefab scene;
+    scene.materials.reserve(data.at("materials").size());
+    scene.parts.reserve(data.at("parts").size());
     for (auto& m:data.at("materials")) {
         auto& s=scene.materials.emplace_back();
         s.name=m.value("name",s.name);
@@ -95,9 +98,8 @@ Json readScene(const Document& d) {
 
 Json saveScene(Project& project,const Document& old,const Json& data,bool dryRun) {
     auto scene=decode(data);
-    auto normalized=encode(scene);
     auto out=project.save(old,scene.text(),dryRun);
-    if (dryRun) out["scene"]=std::move(normalized);
+    if (dryRun) out["scene"]=encode(scene);
     return out;
 }
 
