@@ -6,6 +6,7 @@
 #include "Renderer/SceneView.hpp"
 #include <compare>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
@@ -72,6 +73,10 @@ class Registry {
     };
     template<class T> struct Pool final : Storage {
         std::unordered_map<uint32_t, T> data;
+        T* find(uint32_t slot) {
+            const auto it = data.find(slot);
+            return it == data.end() ? nullptr : &it->second;
+        }
         void erase(uint32_t slot) override { data.erase(slot); }
     };
     template<class T> Pool<T>* pool(bool create) {
@@ -88,7 +93,9 @@ class Registry {
     std::map<PersistentId, Entity> keys_;
     std::vector<Row> rows_;
     std::vector<uint32_t> free_;
-    std::vector<Entity> order_;
+    // Nested queries can rebuild the hierarchy while an outer query is
+    // visiting the old order. Only a rebuild needs a writable snapshot.
+    std::shared_ptr<std::vector<Entity>> order_ = std::make_shared<std::vector<Entity>>();
     bool reordered_ = false, dirty_ = false;
     const Row& row(Entity) const;
     void unlink(Entity);
@@ -126,23 +133,32 @@ public:
     template<class T> T* get(Entity e) {
         static_assert(std::is_same_v<T, std::remove_cvref_t<T>>);
         auto* p = pool<T>(false);
-        if (!p || !alive(e)) return nullptr;
-        auto it = p->data.find(e.slot);
-        return it == p->data.end() ? nullptr : &it->second;
+        return p && alive(e) ? p->find(e.slot) : nullptr;
     }
     template<class T> bool remove(Entity e) {
-        if (!get<T>(e)) return false;
-        pool<T>(false)->erase(e.slot);
-        return true;
+        static_assert(std::is_same_v<T, std::remove_cvref_t<T>>);
+        auto* p = pool<T>(false);
+        return p && alive(e) && p->data.erase(e.slot) != 0;
     }
     // Parent first. A callback may destroy entities. New entities enter the
     // next query. References to deleted components expire immediately.
     template<class... T, class F> void each(F&& fn) {
-        if (!(... && (pool<T>(false) != nullptr))) return;
-        update();
-        const auto snapshot = order_;
-        for (Entity e : snapshot)
-            if (alive(e) && (... && (get<T>(e) != nullptr))) fn(e, *get<T>(e)...);
+        static_assert((std::is_same_v<T, std::remove_cvref_t<T>> && ...));
+        // Pools live for the lifetime of the registry. Components can change
+        // on every callback, so only cache the pools.
+        auto query = [&](Pool<T>*... pools) {
+            if (!(... && (pools != nullptr))) return;
+            update();
+            const auto snapshot = order_;
+            for (Entity e : *snapshot) {
+                if (!alive(e)) continue;
+                auto visit = [&](T*... values) {
+                    if ((... && (values != nullptr))) fn(e, *values...);
+                };
+                visit(pools->find(e.slot)...);
+            }
+        };
+        query(pool<T>(false)...);
     }
     void animate(double dt);
     void gather(DrawList&);

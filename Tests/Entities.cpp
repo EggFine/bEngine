@@ -14,8 +14,36 @@ void check(bool ok, const char* error) {
     if (!ok) throw std::runtime_error(error);
 }
 struct Item { int value; };
+
+void nestedQueries() {
+    Registry r;
+    auto first = r.create(), second = r.create(), last = r.create();
+    for (auto e : {first, second, last}) r.emplace<Item>(e, 1);
+    std::vector<Entity> outer, inner;
+    Entity replacement;
+    r.each<Item>([&](Entity e, Item&) {
+        outer.push_back(e);
+        if (e != first) return;
+        r.destroy(second);
+        replacement = r.create();
+        r.emplace<Item>(replacement, 2);
+        r.attach(first, last);
+        r.worldMatrix(first);
+        r.each<Item>([&](Entity other, Item&) { inner.push_back(other); });
+        r.remove<Item>(last);
+    });
+    check(replacement.slot == second.slot && outer == std::vector{first}, "Stale slot in outer query");
+    check(inner == std::vector{replacement, last, first}, "Nested hierarchy order");
+    try {
+        r.each<>([&](Entity e) { r.destroy(e); throw std::runtime_error("stop"); });
+    } catch (const std::runtime_error&) {}
+    outer.clear();
+    r.each<>([&](Entity e) { outer.push_back(e); });
+    check(outer == std::vector{last, first}, "Query cleanup after exception");
+}
 }
 int main() try {
+    nestedQueries();
     Registry scene;
     auto root = scene.create(45, {{2, 0, 1}});
     auto child = scene.create(96, {{1, 2, 3}}, root);

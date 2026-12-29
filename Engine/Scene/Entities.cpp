@@ -78,15 +78,18 @@ void Registry::destroy(Entity e) {
 void Registry::update() {
     if (!dirty_) return;
     if (reordered_) {
-        order_.clear();
-        for (const auto& r : rows_) if (r.id && !r.parent) order_.push_back(r.id);
-        for (size_t i = 0; i < order_.size(); ++i) {
-            const auto& children = rows_[order_[i].slot].children;
-            order_.insert(order_.end(), children.begin(), children.end());
+        if (order_.use_count() > 1) order_ = std::make_shared<std::vector<Entity>>();
+        auto& order = *order_;
+        order.clear();
+        if (!order.capacity()) order.reserve(size());
+        for (const auto& r : rows_) if (r.id && !r.parent) order.push_back(r.id);
+        for (size_t i = 0; i < order.size(); ++i) {
+            const auto& children = rows_[order[i].slot].children;
+            order.insert(order.end(), children.begin(), children.end());
         }
         reordered_ = false;
     }
-    for (const auto e : order_) {
+    for (const auto e : *order_) {
         auto& r = rows_[e.slot];
         r.global = r.local.matrix();
         if (r.parent) r.global = rows_[r.parent.slot].global * r.global;
@@ -108,7 +111,7 @@ void Registry::shift(glm::vec3 by) {
 }
 void Registry::locate(glm::dvec3 origin) {
     update();
-    for (auto e : order_) {
+    for (auto e : *order_) {
         auto& r = rows_[e.slot];
         const auto p = origin + glm::dvec3(r.global[3]);
         r.chunk = r.parent ? rows_[r.parent.slot].chunk : world::ChunkPos{coordinate(p.x), coordinate(-p.z)};
