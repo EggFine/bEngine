@@ -3,6 +3,7 @@
 #include "Runtime/WorldBuild.hpp"
 #include "Modules/Physics/Ragdoll.hpp"
 #include "Core/File.hpp"
+#include <algorithm>
 #include <atomic>
 #include <set>
 #include <chrono>
@@ -91,6 +92,17 @@ void plan() {
     check(worldChunk({-64,0,64}) == world::ChunkPos{-1,-1}, "Chunk boundary");
     check(a == planWorld(o, {-1, 0, 1}, {240, 0, 0}), "Unstable priority");
     check(a != planWorld(o, {-1, 0, 1}, {-240, 0, 0}), "No lookahead");
+    auto wide = o;
+    wide.viewDistance = 16384;
+    wide.maxTiles = 65536;
+    const auto all = planWorld(wide, {-64, 0, 128}, {-300, 0, 300});
+    check(all.size() >= 512, "Wide plan too small");
+    for (unsigned budget : {1u, 13u, 128u, 257u, 512u}) {
+        wide.maxTiles = budget;
+        const auto prefix = planWorld(wide, {-64, 0, 128}, {-300, 0, 300});
+        check(prefix.size() == budget && std::equal(prefix.begin(), prefix.end(), all.begin(), all.begin() + budget),
+              "Tile budget changed priority or tie order");
+    }
     std::set<std::pair<int,int>> used;
     bool shell = false, distant = false;
     for (const auto& r : a) {

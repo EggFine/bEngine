@@ -18,6 +18,31 @@ struct Folder {
     ~Folder(){std::error_code ec;fs::remove_all(path,ec);}
 };
 void navigation() {
+    Navigation graph;
+    auto west=std::make_shared<District>(), east=std::make_shared<District>();
+    west->node({-6,0,0},Area::Room);
+    west->node({-3,0,0},Area::Street);
+    west->link(0,1);
+    east->node({3,0,0},Area::Street);
+    east->node({6,0,0},Area::Entry);
+    for (int i=2;i<300;++i) {
+        east->node({3.*(i+1),0,0},Area::Room);
+        east->link(i-1,i);
+    }
+    graph.rebuild({west,east});
+    const auto route=graph.path({-6,0,0},{900,0,0},[](Id){return true;});
+    require(route.steps.size()==302 && route.length==906, "Cross-district path and long search");
+    graph.rebuild({east});
+    require(graph.size()==300 && graph.path({3,0,0},{900,0,0},[](Id){return true;}).length==897,
+            "Stale links after district removal");
+    auto tied=std::make_shared<District>();
+    tied->node({-1,0,0},Area::Room,12);
+    tied->node({1,0,0},Area::Room);
+    graph.rebuild({tied});
+    const auto open=graph.path({0,0,0},{-1,0,0},[](Id){return true;});
+    const auto closed=graph.path({0,0,0},{1,0,0},[](Id){return false;});
+    require(open && open.steps.front().gate==12 && closed && !closed.steps.front().gate,
+            "Nearest node tie across cells or gate filtering");
     auto d=std::make_shared<District>();
     auto a=d->node({0,0,0},Area::Entry), b=d->node({2,0,0},Area::Threshold,2), c=d->node({4,0,0},Area::Room);
     d->link(a,b); d->link(b,c);

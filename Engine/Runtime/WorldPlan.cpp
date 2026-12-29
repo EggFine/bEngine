@@ -34,6 +34,20 @@ std::vector<WorldRequest> planWorld(const WorldOptions& o, glm::dvec3 p, glm::dv
     const auto ahead = here + lead;
     struct Choice { WorldRequest request; double score; };
     std::vector<Choice> candidates;
+    // Tile coordinates are unique, so the tie-break makes this a total
+    // order. A discarded candidate can never re-enter the top maxTiles.
+    const auto nearer = [](const Choice& a, const Choice& b) {
+        const auto& x = a.request.tile;
+        const auto& y = b.request.tile;
+        return std::tie(a.score, x.level, x.z, x.x) < std::tie(b.score, y.level, y.z, y.x);
+    };
+    const auto trim = [&] {
+        if (candidates.size() <= o.maxTiles) return;
+        std::nth_element(candidates.begin(), candidates.begin() + o.maxTiles, candidates.end(), nearer);
+        candidates.resize(o.maxTiles);
+    };
+    const size_t batch = std::max<size_t>(256, 2 * o.maxTiles);
+    candidates.reserve(std::min<size_t>(o.maxTiles, 1024));
     const auto visit = [&](auto&& self, Tile tile) -> void {
         const auto c = tile.origin();
         const glm::dvec2 low = glm::dvec2(c.x, c.z) * double(world::ChunkMetres);
@@ -54,6 +68,7 @@ std::vector<WorldRequest> planWorld(const WorldOptions& o, glm::dvec3 p, glm::dv
         const bool inside = solid && o.interiorDistance > 0 && d <= o.interiorDistance;
         const double rank = current ? -1. : solid ? d : o.viewDistance + std::min(d, predicted + 8.);
         candidates.push_back({{tile, solid, inside}, rank});
+        if (candidates.size() == batch) trim();
     };
     const auto middle = tileAt(focus, 2);
     const int radius = int(std::ceil(1.5 * o.viewDistance / middle.size()));
@@ -62,14 +77,11 @@ std::vector<WorldRequest> planWorld(const WorldOptions& o, glm::dvec3 p, glm::dv
             if (x < INT32_MIN / Span[2] || x > INT32_MAX / Span[2] || z < INT32_MIN / Span[2] || z > INT32_MAX / Span[2]) continue;
             visit(visit, {2, int32_t(x), int32_t(z)});
         }
-    const size_t n = std::min(candidates.size(), size_t(o.maxTiles));
-    std::partial_sort(candidates.begin(), candidates.begin() + std::ptrdiff_t(n), candidates.end(), [](const Choice& a, const Choice& b) {
-        const auto& x = a.request.tile;
-        const auto& y = b.request.tile;
-        return std::tie(a.score, x.level, x.z, x.x) < std::tie(b.score, y.level, y.z, y.x);
-    });
+    trim();
+    std::sort(candidates.begin(), candidates.end(), nearer);
     std::vector<WorldRequest> plan;
-    for (size_t i = 0; i < n; ++i) plan.push_back(candidates[i].request);
+    plan.reserve(candidates.size());
+    for (const auto& choice : candidates) plan.push_back(choice.request);
     return plan;
 }
 size_t WorldPage::bytes() const {

@@ -3,6 +3,7 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <memory_resource>
 #include <queue>
 #include <sstream>
 #include <stdexcept>
@@ -145,6 +146,7 @@ std::vector<Event> Town::events() { return std::exchange(events_,{}); }
 const Navigation& Town::navigation() {
     if (rebuild_) {
         std::vector<std::shared_ptr<District>> list;
+        list.reserve(tiles_.size());
         for (auto& [k,d] : tiles_) list.push_back(d);
         navigation_.rebuild(list);
         rebuild_=false;
@@ -173,13 +175,13 @@ void District::link(uint32_t a, uint32_t b) {
 void Navigation::rebuild(const std::vector<std::shared_ptr<District>>& tiles) {
     nodes_.clear();
     spatial_.clear();
-    for (const auto& tile : tiles) {
-        const auto base=uint32_t(nodes_.size());
-        for (auto n : tile->nodes) {
-            for (auto& k : n.links) k+=base;
-            nodes_.push_back(std::move(n));
-        }
-    }
+    links_.clear();
+    size_t total=0;
+    for (const auto& tile : tiles) total+=tile->nodes.size();
+    nodes_.reserve(total);
+    for (const auto& tile : tiles)
+        for (const auto& n : tile->nodes) nodes_.push_back({n,0,n.links.size()});
+    std::vector<std::pair<uint32_t,uint32_t>> joins;
     // Roads are sampled independently on either side of a chunk boundary.
     // Join nearby samples and project each entrance onto its closest street.
     std::map<Cell,std::vector<uint32_t>> cells;
@@ -194,7 +196,11 @@ void Navigation::rebuild(const std::vector<std::shared_ptr<District>>& tiles) {
         const auto& n=nodes_[i];
         const bool street=n.area==Area::Street;
         if (!street && n.area!=Area::Entry) continue;
-        auto connect=[&](uint32_t j) { nodes_[i].links.push_back(j); nodes_[j].links.push_back(i); };
+        auto connect=[&](uint32_t j) {
+            joins.emplace_back(i,j);
+            ++nodes_[i].count;
+            ++nodes_[j].count;
+        };
         const auto [x,z]=cell(n.position);
         const int radius=street?1:4;
         double best=24.*24.;
@@ -203,14 +209,41 @@ void Navigation::rebuild(const std::vector<std::shared_ptr<District>>& tiles) {
             auto group=cells.find({x+a,z+b});
             if(group==cells.end())continue;
             for(auto j:group->second) {
+                if (street && j>=i) continue;
                 const auto delta=n.position-nodes_[j].position;
                 const auto d=glm::dot(delta,delta);
+                if (street ? d>36 : d>=best) continue;
                 if (std::abs(delta.y) > .5 + .35 * std::sqrt(d)) continue;
-                if (street) { if (j<i && d<=36) connect(j); }
-                else if(d<best) { best=d; closest=j; }
+                if (street) connect(j);
+                else { best=d; closest=j; }
             }
         }
         if (closest!=i) connect(closest);
+    }
+    // Assign each node one contiguous range, then append boundary joins
+    // after the local links, preserving the discovery order for tied routes.
+    size_t edges=0;
+    for (auto& n : nodes_) {
+        n.first=edges;
+        edges+=n.count;
+        n.count=0;
+    }
+    links_.resize(edges);
+    auto append=[&](uint32_t i, uint32_t j) {
+        auto& n=nodes_[i];
+        links_[n.first+n.count++]=j;
+    };
+    uint32_t index=0;
+    for (const auto& tile : tiles) {
+        const auto base=index;
+        for (const auto& n : tile->nodes) {
+            for (auto j : n.links) append(index,base+j);
+            ++index;
+        }
+    }
+    for (auto [i,j] : joins) {
+        append(i,j);
+        append(j,i);
     }
 }
 Route Navigation::path(glm::dvec3 from, glm::dvec3 to, const std::function<bool(Id)>& passable,
@@ -222,9 +255,12 @@ Route Navigation::path(glm::dvec3 from, glm::dvec3 to, const std::function<bool(
         const auto x=int64_t(std::floor(p.x/16)), z=int64_t(std::floor(p.z/16));
         // A candidate must lie within 24 m, including across a negative
         // cell boundary. Break ties in the original stable node order.
-        for(int dx=-2;dx<=2;++dx) for(int dz=-2;dz<=2;++dz) {
+        // Try the containing cell first to tighten the distance bound
+        // before searching neighbouring buckets.
+        constexpr int offsets[]{0,-1,1,-2,2};
+        const auto q=glm::dvec2(p.x,p.z);
+        for(int dx:offsets) for(int dz:offsets) {
             const auto lo=glm::dvec2(x+dx,z+dz)*16.;
-            const auto q=glm::dvec2(p.x,p.z);
             auto delta=q-glm::clamp(q,lo,lo+16.);
             if(glm::dot(delta,delta)>best) continue;
             auto group=spatial_.find({x+dx,z+dz});
@@ -252,10 +288,13 @@ Route Navigation::path(glm::dvec3 from, glm::dvec3 to, const std::function<bool(
         return false;
     };
     using Pair=std::pair<double,uint32_t>;
-    std::priority_queue<Pair,std::vector<Pair>,std::greater<>> open;
-    // Keep each search local to the nodes it actually touches.
+    // Common short routes fit on the stack. Longer searches grow with the
+    // visited region, without sharing state between concurrent searches.
+    alignas(std::max_align_t) std::byte local[4096];
+    std::pmr::monotonic_buffer_resource memory(local,sizeof(local));
+    std::priority_queue<Pair,std::pmr::vector<Pair>,std::greater<>> open(&memory);
     struct Visit { double cost; uint32_t parent; };
-    std::unordered_map<uint32_t,Visit> seen;
+    std::pmr::unordered_map<uint32_t,Visit> seen(&memory);
     seen.reserve(64);
     seen.emplace(start,Visit{0,UINT32_MAX});
     open.emplace(0,start);
@@ -272,7 +311,7 @@ Route Navigation::path(glm::dvec3 from, glm::dvec3 to, const std::function<bool(
             return r;
         }
         if (rank>cost+glm::distance(n.position,nodes_[end].position)+1e-6) continue;
-        for (auto j:n.links) {
+        for (auto j:std::span(links_).subspan(n.first,n.count)) {
             const auto& next=nodes_.at(j);
             const double candidate=cost+glm::distance(n.position,next.position);
             if (auto it=seen.find(j);it!=seen.end() && candidate>=it->second.cost) continue;

@@ -65,7 +65,13 @@ struct Route {
     explicit operator bool() const { return !steps.empty(); }
 };
 class Navigation {
-    std::vector<Node> nodes_;
+    // Districts are editable. The pathfinder reads an immutable snapshot
+    // with a single adjacency array, in the same order as the district links.
+    struct Waypoint : Step {
+        size_t first{}, count{};
+    };
+    std::vector<Waypoint> nodes_;
+    std::vector<uint32_t> links_;
     using Cell=std::pair<int64_t,int64_t>;
     std::map<Cell,std::vector<uint32_t>> spatial_;
 public:
