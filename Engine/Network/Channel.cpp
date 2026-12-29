@@ -73,13 +73,37 @@ bool ready() {
     static const Network network;
     return network.ready;
 }
+
+// A short write or a single decoded frame only advances the cursor. Reclaim
+// a prefix on append once it is at least as large as the bytes left to move.
+class ByteQueue {
+    std::string bytes_;
+    size_t head_{};
+public:
+    size_t size() const { return bytes_.size() - head_; }
+    const char* data() const { return bytes_.data() + head_; }
+    void append(std::string_view bytes) {
+        if (head_ && head_ >= size()) {
+            bytes_.erase(0, head_);
+            head_ = 0;
+        }
+        bytes_.append(bytes);
+    }
+    void consume(size_t n) {
+        head_ += n;
+        if (head_ == bytes_.size()) {
+            bytes_.clear();
+            head_ = 0;
+        }
+    }
+};
 } // namespace
 struct Channel::Impl {
     size_t maxPayload, limit;
     unsigned short port{};
     explicit Impl(size_t capacity) : maxPayload(capacity), limit(capacity) {}
     Socket fd = invalid;
-    std::string input, output;
+    ByteQueue input, output;
     bool connecting{}, dead{};
     Clock::time_point last = Clock::now();
     ~Impl() {
@@ -104,14 +128,14 @@ struct Channel::Impl {
             return;
         }
         const uint32_t n = htonl(uint32_t(data.size()));
-        output.append(reinterpret_cast<const char*>(&n), 4);
+        output.append({reinterpret_cast<const char*>(&n), 4});
         output.append(data);
     }
     void flush() {
-        if (connecting || output.empty() || dead) return;
+        if (connecting || !output.size() || dead) return;
         const int n = int(::send(fd, output.data(), int(output.size()), flags));
         if (n > 0)
-            output.erase(0, n);
+            output.consume(size_t(n));
         else if (!n || !blocked())
             dead = true;
     }
@@ -146,7 +170,7 @@ struct Channel::Impl {
                 if (!n || !blocked()) dead = true;
                 break;
             }
-            input.append(bytes, n);
+            input.append({bytes, size_t(n)});
             if (input.size() > std::max<size_t>(8192, limit * 3 + 12)) {
                 dead = true;
                 break;
@@ -163,8 +187,8 @@ struct Channel::Impl {
             return {};
         }
         if (input.size() < 4 + length) return {};
-        auto msg = input.substr(4, length);
-        input.erase(0, length + 4);
+        std::string msg(input.data() + 4, length);
+        input.consume(length + 4);
         last = Clock::now();
         return msg;
     }

@@ -48,6 +48,17 @@ int main() try {
     CHECK(copy && copy->frame(71) == "frame71tail" && copy->mark(3).kind == 3 && copy->latest() == tape.latest());
     CHECK(!be::Replay::decode(bytes + "x") && !be::Replay::decode(bytes.substr(0, 25)));
     CHECK(!be::patched("a", be::difference("prefix", "prefix longer"), 64));
+    be::Replay varied;
+    std::vector<std::string> expected;
+    for (int i = 0; i < 97; ++i) {
+        auto state = std::string(2048, '\0') + std::string((i % 8) * 32, char(i)) + "tail";
+        state[511] = char(i);
+        expected.push_back(state);
+        CHECK(varied.append(state, {}));
+    }
+    auto restored = be::Replay::decode(varied.encode());
+    CHECK(restored && restored->encode() == varied.encode());
+    for (size_t i = expected.size(); i-- > 0;) CHECK(restored->frame(i) == expected[i]);
     be::ui::Controls<int> controls;
     controls.add(0, 0, 40, 40, 1);
     controls.add(0, 0, 20, 20, 3);
@@ -99,6 +110,25 @@ int main() try {
         std::this_thread::sleep_for(1ms);
     }
     CHECK(msg == "two");
+    auto frame = [](int i) { return std::to_string(i) + std::string(32, '\0') + char(i % 127); };
+    int received = 0;
+    for (int batch = 1; batch <= 4; ++batch) {
+        for (int i = 0; i < 512; ++i) client.send(frame((batch - 1) * 512 + i));
+        // Leave some unread frames in the queue for the following append.
+        const int target = batch * 512 - (batch == 4 ? 0 : 80);
+        for (int i = 0; i < 500 && received < target; ++i) {
+            client.flush();
+            remote->poll(65536, 5s);
+            while (received < target) {
+                auto packet = remote->receive();
+                if (!packet) break;
+                CHECK(*packet == frame(received));
+                ++received;
+            }
+            if (received < target) std::this_thread::sleep_for(1ms);
+        }
+        CHECK(received == target && !remote->closed());
+    }
     client.send("oversized");
     client.flush();
     for (int i = 0; i < 100 && !remote->closed(); ++i) {

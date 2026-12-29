@@ -66,6 +66,7 @@ struct Server::Impl {
     ServerOptions options;
     net::Channel listener;
     std::vector<Peer> peers;
+    std::vector<glm::dvec3> observers;
     Population sim;
     Id next=1;
     size_t refused{};
@@ -128,6 +129,7 @@ struct Server::Impl {
         }
     }
     void broadcast() {
+        if (peers.empty()) return;
         auto& town=world.town();
         // A snapshot contains every mutation in the viewer's interest area,
         // including previous saves. Static procedural defaults cost no bytes.
@@ -152,7 +154,7 @@ struct Server::Impl {
     }
     void step() {
         join();
-        std::vector<glm::dvec3> observers;
+        observers.clear();
         for(auto& p:peers) {
             input(p);
             if(p.wire->closed()) world.motor().removeAgent(p.pawn);

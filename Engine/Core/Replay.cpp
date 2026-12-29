@@ -15,12 +15,16 @@ uint32_t take(std::string_view& str) {
     str.remove_prefix(4);
     return v;
 }
-bool bounds(size_t previous, std::string_view change, size_t limit, size_t& next) {
-    if (change.size() < 8) return false;
+struct Patch {
+    size_t prefix, suffix;
+    std::string_view data;
+    size_t size() const { return prefix + data.size() + suffix; }
+};
+std::optional<Patch> parsePatch(size_t previous, std::string_view change, size_t limit) {
+    if (change.size() < 8) return {};
     const size_t a = take(change), b = take(change);
-    if (a > previous || b > previous - a || a + b > limit || change.size() > limit - (a + b)) return false;
-    next = a + b + change.size();
-    return true;
+    if (a > previous || b > previous - a || a + b > limit || change.size() > limit - (a + b)) return {};
+    return Patch{a, b, change};
 }
 } // namespace
 std::string difference(std::string_view prev, std::string_view current) {
@@ -36,14 +40,13 @@ std::string difference(std::string_view prev, std::string_view current) {
     return out;
 }
 std::optional<std::string> patched(std::string_view prev, std::string_view change, size_t limit) {
-    size_t n;
-    if (!bounds(prev.size(), change, limit, n)) return {};
-    const auto a = take(change), b = take(change);
+    const auto patch = parsePatch(prev.size(), change, limit);
+    if (!patch) return {};
     std::string out;
-    out.reserve(n);
-    out.append(prev.substr(0, a));
-    out.append(change);
-    out.append(prev.substr(prev.size() - b));
+    out.reserve(patch->size());
+    out.append(prev.substr(0, patch->prefix));
+    out.append(patch->data);
+    out.append(prev.substr(prev.size() - patch->suffix));
     return out;
 }
 bool Replay::append(std::string_view state, Mark mark) {
@@ -59,7 +62,10 @@ std::string Replay::frame(size_t index) const {
     if (index >= size()) throw std::out_of_range("Invalid replay frame");
     const auto start = index - index % Interval;
     std::string state = records_[start].bytes;
-    for (size_t i = start + 1; i <= index; ++i) state = patched(state, records_[i].bytes, MaxFrameBytes).value();
+    for (size_t i = start + 1; i <= index; ++i) {
+        const auto patch = parsePatch(state.size(), records_[i].bytes, MaxFrameBytes).value();
+        state.replace(patch.prefix, state.size() - patch.prefix - patch.suffix, patch.data);
+    }
     return state;
 }
 std::string Replay::encode() const {
@@ -92,8 +98,11 @@ std::optional<Replay> Replay::decode(std::string_view s) {
         if (i % Interval == 0) {
             if (n > MaxFrameBytes) return {};
             previous = n;
-        } else if (!bounds(previous, record, MaxFrameBytes, previous))
-            return {};
+        } else {
+            const auto patch = parsePatch(previous, record, MaxFrameBytes);
+            if (!patch) return {};
+            previous = patch->size();
+        }
         result.records_.push_back({mark, std::string(record)});
     }
     if (!s.empty()) return {};
