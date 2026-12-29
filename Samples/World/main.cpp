@@ -1,6 +1,7 @@
 #include "Core/Log.hpp"
 #include "../GpuBenchmark.hpp"
 #include "Autoplay.hpp"
+#include "GpuReplay.hpp"
 #include "Interaction.hpp"
 #include "Palette.hpp"
 #include "Remote.hpp"
@@ -102,7 +103,9 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
         if (obj.prefab != "lamp") return;
         scene.emplace<scene::Light>(e, scene::Light{{1,.45f,.12f}, 4, 8});
     };
-    const auto base = materials(options.materials);
+    auto base = materials(options.materials);
+    const bool trial=profileOptions.route=="knockdown", entry=profileOptions.route=="entry";
+    const auto trialMaterial=trial?town::addTrialMaterials(base):0u;
     RendererOptions config;
     config.shaderDirectory = basePath() / "Shaders";
     config.atlas = basePath() / "Assets/Lighting.png";
@@ -115,8 +118,14 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
     profileOptions.configure(config);
     ValidationLog validation;
     Renderer renderer(window, *log, validation, config, base);
-    bench::Recorder benchmark(profileOptions,config,renderer,started,"Town",seed);
+    bench::Recorder benchmark(profileOptions,config,renderer,started,trial?"Knockdown":entry?"Entry":"Town",trial?0:seed);
     WorldRenderer display(renderer);
+    if(trial||entry){
+        if(trial)town::knockdown(window,renderer,profileOptions,benchmark,trialMaterial);
+        else town::entry(window,renderer,display,profileOptions,benchmark,options.materials);
+        if(validation.errors||validation.warnings)throw std::runtime_error("Replay validation messages");
+        return 0;
+    }
     if (ai) {
         int result=town::autoplay(window,renderer,display,options.materials,smoke,capture);
         if (validation.errors.load()) throw std::runtime_error("Vulkan validation error");
@@ -483,6 +492,7 @@ int main(int argc, char** argv) try {
         for(int i=1;i<argc;++i)if(!options.parse(i,argc,argv))
             throw std::invalid_argument("Invalid town benchmark option");
         if(options.bounds)throw std::invalid_argument("Town geometry already has bounds");
+        if(options.period!=1200&&options.route!="stream")throw std::invalid_argument("Use --gpu-period with stream");
         return run(false,nullptr,{},{},0,{},false,options);
     }
     if (argc==2 && std::string_view(argv[1])=="--ai-playtest") return run(false,nullptr,{},{},0,{},true);

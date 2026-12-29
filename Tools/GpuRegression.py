@@ -40,7 +40,12 @@ def read(path):
     config.update({key: rows[0][key] for key in WORKLOAD if key in rows[0]})
     samples = []
     warmup = 0
-    invalid = 0
+    invalid = untimed = 0
+    # Identical frame schedules must also submit equivalent geometry. Town
+    # streaming finishes asynchronously, so check its arrivals separately.
+    track_fields = ["hour", "lights", "rain_particles"]
+    if config["route"] != "stream":
+        track_fields += ["source_triangles", "lod_triangles", "lod0", "lod1", "lod2", "lod3"]
     for i, row in enumerate(rows):
         if row["version"] != "1" or int(row["frame"]) != i or int(row["submission"]) != i + 1:
             raise ValueError(f"{path} has an unexpected schema, gap or duplicate at frame {i}")
@@ -50,13 +55,18 @@ def read(path):
             raise ValueError(f"{path} presentation interrupted on frame {i}")
         if any(row[k] != v for k, v in config.items()) or int(row["rejected"]):
             raise ValueError(f"{path} settings changed or streaming failed on frame {i}")
+        if row["captured"] not in ("0", "1") or row.get("focus_ready", "1") not in ("0", "1"):
+            raise ValueError(f"{path} invalid capture or residency flag on frame {i}")
         if row["timed"] == "1":
             total = number(row, "gpu_ms")
             measured = sum(number(row, name + "_ms") for name in PASSES)
             if total <= 0 or abs(measured - total) > max(.01, total * .0001):
                 raise ValueError(f"{path} inconsistent GPU timestamps at frame {i}")
-        elif row["gpu_ms"] or any(row[p + "_ms"] for p in PASSES):
-            raise ValueError("a missing timestamp must be empty")
+        else:
+            untimed += 1
+            if row["gpu_ms"] or any(row[p + "_ms"] for p in PASSES) or any(
+                    row[k] for k in row if k.startswith("detail_") and k.endswith("_ms")):
+                raise ValueError("a missing timestamp must be empty")
         if row["phase"] == "warmup" and warmup == i:
             warmup += 1
         elif row["phase"] != "sample":
@@ -77,18 +87,19 @@ def read(path):
         "load_to_first_ms": number(rows[0], "frame_ms"),
         "startup": {k: number(rows[0], k) for k in rows[0] if k.endswith("_init_ms") and rows[0][k]},
         "cache_input": int(rows[0].get("cache_in", 0)),
+        "untimed": untimed,
         "focus_missing": sum(r.get("focus_ready", "1") != "1" for r in rows),
         "stream_laps": len(samples) // max(1, int(config.get("period", 1200))) if config["route"] == "stream" else 0,
         "over_33_ms": sum(number(r, "frame_ms") > 1000 / 30 for r in samples),
         "peaks": {k: max(int(r[k]) for r in rows) for k in
                   ("heap_bytes", "staging_bytes", "queued", "world_bytes", "texture_bytes", "table_bytes",
                    "growth_bytes", "deferred_bytes", "sparse_bytes", "uploaded_bytes", "rain_particles") if k in rows[0]},
-        "times": times, "track": [(r["hour"], r["lights"]) for r in rows],
+        "times": times, "track": [tuple(r.get(k) for k in track_fields) for r in rows],
         "sdk": {k: rows[-1][k] or None for k in ("sdk_rendered", "sdk_presented")},
     }
 
 
-def compare(before, after, metric):
+def compare(before, after, metric, *, same_program=False):
     runs = before + after
     if len(before) != len(after) or not before:
         raise ValueError("expected paired runs")
@@ -98,6 +109,12 @@ def compare(before, after, metric):
                 raise ValueError(f"incompatible runs ({key})")
     config = before[0]["config"]
     refusal = []
+    if same_program:
+        refusal.append("same executable, baseline variation only")
+    if any(r["untimed"] for r in runs):
+        refusal.append("missing GPU timestamps")
+    if config["route"] == "stream" and metric != "stream":
+        refusal.append("use the stream metric for town round trips")
     if not all(k in config for k in WORKLOAD):
         refusal.append("incomplete workload metadata")
     if any(r["focus_missing"] for r in runs):
@@ -117,17 +134,22 @@ def compare(before, after, metric):
         refusal.append("need at least five paired runs")
     if config["vsync"] != "0" or config["fg_request"] != "1" or config["fsr_fg_request"] != "0":
         refusal.append("frame pacing or generation is enabled")
-    if config["power"] == "unknown":
+    if config["power"].strip().casefold() in ("", "unknown"):
         refusal.append("missing power profile")
-    if refusal:
-        return {"status": "unmeasured", "reasons": refusal}
     key, quantile = ("gpu_ms", "p95") if metric == "gpu" else ("frame_ms", "p99")
     def score(run):
         return run["times"][key][quantile]
+    if refusal and not all(key in r["times"] for r in runs):
+        return {"status": "unmeasured", "reasons": refusal}
     base = [score(r) for r in before]
-    if min(base) <= 0:
-        raise ValueError("non-positive baseline")
+    if min(base) <= 0 or min(score(r) for r in after) <= 0:
+        raise ValueError("non-positive sample")
     noise = (max(base) - min(base)) / median(base)
+    if refusal:
+        report = {"status": "unmeasured", "reasons": refusal}
+        if len(base) > 1:
+            report.update(metric=[key, quantile], baseline_range_fraction=noise)
+        return report
     gains = [1 - score(b) / score(a) for a, b in zip(before, after)]
     gain = median(gains)
     passed = gain >= .05 and gain > noise and sum(g > 0 for g in gains) >= math.ceil(.8 * len(gains))
@@ -143,7 +165,8 @@ def overhead(basic, detailed):
     for key in ("build", "warmup", "valid", "track"):
         if basic[key] != detailed[key]:
             raise ValueError(f"unmatched profiles ({key})")
-    if not basic["warmup"] or not basic["valid"] or any(r["excluded"] for r in (basic, detailed)):
+    if not basic["warmup"] or not basic["valid"] or any(
+            r["excluded"] or r["untimed"] for r in (basic, detailed)):
         raise ValueError("use warmed runs without captures or invalid samples")
     measures = {}
     for key in ("gpu_ms", "record_ms", "frame_ms"):
@@ -249,7 +272,8 @@ def main():
         for name in (list(runs) if index % 2 == 0 else reversed(runs)):
             dest = options.out / f"{name}-{index}.csv"
             runs[name].append(run(getattr(options, name), dest, args))
-    result = compare(runs["before"], runs["after"], options.metric)
+    result = compare(runs["before"], runs["after"], options.metric,
+                     same_program=options.before.samefile(options.after))
     result["images"] = checks
     data = json.dumps(result, indent=2)
     (options.out / "comparison.json").write_text(data + "\n", encoding="utf-8")

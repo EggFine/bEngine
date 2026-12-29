@@ -36,6 +36,11 @@ class Regression(unittest.TestCase):
         result = self.parse(rows)
         self.assertEqual((result["valid"], result["excluded"]), (1, 2))
         self.assertEqual(result["times"]["gpu_ms"]["p99"], 9)
+        self.assertEqual(result["untimed"], 1)
+        with self.assertRaises(ValueError):
+            self.parse([{**rows[-2], "frame": "0", "submission": "1", "detail_ui_ms": "0.1"}])
+        with self.assertRaises(ValueError):
+            self.parse([{**row(0), "captured": "2"}])
         for key, value in (("gpu_ms", "nan"), ("submission", "2"), ("generation", "3"),
                            ("presented", "0"), ("rejected", "1"), ("width", "9"), ("Scene_ms", "5")):
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -63,10 +68,18 @@ class Regression(unittest.TestCase):
         self.assertEqual(status([score(10)] * 5), "regression")
         self.assertEqual(status([score(8, excluded=1)] * 5), "unmeasured")
         self.assertEqual(status([score(8, focus_missing=1)] * 5), "unmeasured")
+        self.assertEqual(status([score(8, untimed=1)] * 5), "unmeasured")
+        repeated = gpu.compare(baseline, [score(7)] * 5, "gpu", same_program=True)
+        self.assertEqual(repeated["status"], "unmeasured")
+        self.assertEqual(repeated["baseline_range_fraction"], 0)
+        staged = self.parse([{**row(i), "lod_triangles": "17"} for i in range(1320)])
+        with self.assertRaisesRegex(ValueError, "track"):
+            status([staged] * 5)
         self.assertEqual(gpu.compare(baseline, baseline, "stream")["status"], "unmeasured")
         stream = {**run, "stream_laps": 10, "config": {**run["config"], "period": "1200", "route": "stream"}}
         faster = {**stream, "times": {"frame_ms": {"p99": 9}}}
         self.assertEqual(gpu.compare([stream] * 5, [faster] * 5, "stream")["status"], "pass")
+        self.assertEqual(gpu.compare([stream] * 5, [stream] * 5, "gpu")["status"], "unmeasured")
         one_lap = {**faster, "stream_laps": 1}
         self.assertEqual(gpu.compare([stream] * 5, [one_lap] * 5, "stream")["status"], "unmeasured")
         with self.assertRaises(ValueError):

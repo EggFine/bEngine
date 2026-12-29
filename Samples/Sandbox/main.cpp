@@ -168,7 +168,8 @@ void parse(Options& opt, int argc, char** argv) {
     if(opt.bench.configured&&!opt.bench)throw std::invalid_argument("GPU options require --gpu-benchmark");
     if(opt.bench){
         if(opt.bench.period!=1200)throw std::invalid_argument("Use --gpu-period in a town stream benchmark");
-        if(opt.smoke||opt.software||opt.gyro||opt.animate||opt.bench.route=="stream")
+        if(opt.smoke||opt.software||opt.gyro||opt.animate||opt.bench.route=="stream"||
+           opt.bench.route=="entry"||opt.bench.route=="knockdown")
             throw std::invalid_argument("Use a fixed Vulkan scene for the GPU benchmark");
         opt.validation|=opt.bench.validate;
     }

@@ -24,14 +24,16 @@ inline Start approach(WorldRuntime& w) {
 }
 
 // Keep simulation time fixed while a door or cabinet's collision is recooked.
-inline void settle(WorldRuntime& w) {
+inline void settle(WorldRuntime& w,const auto& observe) {
     using namespace std::chrono_literals;
     auto until=std::chrono::steady_clock::now()+30s;
     while (!w.settled() || w.stats().rejected) {
         w.update(w.absolute(w.motor().state().feet),0);
+        observe(w.stats());
         if (w.stats().rejected || std::chrono::steady_clock::now()>until)
             throw std::runtime_error("Could not settle player tile: "+w.stats().lastError);
         if (!w.settled()) std::this_thread::sleep_for(1ms);
     }
 }
+inline void settle(WorldRuntime& w) { settle(w,[](const WorldStats&){}); }
 } // namespace town

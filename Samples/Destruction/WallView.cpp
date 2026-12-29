@@ -169,7 +169,10 @@ std::optional<uint16_t> pickCell(const physics::WallSpec& wall,glm::vec2 uv){
     return uint16_t(int(p.y)*wall.columns+int(p.x));
 }
 
-std::vector<uint8_t> drawWall(const WallTrace& trace,unsigned step,Extent size){
+// The model pointers borrow this stack frame. Both render paths consume
+// the poses here, before the temporary meshes go out of scope.
+template<typename Consume>
+static auto wallView(const WallTrace& trace,unsigned step,Extent size,bool ground,Consume consume){
     if(!step||step>trace.frames.size()||size.width<=0||size.height<=0)throw std::invalid_argument("Invalid preview frame");
     const auto& f=trace.frames[step-1];
     const auto& wall=trace.trial.wall;
@@ -238,7 +241,7 @@ std::vector<uint8_t> drawWall(const WallTrace& trace,unsigned step,Extent size){
             shadows.push_back({vec2(m.x,m.z),1/(r*r),2.f/(1+52*m.y*m.y)});
         }
     }
-    plane(floor,shadows);
+    if(ground)plane(floor,shadows);
     Layer3D view;
     view.models=models;
     camera(view,wall,withActor,size);
@@ -246,8 +249,43 @@ std::vector<uint8_t> drawWall(const WallTrace& trace,unsigned step,Extent size){
     view.light={.73f,.703f,.675f};
     view.ambient={.50f,.53f,.61f};
     view.gloss=.14f;
-    LayerBuffer buffer;
-    const auto pixels=buffer.render(size,view);
-    return {pixels.begin(),pixels.end()};
+    return consume(view);
+}
+
+void wallGeometry(const WallTrace& trace,unsigned step,Mesh& out,uint32_t material){
+    out.vertices.clear();
+    out.indices.clear();
+    out.parts.clear();
+    wallView(trace,step,{16,9},false,[&](const Layer3D& view){
+        for(const auto& model:view.models){
+            const auto& mesh=*model.mesh;
+            if(mesh.indices.empty())continue;
+            const auto base=uint32_t(out.vertices.size());
+            DrawRange part{uint32_t(out.indices.size()),uint32_t(mesh.indices.size()),false,material};
+            glm::vec3 low{1.e20f},high{-1.e20f};
+            // The trial uses rigid transforms only.
+            for(auto v:mesh.vertices){
+                v.position=glm::vec3(model.transform*glm::vec4(v.position,1));
+                v.normal=glm::mat3(model.transform)*v.normal;
+                v.color*=glm::vec4(model.tint,1);
+                low=glm::min(low,v.position);
+                high=glm::max(high,v.position);
+                out.vertices.push_back(v);
+            }
+            for(auto i:mesh.indices)out.indices.push_back(base+i);
+            part.center=.5f*(low+high);
+            part.radius=.5f*glm::length(high-low);
+            part.drawDistance=120;
+            out.parts.push_back(part);
+        }
+    });
+}
+
+std::vector<uint8_t> drawWall(const WallTrace& trace,unsigned step,Extent size){
+    return wallView(trace,step,size,true,[&](const Layer3D& view){
+        LayerBuffer buffer;
+        const auto pixels=buffer.render(size,view);
+        return std::vector<uint8_t>(pixels.begin(),pixels.end());
+    });
 }
 } // namespace be::play

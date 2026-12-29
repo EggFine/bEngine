@@ -265,6 +265,13 @@ if(BENGINE_GPU_TESTS)
     if(TARGET bEngineWorldSandbox)
         add_test(NAME world.vulkan COMMAND bEngineWorldSandbox --smoke-test)
         add_test(NAME world.player.vulkan COMMAND bEngineWorldSandbox --ai-smoke-test)
+        foreach(route IN ITEMS entry knockdown)
+            add_test(NAME world.${route}.vulkan COMMAND bEngineWorldSandbox
+                --gpu-benchmark "${CMAKE_CURRENT_BINARY_DIR}/${route}.csv" --gpu-route ${route}
+                --gpu-warmup 1 --gpu-frames 3 --gpu-size 640 360 --gpu-validate --gpu-detail
+                --gpu-capture "${CMAKE_CURRENT_BINARY_DIR}/${route}.png")
+            set_tests_properties(world.${route}.vulkan PROPERTIES LABELS gpu TIMEOUT 180 ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
+        endforeach()
         set_tests_properties(world.vulkan world.player.vulkan PROPERTIES LABELS gpu TIMEOUT 120 ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
     endif()
     add_test(NAME engine.autolod.vulkan COMMAND bEngineLodTests --gpu)

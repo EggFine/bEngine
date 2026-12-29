@@ -153,6 +153,31 @@ void exercise(const std::filesystem::path& bin,ValidationLog& validation) {
         capture();
         if(i>=2)require(!renderer.timings().occlusion,"Unbounded geometry launched Hi-Z");
     }
+    // A build with Tests/Planar.slang exercises the optional two-layer
+    // atlas. Its second half must be initialized even if the first is empty.
+    if(renderer.timings().mirrored){
+        const auto layers=[&](uint32_t expected){
+            const auto id=number+1;
+            do { capture(); } while(renderer.timings().key.submission<id && number<id+4);
+            const auto t=renderer.timings();
+            require(t.key.submission==id&&t.mirrorLayers==expected&&t.mirrored==(expected!=0),
+                    "Mirror capture reused the wrong atlas layers");
+        };
+        view.reflectionPlanes={0,-2};
+        layers(2);
+        view.captureReflections=false;
+        layers(0);
+        view.captureReflections=true;
+        for(auto& m:scene.mesh.materials)m.waterSurface=true;
+        renderer.reloadScene(scene.mesh);
+        view.reflectionPlanes={0,0};
+        layers(1);
+        layers(0);
+        view.reflectionPlanes={0,-2};
+        layers(2);
+        layers(0);
+        std::cout<<"Checked two-plane captures and empty atlas reuse\n";
+    }
     require(cpuChecked,"Missing CPU counter test");
     std::cout<<number<<" submissions, "<<previousGeneration<<" generations, GPU-driven "<<gpuChecked<<"\n";
 }

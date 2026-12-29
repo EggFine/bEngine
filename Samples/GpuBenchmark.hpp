@@ -54,7 +54,8 @@ struct Options {
         }
         else if(arg=="--gpu-route"){
             route=value();
-            if(route!="static"&&route!="turn"&&route!="stream"&&route!="weather"&&route!="cut")
+            if(route!="static"&&route!="turn"&&route!="stream"&&route!="weather"&&route!="cut"&&
+               route!="entry"&&route!="knockdown")
                 throw std::invalid_argument("Unknown camera route");
         }
         else if(arg=="--gpu-power")power=value();
