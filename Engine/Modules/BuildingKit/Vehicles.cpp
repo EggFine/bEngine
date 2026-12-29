@@ -239,7 +239,7 @@ struct Smith {
     const Stuff glass = burnt || level > 1 ? soot : Stuff{Surface::CarGlass, {.046f,.086f,.098f}};
     const V colour = paintOf(make.paint, make.type);
     float waist = .95f; // How high its sides are under the windows.
-    std::vector<Pane> panes;
+    std::vector<Pane> panes{};
 
     // Where the fire burnt longest the steel is grey with ash. Lower down it
     // rusts, and over the windows it is black.

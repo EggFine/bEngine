@@ -79,7 +79,7 @@ struct Assembler {
     Library& library;
     const Building& building;
     const std::vector<Component> table;
-    const std::vector<Fitting> fittings;
+    const std::vector<Fitting>& fittings;
     const std::vector<StairPlan> flights;
     const int32_t raised;
     const Options options;
@@ -94,11 +94,32 @@ struct Assembler {
         out.push_back({shape, floor, component, position, turn, reach, fitting, role, well, shuts});
     }
 
-    // The building's fitting of a type on a window or balcony, or null.
+    // Only these three fixture types are queried by host. Keep the first
+    // match in a caller-supplied list, without reordering any instances.
+    struct Mounts {
+        std::vector<const Fitting*> windows, doors, balconies;
+    };
+    std::vector<Mounts> mounts{};
+    void indexFittings() {
+        mounts.resize(building.floors.size());
+        for (const auto& x : fittings) {
+            if (size_t(x.floor) >= mounts.size()) continue;
+            auto& m = mounts[size_t(x.floor)];
+            const auto& f = building.floors[size_t(x.floor)];
+            auto bind = [&](auto& slots, size_t count) {
+                if (size_t(x.source) >= count) return;
+                if (slots.empty()) slots.resize(count);
+                if (!slots[size_t(x.source)]) slots[size_t(x.source)] = &x;
+            };
+            if (x.type == Fixture::Sash) bind(m.windows, f.windows.size());
+            if (x.type == Fixture::Shutter) bind(m.doors, f.doors.size());
+            if (x.type == Fixture::Apron) bind(m.balconies, f.balconies.size());
+        }
+    }
     const Fitting* on(Fixture type, int32_t storey, int32_t source) const {
-        for (const Fitting& x : fittings)
-            if (x.type == type && x.floor == storey && x.source == source) return &x;
-        return nullptr;
+        const auto& m = mounts[size_t(storey)];
+        const auto& slots = type == Fixture::Sash ? m.windows : type == Fixture::Shutter ? m.doors : m.balconies;
+        return size_t(source) < slots.size() ? slots[size_t(source)] : nullptr;
     }
 
     // The flight that leaves a stairwell, or reaches it.
@@ -524,6 +545,7 @@ struct Assembler {
     }
 
     void run() {
+        indexFittings();
         // The openings of every wall, from the table's own doors and windows.
         std::map<std::pair<int32_t, int32_t>, std::vector<Hole>> holes;
         rows.resize(building.floors.size());
@@ -648,7 +670,9 @@ struct Assembler {
 
 std::vector<Instance> assemble(Library& library, const Building& building, const Options& options) {
     if (building.empty()) return {};
-    Assembler a{library, building, components(building), options.fittings ? *options.fittings : exterior(building), stairs(building), plinth(building), options, {}};
+    const auto generated = options.fittings ? std::vector<Fitting>{} : exterior(building);
+    const auto& fittings = options.fittings ? *options.fittings : generated;
+    Assembler a{library, building, components(building), fittings, stairs(building), plinth(building), options, {}};
     a.run();
     return std::move(a.out);
 }

@@ -91,7 +91,7 @@ struct Dresser {
     const Household& home = b.households[size_t(who)];
     det::Rng rng{det::child(home.seed, 0x0e1)};
     const Taste t = taste(b, manner, home, rng);
-    std::vector<Opening> openings;
+    std::vector<Opening> openings{};
 
     Fitting on(const Face& k, Fixture type, uint8_t style) const {
         Fitting x;

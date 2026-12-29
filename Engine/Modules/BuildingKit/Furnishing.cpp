@@ -124,7 +124,6 @@ uint32_t Workshop::front(float width, float height, Front kind, Stuff s, bool ri
     Library::Key key{FrontPiece, mm(width), mm(height), int32_t(kind), right};
     describe(key, s);
     return cut(key, [=](Bench& k) {
-        using B = Builder;
         // From its hinge at x = 0 to the free edge, whichever way that lies.
         const auto board = [&](Stuff m, float x0, float y0, float z0, float x1, float y1, float z1) {
             k.board(m, {right ? -x1 : x0, y0, z0}, {right ? -x0 : x1, y1, z1});

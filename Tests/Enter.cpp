@@ -229,6 +229,31 @@ void furniture(const Building& b, const std::string& what) {
 }
 
 // Moving parts and levels of detail retain their own material coordinates.
+void customFittings() {
+    const auto b = generate({{420 * Grid, 160 * Grid, 0}, Kind::WalkUp, 5, 6});
+    const auto parts = components(b);
+    const auto all = exterior(b);
+    const auto sash = std::ranges::find(all, Fixture::Sash, &Fitting::type);
+    check(sash != all.end(), "Sample has no window fitting");
+    kit::Library library;
+    std::vector<Fitting> list;
+    const auto checkHost = [&](int expected) {
+        const auto pieces = kit::assemble(library, b, {.shell = true, .fittings = &list});
+        bool found = false;
+        for (const auto& piece : pieces) {
+            if (piece.component < 0 || piece.role != kit::Role::Filled) continue;
+            const auto& c = parts.at(size_t(piece.component));
+            if (c.part != Part::Window || c.floor != sash->floor || c.source != sash->source) continue;
+            check(piece.fitting == expected, "Custom fitting must use the first match");
+            found = true;
+        }
+        check(found, "Missing host window");
+    };
+    checkHost(-1);
+    list = {*sash, *sash};
+    checkHost(0);
+}
+
 void finishes() {
     using S = kit::Surface;
     kit::Library library;
@@ -355,6 +380,7 @@ void stored() {
 } // namespace
 
 int main() try {
+    customFittings();
     finishes();
     stored();
     for (const Case& c : Cases) {

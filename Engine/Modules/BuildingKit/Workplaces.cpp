@@ -98,7 +98,6 @@ FurnitureModel stall(Library& library, const FurnitureMake& m) {
             k.board(metal, {x < 0 ? -h : h - .03f, 0, d - .05f}, {x < 0 ? -h + .03f : h, low, d - .02f});
         }
         k.board(metal, {-h, top, d - .04f}, {h, top + .03f, d - .01f});
-        const Stuff tile{Surface::Tile, {.95f, .95f, .95f}};
         for (const float x : {-.125f, .095f}) k.pad(china, {x, 0, .2f}, {x + .03f, .015f, .72f}, .007f);
         k.pad(china, {-.125f, 0, .18f}, {.125f, .015f, .22f}, .007f);
         k.pad(china, {-.125f, 0, .7f}, {.125f, .06f, .735f}, .014f);
