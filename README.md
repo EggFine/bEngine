@@ -103,6 +103,8 @@ These games use different combinations of engine modules. The screenshots come f
 
 Richman is a property trading game for two to eight players. Its [city](https://github.com/EggFine/Richman/blob/main/Source/TransitScene.cpp) and overhead strategy view share the same meshes. [Directed routes and curves](Docs/Transit.md) drive junctions, transfers and station animations, with [timelines and replay](Docs/Playback.md) for dice and history.
 
+The [guidance and shared input helpers](Docs/Guidance.md) support pass-and-play controls, guided practice, spatial focus and configurable rules in Richman.
+
 <table>
   <tr>
     <td width="33%"><img width="225" alt="Richman main menu" src="https://raw.githubusercontent.com/EggFine/Richman/main/Docs/Menu.png"><br><sub>Main menu</sub></td>

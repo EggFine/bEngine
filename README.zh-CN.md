@@ -103,6 +103,8 @@
 
 Richman 是一款支持 2 至 8 人联机的地产桌游。[城市场景](https://github.com/EggFine/Richman/blob/main/Source/TransitScene.cpp)和策略俯视共用同一套三维网格。游戏用[有向图和曲线](Docs/Transit.md)计算支路、交通换乘、轨道显示与站内动作，用[时间轴与回放](Docs/Playback.md)同步骰子动画和历史快照。
 
+Richman 还使用[教学与共享输入接口](Docs/Guidance.md)实现手柄轮流操作、引导练习、方向导航与可选规则。
+
 <table>
   <tr>
     <td width="33%"><img width="225" alt="大富翁主菜单" src="https://raw.githubusercontent.com/EggFine/Richman/main/Docs/Menu.png"><br><sub>主菜单</sub></td>

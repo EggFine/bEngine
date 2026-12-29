@@ -1,3 +1,8 @@
+add_executable(bEngineGuidanceTests Guidance.cpp)
+target_link_libraries(bEngineGuidanceTests PRIVATE bEngine::Engine)
+bengine_target(bEngineGuidanceTests)
+add_test(NAME engine.guidance COMMAND bEngineGuidanceTests)
+
 find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME engine.gpu_report COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/GpuReport.py")
