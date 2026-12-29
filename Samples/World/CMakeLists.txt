@@ -1,3 +1,18 @@
+add_library(bEngineGuard MODULE GuardPlugin.cpp)
+target_include_directories(bEngineGuard PRIVATE "../../Engine")
+set_target_properties(bEngineGuard PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+bengine_target(bEngineGuard)
+install(TARGETS bEngineGuard LIBRARY DESTINATION . RUNTIME DESTINATION .)
+
+add_executable(bEngineServer Server.cpp)
+target_link_libraries(bEngineServer PRIVATE bEngine::Session)
+bengine_target(bEngineServer)
+install(TARGETS bEngineServer RUNTIME DESTINATION .)
+
+if(NOT BENGINE_3D)
+    return()
+endif()
+
 add_executable(bEngineWorldSandbox main.cpp)
 target_link_libraries(bEngineWorldSandbox PRIVATE bEngine::WorldRenderer bEngine::Playtest bEngine::Audio SDL3::SDL3)
 add_dependencies(bEngineWorldSandbox bEngineShaders)

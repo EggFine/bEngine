@@ -1,0 +1,23 @@
+add_executable(bEnginePack Pack.cpp)
+target_link_libraries(bEnginePack PRIVATE bEngine::Assets bEngine::Mixer)
+if(TARGET bEngineSceneAssets)
+    target_link_libraries(bEnginePack PRIVATE bEngine::SceneAssets)
+    target_compile_definitions(bEnginePack PRIVATE BENGINE_PACK_SCENES)
+endif()
+bengine_target(bEnginePack)
+install(TARGETS bEnginePack RUNTIME DESTINATION .)
+
+if(BENGINE_WORLD_RUNTIME)
+    add_executable(bEngineEditor Editor.cpp)
+    target_link_libraries(bEngineEditor PRIVATE bEngine::Gameplay SDL3::SDL3)
+    bengine_target(bEngineEditor)
+
+    add_executable(bEngineBenchmark Benchmark.cpp)
+    target_link_libraries(bEngineBenchmark PRIVATE bEngine::Session)
+    bengine_target(bEngineBenchmark)
+    install(TARGETS bEngineEditor bEngineBenchmark RUNTIME DESTINATION .)
+endif()
+
+if(BENGINE_MCP)
+    add_subdirectory(MCP)
+endif()

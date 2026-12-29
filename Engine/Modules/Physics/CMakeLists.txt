@@ -16,12 +16,8 @@ FetchContent_Declare(JoltPhysics URL "${joltArchive}" URL_HASH "SHA256=${joltHas
     SOURCE_SUBDIR Build SYSTEM EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(JoltPhysics)
 configure_file("${joltphysics_SOURCE_DIR}/LICENSE" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Licenses/Jolt.txt" COPYONLY)
-add_library(bEnginePhysics STATIC World.cpp Shapes.cpp Ragdoll.cpp GetUp.cpp Fracture.cpp)
-add_library(bEngine::Physics ALIAS bEnginePhysics)
-target_include_directories(bEnginePhysics PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+bengine_library(Physics World.cpp Shapes.cpp Ragdoll.cpp GetUp.cpp Fracture.cpp)
 target_link_libraries(bEnginePhysics PUBLIC glm::glm-header-only PRIVATE Jolt)
-target_compile_features(bEnginePhysics PUBLIC cxx_std_23)
-bengine_target(bEnginePhysics)
 # Keep the subclasses of Jolt interfaces ABI-compatible with Jolt on ELF.
 if(NOT MSVC AND NOT CPP_RTTI_ENABLED)
     target_compile_options(bEnginePhysics PRIVATE -fno-rtti)
