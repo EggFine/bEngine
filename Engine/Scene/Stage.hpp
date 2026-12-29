@@ -49,19 +49,20 @@ class Stage {
   public:
     // Mesh references stay with the caller until the submitted layer is drawn.
     Node add(const Mesh* mesh, glm::mat4 local = glm::mat4(1), Node parent = root, glm::vec3 tint = glm::vec3(1),
-             Surface3D surface = {});
+             Surface3D surface = {}, uint32_t layers = ~0u);
     void move(Node, glm::mat4 local);
     void remove(Node); // Remove the subtree. Handles are never recycled.
     void clear();
     glm::mat4 world(Node) const;
     // Nodes are kept in parent-first order. Group instances only for opaque layers.
-    std::span<const Model3D> models(bool group = false);
+    std::span<const Model3D> models(bool group = false, uint32_t visible = ~0u);
 
   private:
     struct Entry {
         Node id, parent;
         Model3D local;
         glm::mat4 global;
+        uint32_t layers;
     };
     std::vector<Entry> entries_;
     std::vector<Model3D> draws_;

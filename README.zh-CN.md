@@ -101,7 +101,7 @@
 
 ### [大富翁 Richman](https://github.com/EggFine/Richman)
 
-一款支持 2 至 8 人的地产桌游，可以单人挑战 AI，也可以局域网联机。游戏通过[混合绘制](Docs/Mixed.md)在 2D 棋盘与操作界面之间放置三维骰子、建筑和棋子。[Models.cpp](https://github.com/EggFine/Richman/blob/main/Source/Models.cpp) 展示了如何缓存静止的棋子，以及如何在骰子翻滚时按姿态重新绘制。 Richman 还用[时间轴和回放](Docs/Playback.md)控制落骰、逐步播放和历史查看，并使用网络模块传输对局状态。 8.3 版的[城市镜头](https://github.com/EggFine/Richman/blob/main/Source/Director.cpp)让玩家在同一回合里切换平面棋盘和可操作的三维城市。
+Richman 是一款支持 2 至 8 人联机的地产桌游。[城市场景](https://github.com/EggFine/Richman/blob/main/Source/TransitScene.cpp)和策略俯视共用同一套三维网格。游戏用[有向图和曲线](Docs/Transit.md)计算支路、交通换乘、轨道显示与站内动作，用[时间轴与回放](Docs/Playback.md)同步骰子动画和历史快照。
 
 <table>
   <tr>
@@ -353,6 +353,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::Scene3D` | `BENGINE_ENTITIES` / `BENGINE_MIXED` 或 `BENGINE_3D` | [场景与镜头](Docs/Mixed.md#交互场景)，含父子变换、路径、射线拾取、日照及静态 glTF 模型缓存。 |
 | `bEngine::Playback` | 按需链接 | [事件、时间轴与回放](Docs/Playback.md)，支持无窗口运行。 |
 | `bEngine::Network` | 按需链接 | 非阻塞 IPv4 消息通道与局域网房间广播。 |
+| `bEngine::Routes` | 按需链接 | [有向图与路径查询](Docs/Transit.md)，无需窗口、物理或渲染模块。 |
 | `bEngine::Audio` | `BENGINE_AUDIO` 或 `BENGINE_2D` | `AudioDevice` 管理 SDL 设备，`AudioPlayer` 播放 WAV。可单独使用。 |
 | `bEngine::Renderer2D` | `BENGINE_2D` | SDL 画布、图像和文字。为兼容已有项目继续传递音频依赖。 |
 | `bEngine::Renderer2D` | `BENGINE_MIXED` | [混合绘制](Docs/Mixed.md)。把有独立深度缓冲的 `be::Mesh` 实例画成透明图层，在画布里和 2D 指令交错使用。自动启用 2D 和 GLM，不要求 Vulkan 设备。Windows 可用 D3D11 实例化绘制和方向光阴影。 [命名部件](Docs/Mixed.md#从-blender-到独立部件)支持材质粗糙度、自发光和可选四倍多重采样。 |

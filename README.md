@@ -101,7 +101,7 @@ These games use different combinations of engine modules. The screenshots come f
 
 ### [Richman](https://github.com/EggFine/Richman)
 
-Richman is a property trading game for two to eight players, with computer opponents and LAN play. It uses [mixed rendering](Docs/Mixed.md) to place 3D dice, buildings and playing pieces between the 2D board and its controls. [Models.cpp](https://github.com/EggFine/Richman/blob/main/Source/Models.cpp) shows how to cache still pieces and render a new pose as the dice tumble. Richman also uses the [timeline and replay API](Docs/Playback.md) for dice impacts, manual steps and match history, and Network for LAN state updates. In 8.3, the [city camera](https://github.com/EggFine/Richman/blob/main/Source/Director.cpp) tracks moving pieces as players switch between the flat board and the playable city.
+Richman is a property trading game for two to eight players. Its [city](https://github.com/EggFine/Richman/blob/main/Source/TransitScene.cpp) and overhead strategy view share the same meshes. [Directed routes and curves](Docs/Transit.md) drive junctions, transfers and station animations, with [timelines and replay](Docs/Playback.md) for dice and history.
 
 <table>
   <tr>
@@ -353,6 +353,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::Scene3D` | `BENGINE_ENTITIES` / `BENGINE_MIXED` or `BENGINE_3D` | [Scene nodes and camera](Docs/Mixed.md#交互场景), path sampling, ray picking, daylight and static glTF caching. |
 | `bEngine::Playback` | On demand | [Events, timelines and state replay](Docs/Playback.md), usable without a window. |
 | `bEngine::Network` | On demand | Nonblocking framed IPv4 connections and LAN announcements. |
+| `bEngine::Routes` | On demand | [Directed paths and exact budgets](Docs/Transit.md) without window, physics or rendering dependencies. |
 | `bEngine::Audio` | `BENGINE_AUDIO` or `BENGINE_2D` | `AudioDevice` manages the SDL device and `AudioPlayer` plays WAV files. Usable on its own. |
 | `bEngine::Renderer2D` | `BENGINE_2D` | SDL canvas, images and text. Still pulls in audio for existing projects. |
 | `bEngine::Renderer2D` | `BENGINE_MIXED` | [Mixed 2D and 3D](Docs/Mixed.md). Render depth-tested `be::Mesh` instances to transparent images and interleave them with canvas drawing. Enables 2D and GLM. Works without a Vulkan device. D3D11 on Windows supports instancing and directional shadows. [Named model parts](Docs/Mixed.md#从-blender-到独立部件) add roughness and emission. D3D11 supports optional 4× MSAA. |

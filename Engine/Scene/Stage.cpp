@@ -106,10 +106,11 @@ size_t Stage::lookup(Node id) const {
     if (it == entries_.end() || it->id != id) throw std::out_of_range("Invalid scene node");
     return size_t(it - entries_.begin());
 }
-Node Stage::add(const Mesh* mesh, mat4 local, Node parent, vec3 tint, Surface3D surface) {
+Node Stage::add(const Mesh* mesh, mat4 local, Node parent, vec3 tint, Surface3D surface, uint32_t layers) {
     if (!next_) throw std::overflow_error("Scene node IDs exhausted");
     const auto matrix = world(parent) * local;
-    entries_.push_back({next_, parent, {mesh, local, tint, surface}, matrix});
+    if (parent != root) layers &= entries_[lookup(parent)].layers;
+    entries_.push_back({next_, parent, {mesh, local, tint, surface}, matrix, layers});
     return next_++;
 }
 mat4 Stage::world(Node id) const {
@@ -137,10 +138,11 @@ void Stage::clear() {
     entries_.clear();
     draws_.clear();
 }
-std::span<const Model3D> Stage::models(bool group) {
+std::span<const Model3D> Stage::models(bool group, uint32_t visible) {
     draws_.clear();
     for (const auto& e : entries_)
-        if (e.local.mesh) draws_.push_back({e.local.mesh, e.global, e.local.tint, e.local.surface});
+        if (e.local.mesh && (e.layers & visible))
+            draws_.push_back({e.local.mesh, e.global, e.local.tint, e.local.surface});
     if (group)
         std::stable_sort(draws_.begin(), draws_.end(),
                          [](auto& a, auto& b) { return std::less<const Mesh*>{}(a.mesh, b.mesh); });

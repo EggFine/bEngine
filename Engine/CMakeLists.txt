@@ -10,6 +10,7 @@ function(bengine_library name)
 endfunction()
 
 find_package(Threads REQUIRED)
+bengine_library(Routes EXCLUDE_FROM_ALL Navigation/Graph.cpp)
 bengine_library(Playback EXCLUDE_FROM_ALL Animation/Timeline.cpp Core/Replay.cpp)
 
 bengine_library(Network EXCLUDE_FROM_ALL Network/Channel.cpp)
@@ -53,7 +54,7 @@ bengine_library(Mixer EXCLUDE_FROM_ALL
 target_include_directories(bEngineMixer SYSTEM PRIVATE "${stb_SOURCE_DIR}")
 target_link_libraries(bEngineMixer PUBLIC bEngine::Files)
 if(BENGINE_3D OR BENGINE_MIXED OR BENGINE_ENTITIES)
-    bengine_library(Scene3D Scene/Stage.cpp Renderer/Daylight.cpp Renderer/Layer3D.cpp Assets/ModelCache.cpp)
+    bengine_library(Scene3D Scene/Stage.cpp Scene/Transit.cpp Renderer/Daylight.cpp Renderer/Layer3D.cpp Assets/ModelCache.cpp)
     target_include_directories(bEngineScene3D SYSTEM PRIVATE "${cgltf_SOURCE_DIR}")
     target_link_libraries(bEngineScene3D PUBLIC bEngine::Files glm::glm-header-only)
 endif()
