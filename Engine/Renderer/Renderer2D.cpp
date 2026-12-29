@@ -170,6 +170,7 @@ struct Renderer2D::Impl {
         const float baseline = std::round(style.size * .88f);
         float x = 0, y = 0, width = 0;
         size_t index = 0;
+        SDL_Texture* tinted = nullptr;
         while (!s.empty()) {
             const char32_t cp = utf8::take(s);
             // Layout of hidden or measured text must not upload an entire
@@ -192,7 +193,10 @@ struct Renderer2D::Impl {
                     const auto& g = *glyph;
                     const SDL_FRect dest{std::round(pos.x + x) + g.left,
                         std::round(pos.y + y + baseline) + g.top, g.src.w, g.src.h};
-                    tint(g.texture, style.color);
+                    if (g.texture != tinted) {
+                        tint(g.texture, style.color);
+                        tinted = g.texture;
+                    }
                     check(SDL_RenderTexture(device.get(), g.texture, &g.src, &dest));
                 }
                 x += advance;

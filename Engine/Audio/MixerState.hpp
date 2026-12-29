@@ -17,8 +17,8 @@ struct Command {
     int slot = -1; // Of the file being streamed or the surroundings, or the bus.
     int made = -1; // Of a clip the mixer owns.
     float a = 0, b = 0;
-    Play play;
-    Listener listener;
+    Play play{};
+    Listener listener{};
 };
 
 // One writer, one reader, no locks.

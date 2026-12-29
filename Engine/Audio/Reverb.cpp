@@ -31,29 +31,36 @@ void Reverb::set(const Tail& tail) noexcept {
         line.length = std::clamp(int(turn * LineRatio[size_t(i)] * rate_) | 1, 8, int(line.buffer.size()));
         line.at = 0;
         line.low = 0;
-        std::ranges::fill(line.buffer, 0.f);
+        std::fill_n(line.buffer.begin(), line.length, 0.f);
     }
     for (size_t i = 0; i < diffusers_.size(); ++i) {
         auto& d = diffusers_[i];
         d.length = std::clamp(int(turn * DiffuserRatio[i] * rate_) | 1, 16, int(d.buffer.size()));
         d.at = 0;
-        std::ranges::fill(d.buffer, 0.f);
+        std::fill_n(d.buffer.begin(), d.length, 0.f);
     }
     low_ = 0;
-    follow(tail);
+    coefficients(tail); // Line lengths changed even if the tail controls did not.
     for (auto& line : lines_) line.gain = line.wantGain, line.damp = line.wantDamp;
     level_ = wantLevel_;
 }
 
 void Reverb::follow(const Tail& tail) noexcept {
+    if (tail.decay != target_.decay || tail.bright != target_.bright || tail.level != target_.level)
+        coefficients(tail);
+}
+
+void Reverb::coefficients(const Tail& tail) noexcept {
+    target_ = tail;
     const float decay = std::clamp(tail.decay, .02f, 12.f);
     const float wave = 2 * std::numbers::pi_v<float> * std::min(tail.bright, rate_ * .45f) / rate_;
+    const float cosine = std::cos(wave);
     float energy = 0;
     for (auto& line : lines_) {
         line.wantGain = std::pow(10.f, -3 * float(line.length) / (decay * rate_));
         // A one-pole filter that loses, at `bright`, as much again per pass as
         // the gain does, so that frequency decays in half the time.
-        const float g = line.wantGain * line.wantGain, b = 1 - g * std::cos(wave);
+        const float g = line.wantGain * line.wantGain, b = 1 - g * cosine;
         line.wantDamp = g < .9999f ? (b - std::sqrt(std::max(0.f, b * b - (1 - g) * (1 - g)))) / (1 - g) : 0;
         energy += g / Lines;
     }

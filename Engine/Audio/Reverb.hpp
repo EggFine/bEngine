@@ -33,6 +33,8 @@ private:
         std::vector<float> buffer;
         int length = 1, at = 0;
     };
+    void coefficients(const Tail&) noexcept;
+    Tail target_;
     float rate_, size_ = 20, level_ = 0, wantLevel_ = 0, low_ = 0;
     std::array<Line, Lines> lines_;
     std::array<Diffuser, 4> diffusers_;

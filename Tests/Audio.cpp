@@ -2,6 +2,8 @@
 #include "Audio/Mixer.hpp"
 #include "Audio/Music.hpp"
 #include "Audio/Shot.hpp"
+#include "Audio/Reverb.hpp"
+#include <array>
 #include "Audio/Voice.hpp"
 #include "Audio/Weather.hpp"
 
@@ -411,6 +413,31 @@ Heard echo(const Surroundings& s, float seconds) {
     m.play(p);
     return listen(m, seconds);
 }
+void reverbChanges() {
+    Reverb a(48000);
+    Tail target{1.2f, 12, 2000, .7f};
+    for (float size : {12.f, 3.f, 30.f}) {
+        target.size = size;
+        a.set(target);
+        Reverb b(48000);
+        b.set(target);
+        for (int i = 0; i < 160; ++i) {
+            std::array<float, 128> input{}, left{}, right{}, referenceL{}, referenceR{};
+            if (i == 0) input[0] = 1;
+            if (i == 60) {
+                target.decay += .25f;
+                target.bright += 250;
+                target.level *= .9f;
+                b.follow(target);
+            }
+            a.follow(target);
+            a.process(input.data(), left.data(), right.data(), 128);
+            b.process(input.data(), referenceL.data(), referenceR.data(), 128);
+            check(left == referenceL && right == referenceR, "Reverb room and coefficient changes");
+        }
+    }
+}
+
 void surroundings() {
     const auto after = [](const Heard& h, float from, float to) { return db(rms(h.left, from, to) / rms(h.left, 0, .006f)); };
     for (const auto& [name, solid] : places()) {
@@ -932,7 +959,7 @@ int main(int argc, char** argv) {
     }
     for (const auto& [name, run] : std::initializer_list<std::pair<const char*, void (*)()>>{
              {"clips", clips}, {"plain", plain}, {"directions", directions}, {"movement", movement}, {"crowds", crowds},
-             {"made", made}, {"surroundings", surroundings}, {"loudness", loudness}, {"files", files}, {"threads", threads}, {"cost", cost}, {"impacts", impacts}, {"footsteps", footsteps},
+             {"made", made}, {"reverb changes", reverbChanges}, {"surroundings", surroundings}, {"loudness", loudness}, {"files", files}, {"threads", threads}, {"cost", cost}, {"impacts", impacts}, {"footsteps", footsteps},
              {"walks", walks}, {"shots", shots}, {"voices", voices}, {"music", music}, {"weathers", weathers}}) {
         std::printf("%s\n", name);
         run();
