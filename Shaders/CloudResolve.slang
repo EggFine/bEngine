@@ -29,16 +29,21 @@ Resolved resolveMain(float4 position:SV_Position)
     float4 broad=0,fine=0,mean=0,square=0;
     float broadSum=0,fineSum=0,count=0;
     float2 range=0;
-    [unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x){
+    const bool reuse=cloud.drift.z<.5;
+    for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){
         int2 cell=clamp(middle+int2(x,y),int2(0),int2(cloud.size.zw)-1);
         float4 c=marched.Load(int3(cell,0));
         if(c.a<0)continue;
         float2 away=float2(cell)+.5-at;
         float d=dot(away,away);
-        float wide=exp(-d),narrow=exp(-8.*d);
+        float wide=exp(-d);
         broad+=wide*c;broadSum+=wide;
-        fine+=narrow*c;fineSum+=narrow;
-        mean+=c;square+=c*c;count+=1;
+        count+=1;
+        if(reuse){
+            float narrow=exp(-8.*d);
+            fine+=narrow*c;fineSum+=narrow;
+            mean+=c;square+=c*c;
+        }
         range+=wide*(1.02-c.a)*float2(marchedRange.Load(int3(cell,0)).x,1);
     }
     if(count==0||broadSum<1e-5){
@@ -49,9 +54,16 @@ Resolved resolveMain(float4 position:SV_Position)
     }
     broad/=broadSum;
     range.x/=range.y;
+    // A reset has zero history weight. The full filter reduces exactly
+    // to the broad estimate with unit weight. Retain its range for reprojection.
+    if(!reuse){
+        o.sky=float4(broad.rgb,saturate(broad.a));
+        o.range=float2(range.x,min(1.,cloud.phase.w));
+        return o;
+    }
     float kept=0;
     float4 last=0;
-    if(cloud.drift.z<.5){
+    {
         // Where the cloud that shows here was on the last screen.
         float3 then=lighting.observer.xyz+view*(range.x*1000.);
         then.xz-=cloud.drift.xy;

@@ -9,7 +9,7 @@ bool skyShows(float2 pixel,float3 ray)
     float limit=cloud.depth.x*length(ray)/cloud.depth.w;
     const float2 taps[]={float2(0,0),float2(-5,-5),float2(5,-5),float2(-5,5),float2(5,5),
                          float2(-3,0),float2(3,0),float2(0,-3),float2(0,3)};
-    [unroll]for(int i=0;i<9;++i){
+    for(int i=0;i<9;++i){
         float4 d=(sceneDepth.GatherRed((pixel+taps[i])/cloud.size.xy)-cloud.depth.y)*cloud.depth.z;
         if(any(d<limit))return true;
     }

@@ -31,7 +31,7 @@ out/build/release/bin/bEngineWorldSandbox --smoke-test town.png
 | R、T | 从打开的储物家具取一件物品、放回一件 |
 | G、Q | 生成可移动的箱子、抓住或松开 |
 | N | 在最近的可用入口放置一名 NPC |
-| F3、F6 | 切换性能信息、导出最近 240 帧的 frames.csv |
+| F3、F6 | 切换性能信息、导出最近 240 帧的 frames.csv 和 [frames-v2.csv](GPU.md) |
 | F5、F9 | 保存、重新加载上次保存的城镇和相机位置 |
 | Home、Esc | 回到起点、退出 |
 

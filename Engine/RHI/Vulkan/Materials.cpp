@@ -72,6 +72,9 @@ Parameters parametersOf(const Material& m, uint32_t meshTextures) {
          float(m.doubleSided),float(m.uv1Mask|(m.palette<<8)),float(m.alpha)},m.mapping,{}};
     for (uint32_t j=0;j<5;++j)
         params.maps[j] = m.textures[j]<0 ? meshTextures+(j==2?1u:0u) : uint32_t(m.textures[j]);
+    // Spare words of moreMaps. The descriptor layout, texture indices
+    // and 256-byte stride are shared with user shaders and remain unchanged.
+    params.maps[5]=(m.waterSurface?1u:0u)|(m.textures[3]<0?2u:0u)|(m.textures[4]<0?4u:0u);
     return params;
 }
 
@@ -587,9 +590,14 @@ void Materials::update(uint32_t frame,const SceneView& view,const TemporalFrame&
         spotActive=true;
         break;
     }
-    std::array<vk::DescriptorImageInfo,SunMaps> infos;
-    for(size_t k=0;k<maps.size();++k)infos[k]={*shadowSampler,maps[k],Layout::eDepthStencilReadOnlyOptimal};
-    device.updateDescriptorSets(vk::WriteDescriptorSet(scenes[frame],2,0,vk::DescriptorType::eCombinedImageSampler,infos),{});
+    // Contents change on every shadow update. Descriptors change only
+    // on a map rotation, first use or projector toggle, per frame slot.
+    if(shadowViews_[frame]!=maps){
+        std::array<vk::DescriptorImageInfo,SunMaps> infos;
+        for(size_t k=0;k<maps.size();++k)infos[k]={*shadowSampler,maps[k],Layout::eDepthStencilReadOnlyOptimal};
+        device.updateDescriptorSets(vk::WriteDescriptorSet(scenes[frame],2,0,vk::DescriptorType::eCombinedImageSampler,infos),{});
+        shadowViews_[frame]=maps;
+    }
     Lighting data{lightMatrix,{sun.direction,shadowRadius},{sun.radiance,sun.day},
                   {sun.sunset,float(panorama),hour,0},{},{},
                   temporal.previousViewProjection,temporal.previousSurface,

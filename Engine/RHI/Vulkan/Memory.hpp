@@ -86,7 +86,7 @@ private:
     struct Op { vk::DeviceSize offset, bytes, from; uint32_t value; bool fill; };
     std::vector<Op> ops_;
     std::vector<std::byte> bytes_;
-    struct Old { uint64_t frame; std::unique_ptr<Buffer> buffer; };
+    struct Old { uint64_t frame,bytes; std::unique_ptr<Buffer> buffer; };
     std::vector<Old> retired_;
 };
 

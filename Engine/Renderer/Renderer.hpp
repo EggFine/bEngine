@@ -26,11 +26,15 @@ struct LodStats {
 struct PassWork {
     uint64_t vertices{},primitives{},fragments{}; // Vertex shader invocations, primitives clipped, fragment shader invocations.
 };
-// The latest finished frame, in milliseconds. GPU passes stay zero on devices
-// without timestamp queries. `record` is the CPU time spent recording it.
-// `draws` counts drawn parts; `calls` counts the draw commands that carried them.
-// Culling is the GPU's per-part culling and command generation, with the
-// part store's updates; it stays zero where the CPU records the commands.
+// Identifies a successful queue submission, even when presentation needs a
+// retry. An empty key denotes no submission. Slots can outlive a resize.
+struct FrameKey {
+    uint64_t submission{}, generation{};
+    bool operator==(const FrameKey&) const = default;
+};
+// Completion returned by the last draw attempt. Missing results have an
+// empty key. Only consume GPU times, counters and workload when their own
+// validity bit is set. Host durations and GPU timestamps are in milliseconds.
 struct FrameTimings {
     enum Pass {Culling,Atmosphere,SunShadow,MovingShadow,Mirrors,Prepass,Clouds,Scene,Post,Passes};
     static constexpr std::array<const char*,Passes> names{"Culling","Atmosphere","Sun shadow","Moving shadow","Mirrors","Depth prepass","Clouds","Scene","Post"};
@@ -44,6 +48,38 @@ struct FrameTimings {
     // fragments over rendered pixels is the overdraw.
     std::array<PassWork,Passes> work{};
     bool timed{}; // GPU times are measured.
+    FrameKey key{};
+    LodStats lod{};
+    bool presented{}, countsValid{}, workValid{}, occlusion{}, external{};
+    bool rayShadows{}, rayReflections{}, upscaling{}, mirrored{}, relit{};
+    uint32_t samples{}, renderWidth{}, renderHeight{}, width{}, height{};
+    DisplayOutput output{};
+    // Host intervals exclude PNG readback. External presenters submit and
+    // present as a single call, reported as submit, without a present interval.
+    float wait{}, acquire{}, submit{}, present{}, inputToSubmit{};
+    bool inputTimed{};
+    uint64_t uploads{}, textureBytes{}, pictureBytes{}, stagingBytes{};
+    // Geometry and table growth since last submission. Deferred bytes are
+    // previous table allocations still retained for in-flight commands.
+    uint64_t growthBytes{}, sparseBytes{}, deferredBytes{};
+    enum ShadowUpdate : uint32_t {
+        SunChanged=1, StaticDirty=2, CameraCut=4, Full=8, Sliced=16, Moving=32, Spot=64, First=128
+    };
+    uint32_t shadowUpdates{}, mirrorLayers{};
+    uint32_t rainParticles{};
+    // Optional subdivisions of the standard passes. Absence is distinct
+    // from zero-cost work, e.g. native resolution has no upscaler interval.
+    enum Detail { Upload, Commands, DepthFirst, Pyramid, DepthSecond,
+                  Opaque, Coverage, Blend, Motion, Upscale, Tone, SnapshotCopy, UI, Composite,
+                  Classify, Sort, Expand, MiddleShadow, DistantShadow, NearShadow, DynamicShadow, SpotShadow,
+                  CloudMarch, CloudResolve, Rain, Details };
+    static constexpr std::array<const char*,Details> detailNames{
+        "upload","commands","depth_first","pyramid","depth_second","opaque","coverage","blend",
+        "motion","upscale","tone","snapshot","ui","composite",
+        "classify","sort","expand","shadow_middle","shadow_distant","shadow_near","shadow_dynamic",
+        "shadow_spot","cloud_march","cloud_resolve","rain"};
+    std::array<float,Details> detail{};
+    std::array<bool,Details> measured{};
 };
 // Device-local memory the engine has allocated, and the budget the driver reports.
 struct MemoryUse {
@@ -53,6 +89,15 @@ struct MemoryUse {
 struct ValidationLog {
     std::atomic_uint warnings{};
     std::atomic_uint errors{};
+};
+
+struct AdapterInfo {
+    uint32_t vendor{},device{},driver{},api{};
+    bool discrete{},software{};
+    uint64_t pipelineCacheBytes{};
+    // Cumulative host cost of Vulkan construction calls, including reloads.
+    uint32_t graphicsPipelines{},computePipelines{};
+    double graphicsMs{},computeMs{},blasMs{},tlasMs{},materialsMs{};
 };
 
 struct RendererOptions {
@@ -83,6 +128,9 @@ struct RendererOptions {
     // Bytes of added textures copied in per frame. A larger texture comes in
     // rows over several frames; at least one row goes each frame.
     uint64_t textureUploadBytes=16ull<<20;
+    bool persistPipelineCache=true; // Per-device, driver-checked, best effort.
+    std::filesystem::path pipelineCacheDirectory{}; // Empty selects the per-user cache.
+    bool detailedTimings=false; // Extra timestamps only, never wait for another frame.
     bool externalPresentation() const {return multiplier>1 || fsrGeneration || fsr!=FsrMode::Off || reflex!=LatencyMode::Off;}
     bool needsNvidia() const {return multiplier>1 || reflex!=LatencyMode::Off || upscaling!=DlssMode::Native;}
 };
@@ -123,6 +171,7 @@ public:
     ~Renderer();
 
     [[nodiscard]] const std::string& gpuName() const;
+    [[nodiscard]] AdapterInfo adapterInfo() const;
     [[nodiscard]] bool supportsWireframe() const;
     [[nodiscard]] bool rayShadows() const;
     [[nodiscard]] bool rayReflections() const;
@@ -136,7 +185,10 @@ public:
     [[nodiscard]] Extent renderSize() const;
     // With GPU culling, counts come from the last completed frame slot.
     [[nodiscard]] LodStats lodStats() const;
+    // One result per completed slot. If draw() returned false it can still
+    // have completed a previous slot. Check key.submission before consuming.
     [[nodiscard]] FrameTimings timings() const;
+    [[nodiscard]] FrameKey lastSubmission() const; // Empty if the last draw didn't submit.
     [[nodiscard]] MemoryUse memoryUse() const;
     // Diagnostic: decodes block-compressed level data with the GPU's own decoder,
     // through a blit to RGBA8, so tests can compare an encoder against hardware.

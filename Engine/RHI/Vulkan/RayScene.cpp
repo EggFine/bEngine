@@ -5,6 +5,8 @@
 #include <map>
 #include <stdexcept>
 
+#include <chrono>
+
 namespace be::vulkan {
 namespace {
 template<typename Fn>
@@ -42,6 +44,7 @@ RayScene::RayScene(Context& ctx, const Mesh& mesh, vk::Buffer vertices, vk::Buff
     const auto addressOf = [&](vk::Buffer b) { return device.getBufferAddress(vk::BufferDeviceAddressInfo(b)); };
     const auto construct = [&](Acceleration& out, VkAccelerationStructureTypeKHR type,
                                const VkAccelerationStructureGeometryKHR& input, uint32_t count) {
+        const auto start=std::chrono::steady_clock::now();
         VkAccelerationStructureBuildGeometryInfoKHR job{};
         job.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
         job.type = type;
@@ -76,6 +79,8 @@ RayScene::RayScene(Context& ctx, const Mesh& mesh, vk::Buffer vertices, vk::Buff
                 S::eAccelerationStructureBuildKHR | S::eFragmentShader,A::eAccelerationStructureReadKHR);
             cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(ready));
         });
+        auto& ms=type==VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR?ctx.blasMs:ctx.tlasMs;
+        ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     };
 
     // Flattened scenes keep one static BLAS. Placed ranges reuse the same
@@ -139,7 +144,9 @@ RayScene::RayScene(Context& ctx, const Mesh& mesh, vk::Buffer vertices, vk::Buff
     for(const auto& range:mesh.parts){
         const auto& m=mesh.materials.at(range.material);
         if(!solid(range,m))continue;
-        if(range.drawDistance>0){
+        // Match placedPosition() in Material.slang. A draw distance only
+        // enables culling. Ordinary bounded geometry can have zero placement.
+        if(range.originHeight.w<0){
             auto [it,created]=shared.try_emplace(std::make_pair(range.firstIndex,range.indexCount),0);
             if(created){
                 auto& blas=*prototypes_.emplace_back(std::make_unique<Acceleration>());

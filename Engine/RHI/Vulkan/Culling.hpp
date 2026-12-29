@@ -8,6 +8,7 @@
 #include <vector>
 
 namespace be::vulkan {
+struct PassTimer;
 
 // GPU-driven command generation for the scene's parts. Each frame the
 // renderer plans groups, one per view of the scene (the main camera, a
@@ -80,7 +81,7 @@ public:
     // commands are ready for indirect draws and culling afterwards. `now` and
     // `last` are the times of this frame and the one before, in milliseconds,
     // for changes that take a while.
-    void record(vk::CommandBuffer, uint32_t frame, Plan&, const PartStore&, uint32_t now, uint32_t last);
+    void record(vk::CommandBuffer, uint32_t frame, Plan&, const PartStore&, uint32_t now, uint32_t last, PassTimer&);
     [[nodiscard]] vk::Buffer commands(uint32_t frame) const { return frames_[frame].commands->handle(); }
     [[nodiscard]] vk::Buffer draws(uint32_t frame) const { return frames_[frame].draws->handle(); }
     // Once the frame's fence has signalled.

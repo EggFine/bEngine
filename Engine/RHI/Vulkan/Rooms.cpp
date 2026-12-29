@@ -48,6 +48,7 @@ void RoomTable::remove(uint32_t id, uint64_t frame) {
 }
 
 void RoomTable::clear() {
+    invalidateBindings();
     houses_.clear();
     retired_.clear();
     free_ = {};
@@ -132,6 +133,11 @@ void RoomTable::bind(uint32_t frame, vk::DescriptorSet set) {
         map.write(map_.data(), map_.size() * sizeof(uint32_t));
         written_[frame] = version_;
     }
+    // Per-slot maps have stable buffers. Renew descriptors after light
+    // table growth or material replacement, not on every map write.
+    if(bound_[frame]==set&&lighting_[frame]==light_.handle())return;
+    bound_[frame]=set;
+    lighting_[frame]=light_.handle();
     const vk::DescriptorBufferInfo mapInfo(map.handle(), 0, VK_WHOLE_SIZE), lightInfo(light_.handle(), 0, VK_WHOLE_SIZE);
     device_.updateDescriptorSets({vk::WriteDescriptorSet(set, MapBinding, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &mapInfo),
                                   vk::WriteDescriptorSet(set, LightBinding, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &lightInfo)}, {});

@@ -53,7 +53,7 @@ void start(vk::CommandBuffer cmd, vk::ImageView target, vk::Extent2D size, const
     cmd.setScissor(0,pass.renderArea);
 }
 
-vk::UniquePipeline fullscreen(vk::Device device,vk::PipelineLayout layout,vk::Format format,
+vk::UniquePipeline fullscreen(vk::Device device,PipelineCache& cache,vk::PipelineLayout layout,vk::Format format,
                               vk::ShaderModule vert,const std::filesystem::path& file) {
     auto fragment = loadShader(device,file);
     const std::array stages{
@@ -85,7 +85,7 @@ vk::UniquePipeline fullscreen(vk::Device device,vk::PipelineLayout layout,vk::Fo
     info.pDynamicState = &dynamicState;
     info.pColorBlendState = &blend;
     info.layout = layout;
-    return device.createGraphicsPipelineUnique({},info).value;
+    return cache.graphics(info);
 }
 
 constexpr auto ShotFormat = vk::Format::eR8G8B8A8Srgb;
@@ -137,10 +137,10 @@ Compositor::Compositor(Context& ctx,const Swapchain& swap,const std::filesystem:
     layout_ = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo{}.setSetLayouts(*descriptors_)
                                                   .setPushConstantRanges(constants));
     auto vert = loadShader(device,shaders/"Post.vertex.spv");
-    motion_ = fullscreen(device,*layout_,MotionFormat,*vert,shaders/"Motion.fragment.spv");
-    tone_ = fullscreen(device,*layout_,swap.sceneOutput,*vert,shaders/"Post.fragment.spv");
-    plain_ = fullscreen(device,*layout_,ShotFormat,*vert,shaders/"Post.fragment.spv");
-    combine_ = fullscreen(device,*layout_,swap.format,*vert,shaders/"Composite.fragment.spv");
+    motion_ = fullscreen(device,ctx.cache,*layout_,MotionFormat,*vert,shaders/"Motion.fragment.spv");
+    tone_ = fullscreen(device,ctx.cache,*layout_,swap.sceneOutput,*vert,shaders/"Post.fragment.spv");
+    if(swap.sceneOutput!=ShotFormat)plain_ = fullscreen(device,ctx.cache,*layout_,ShotFormat,*vert,shaders/"Post.fragment.spv");
+    combine_ = fullscreen(device,ctx.cache,*layout_,swap.format,*vert,shaders/"Composite.fragment.spv");
     ctx.log.info("FP16 scene {}x{} | RG16F motion + depth | UI and HUD-less {}x{} | {} output",
         swap.renderSize.width,swap.renderSize.height,swap.size.width,swap.size.height,
         swap.output==DisplayOutput::HDR10?"HDR10 PQ":swap.output==DisplayOutput::ScRGB?"FP16 scRGB":"SDR");
@@ -148,7 +148,7 @@ Compositor::Compositor(Context& ctx,const Swapchain& swap,const std::filesystem:
 
 void Compositor::finish(vk::CommandBuffer cmd,uint32_t slot,const Swapchain& swap,vk::ImageView backBuffer,
                         const SceneView& view,const TemporalFrame& frame,const Pipeline& pipeline,const Atlas* atlas,
-                        const Pictures& pictures,const Shot* shot) const {
+                        const Pictures& pictures,const Shot* shot,PassTimer& timer) const {
     const auto& target = swap.targets[slot];
     const auto size = swap.size;
     const auto render = swap.renderSize;
@@ -173,6 +173,7 @@ void Compositor::finish(vk::CommandBuffer cmd,uint32_t slot,const Swapchain& swa
         draw(0,*motion_);
     }
     sample(cmd,*target.motion);
+    timer.cut(cmd,FrameTimings::Motion);
 
     constexpr auto read = Layout::eShaderReadOnlyOptimal;
     FrameResources resources{
@@ -198,6 +199,7 @@ void Compositor::finish(vk::CommandBuffer cmd,uint32_t slot,const Swapchain& swa
     } else if (ctx_.presentation.generationRequested()) {
         ctx_.presentation.evaluate(cmd,resources);
     }
+    if(target.upscaled)timer.cut(cmd,FrameTimings::Upscale);
     if(swap.output!=DisplayOutput::SDR){
         // Motion has already consumed the reset flag. Scene and UI remain
         // linear until the last pass encodes the monitor-specific signal.
@@ -210,48 +212,60 @@ void Compositor::finish(vk::CommandBuffer cmd,uint32_t slot,const Swapchain& swa
     start(cmd,target.hudless->view(),size,target.hudless.get());
     draw(1,*tone_);
     sample(cmd,*target.hudless);
+    timer.cut(cmd,FrameTimings::Tone);
 
     } else {
         ctx_.presentation.evaluate(cmd,resources); // Publish constants before the D3D12 evaluation.
     }
     if (shot) {
+        const auto display=params;
         params=first;
         params.clipToPrevious=displayFrame(view,frame.jitterPixels,first.flags.w,false); // No preview,
         params.custom=glm::vec4(0);         // blur or grain.
         params.output={float(shot->size.width),float(shot->size.height),view.exposureEV,0};
         params.flags={0,0,0,first.flags.w};
         start(cmd,shot->image.view(),shot->size,&shot->image);
-        draw(1,*plain_);
+        draw(1,plain_?*plain_:*tone_);
         barrier(cmd,shot->image,Aspect::eColor,Layout::eColorAttachmentOptimal,Layout::eTransferSrcOptimal,
                 Stage::eColorAttachmentOutput,Mask::eColorAttachmentWrite,Stage::eCopy,Mask::eTransferRead);
         cmd.copyImageToBuffer(shot->image.image(),Layout::eTransferSrcOptimal,shot->pixels.handle(),
             vk::BufferImageCopy(0,0,0,{Aspect::eColor,0,0,1},{},{shot->size.width,shot->size.height,1}));
         const vk::MemoryBarrier2 host(Stage::eCopy,Mask::eTransferWrite,Stage::eHost,Mask::eHostRead);
         cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(host));
+        params=display;
     }
-    // Linear, premultiplied UI at output resolution. It is never fed to DLSS SR.
-    start(cmd,target.ui->view(),size,target.ui.get());
-    if (atlas && !view.overlay.empty()) {
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline.overlay);
-        vk::DescriptorSet bound;
-        for (const auto& sprite : view.overlay) {
-            const auto set=sprite.picture ? pictures.set(sprite.picture) : atlas->set;
-            if (!set) continue;
-            if (set!=bound) cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline.layout,0,bound=set,{});
-            const std::array ui{sprite.rect,sprite.uv,glm::vec4(float(size.width),float(size.height),0,0),
-                                sprite.tint,sprite.effect,sprite.params};
-            cmd.pushConstants(*pipeline.layout,ShaderStages,0,sizeof(ui),ui.data());
-            cmd.draw(6,1,0,0);
+    if(shot)timer.cut(cmd,FrameTimings::SnapshotCopy);
+    // Each slot owns its UI image. Once cleared, an empty overlay can
+    // reuse it in shader-read layout. An external SDK owns its transitions.
+    const bool blank=!atlas||view.overlay.empty();
+    if(swap.external||!blank||!clearUi_[slot]){
+        // Linear, premultiplied UI at output resolution. It is never fed to DLSS SR.
+        start(cmd,target.ui->view(),size,target.ui.get());
+        if (!blank) {
+            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline.overlay);
+            vk::DescriptorSet bound;
+            for (const auto& sprite : view.overlay) {
+                const auto set=sprite.picture ? pictures.set(sprite.picture) : atlas->set;
+                if (!set) continue;
+                if (set!=bound) cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline.layout,0,bound=set,{});
+                const std::array ui{sprite.rect,sprite.uv,glm::vec4(float(size.width),float(size.height),0,0),
+                                    sprite.tint,sprite.effect,sprite.params};
+                cmd.pushConstants(*pipeline.layout,ShaderStages,0,sizeof(ui),ui.data());
+                cmd.draw(6,1,0,0);
+            }
         }
+        cmd.endRendering();
+        sample(cmd,*target.ui);
+        timer.cut(cmd,FrameTimings::UI);
+        clearUi_[slot]=blank&&!swap.external;
     }
-    cmd.endRendering();
-    sample(cmd,*target.ui);
     if(swap.external){
         ctx_.presentation.tagPresentation(cmd,slot,resources);
         return;
     }
     start(cmd,backBuffer,size,nullptr);
     draw(2,*combine_);
+    timer.end(FrameTimings::Composite,FrameTimings::Post+1);
 }
 
 } // namespace be::vulkan

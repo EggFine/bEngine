@@ -139,6 +139,30 @@ void animation() {
     for (int i=0;i<300;++i) perf.record({double(i)});
     require(perf.size()==240 && perf.latest(239).milliseconds==60 && perf.percentile(.95)==287 &&
             perf.csv().starts_with("frame_ms"),"Profile");
+    FrameSample first{};
+    first.submission=1;
+    first.generation=2;
+    first.physics=7;
+    perf.record(first);
+    auto result=first;
+    result.submission=2;
+    perf.record(result);
+    require(!perf.complete({}) && perf.csv().ends_with("7,,,\n"),"Pending queries are blank");
+    result=first;
+    result.generation=3;
+    require(!perf.complete(result),"Swapchain generation mismatch");
+    result.generation=2;
+    result.physics=0;
+    result.gpu=12;
+    result.timed=result.counted=result.presented=true;
+    require(perf.complete(result)&&!perf.complete(result)&&perf.latest(1).gpu==12&&
+            perf.latest(1).physics==7&&!perf.latest().resolved,"Fence and simulation pairing");
+    result.submission=2;
+    result.timed=false;
+    require(perf.complete(result)&&perf.csv().ends_with("7,,0,0\n")&&
+            perf.detailedCsv().find("version,submission,generation")!=std::string::npos,"No timestamps");
+    for(int i=0;i<240;++i)perf.record({});
+    require(!perf.complete(result),"Expired sample");
 }
 constexpr glm::dvec3 home{-83*64.+32,0,-21*64.-32};
 void settle(WorldRuntime& w) {

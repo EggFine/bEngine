@@ -22,10 +22,10 @@ struct Cull {
 };
 static_assert(sizeof(Cull) == 96);
 
-vk::UniquePipeline compute(vk::Device device, vk::PipelineLayout layout, const std::filesystem::path& file) {
+vk::UniquePipeline compute(vk::Device device,PipelineCache& cache, vk::PipelineLayout layout, const std::filesystem::path& file) {
     const auto module = loadShader(device, file);
     const vk::ComputePipelineCreateInfo info({}, {{}, vk::ShaderStageFlagBits::eCompute, *module, "main"}, layout);
-    return device.createComputePipelineUnique({}, info).value;
+    return cache.compute(info);
 }
 
 vk::Extent2D half(vk::Extent2D e) { return {std::max(1u,(e.width+1)/2), std::max(1u,(e.height+1)/2)}; }
@@ -78,8 +78,8 @@ Occlusion::Occlusion(Context& ctx, const Swapchain& swap, const std::filesystem:
     const vk::PushConstantRange reducePush(stage,0,sizeof(Reduce)), cullPush(stage,0,sizeof(Cull));
     reducePipelineLayout_ = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo{}.setSetLayouts(*reduceLayout_).setPushConstantRanges(reducePush));
     cullPipelineLayout_ = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo{}.setSetLayouts(*cullLayout_).setPushConstantRanges(cullPush));
-    reduce_ = compute(device,*reducePipelineLayout_,shaders/"HiZ.compute.spv");
-    cull_ = compute(device,*cullPipelineLayout_,shaders/"Cull.compute.spv");
+    reduce_ = compute(device,ctx.cache,*reducePipelineLayout_,shaders/"HiZ.compute.spv");
+    cull_ = compute(device,ctx.cache,*cullPipelineLayout_,shaders/"Cull.compute.spv");
 
     const uint32_t reduceCount = FramesInFlight+levels_-1;
     const std::array sizes{vk::DescriptorPoolSize(Type::eSampledImage,reduceCount+FramesInFlight),

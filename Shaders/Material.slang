@@ -73,7 +73,7 @@ struct Surface
     float4 flags;       // unlit, double-sided, UV1 mask, alpha mode
     UVTransform transform[5];
     uint4 maps;         // sceneTextures index: base color, metallic-roughness, normal, occlusion
-    uint4 moreMaps;     // emission
+    uint4 moreMaps;     // x emission, y flags: water / no AO map / no emission map
 };
 // One record per scene part. Indirect draws pass its index as the first
 // instance, so each vertex shader receives it through SV_VulkanInstanceID.

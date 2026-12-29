@@ -86,7 +86,12 @@ RainOutput fragmentMain(Streak i){
     float a=i.optics.x;
     if(a<.001)discard;
     float2 cover=rainShelter(i.world);
-    a*=i.drip>.5 ? 2.65*cover.y : (1.-smoothstep(.06,.48,cover.x))*rainSky(i.world);
+    if(i.drip>.5) a*=2.65*cover.y;
+    else {
+        // Fully sheltered streaks never need the 3D irradiance lookup.
+        if(cover.x>=.48)discard;
+        a*=(1.-smoothstep(.06,.48,cover.x))*rainSky(i.world);
+    }
     if(a<.001)discard;
     float d=abs(i.uv.x);
     float core=exp2(-(6.-3.*i.optics.y)*d*d);

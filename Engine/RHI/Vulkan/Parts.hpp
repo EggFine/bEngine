@@ -113,6 +113,8 @@ public:
     // The clusters of a slot's part at a level: none for parts without bounds.
     [[nodiscard]] Span span(size_t slot, uint32_t level) const;
     [[nodiscard]] const Cluster& cluster(size_t i) const { return clusters_[i]; }
+    [[nodiscard]] bool hasBounds() const {return bounded_!=0;}
+    [[nodiscard]] bool hasReflectors() const {return reflectableSegments_!=0;}
     [[nodiscard]] size_t clusterBudget() const { return clusterBudget_; } // Sum over live parts of their largest span.
     [[nodiscard]] uint32_t materialFlags(uint32_t material) const { return materials_.at(material); }
     // Materials added while the scene runs; streamed parts may name them.
@@ -206,6 +208,7 @@ private:
     std::vector<uint32_t> freeShapes_;
     Lookup baseLookup_;
     Paged<Cluster,14> clusters_;
+    size_t bounded_{},reflectableSegments_{};
     size_t clusterBudget_{}, clusterCapacity_{}, vertexCapacity_{}, indexCapacity_{};
     // Positions and the index space, as on the GPU, for clustering geometry
     // first used by a chunk. Kept when streaming.

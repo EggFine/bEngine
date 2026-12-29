@@ -88,6 +88,8 @@ struct WorldStats {
     unsigned pendingSplits{};
     double commitMilliseconds{};
     std::string lastError;
+    // Longest dispatch-to-residency time among tiles committed in this update.
+    double readyMilliseconds{};
 };
 
 // Absolute positions are in metres (+X east, +Z south). The runtime keeps a

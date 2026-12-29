@@ -176,7 +176,7 @@ PartStore::PartStore(Context& ctx, const Mesh& mesh, std::vector<uint32_t> mater
         parts_[i]=p;
         live_[i]=1;
         geometry_[i]=geometryOf(p,vertexOf,positionOf,baseLookup_);
-        if (p.drawDistance>0) clusterBudget_+=largest(shapes_[geometry_[i]].spans);
+        if (p.drawDistance>0) { ++bounded_; clusterBudget_+=largest(shapes_[geometry_[i]].spans); }
     }
     writeGpu(0,mesh.parts);
     segment(0,uint32_t(base_),0,baseSegments_);
@@ -286,6 +286,7 @@ void PartStore::segment(uint32_t first, uint32_t count, uint32_t chunk, std::vec
         uint32_t id;
         if (!freeSegments_.empty()) { id=freeSegments_.back(); freeSegments_.pop_back(); segments_[id]=s; }
         else { id=uint32_t(segments_.size()); segments_.push_back(s); }
+        if(s.flags&Reflectables)++reflectableSegments_;
         into.push_back(id);
     }
     // One chunk owns one continuous slot range. Its segments always stay
@@ -463,7 +464,7 @@ uint32_t PartStore::add(std::span<const DrawRange> parts, uint32_t own, uint32_t
         if (source) ++source->uses;
         ++materialUses_[p.material];
         geometry_[slot]=geometryOf(p,vertexOf,positionOf,source?source->lookup:baseLookup_);
-        if (p.drawDistance>0) clusterBudget_+=largest(shapes_[geometry_[slot]].spans);
+        if (p.drawDistance>0) { ++bounded_; clusterBudget_+=largest(shapes_[geometry_[slot]].spans); }
     }
     writeGpu(chunk.first,parts,stamp);
     segment(chunk.first,chunk.count,id,chunk.segments);
@@ -489,7 +490,7 @@ std::pair<uint32_t,uint32_t> PartStore::remove(uint32_t id, uint64_t frame) {
     const auto& c=it->second;
     for (uint32_t s=c.first;s<c.first+c.count;++s) {
         live_[s]=0;
-        if (parts_[s].drawDistance>0) clusterBudget_-=largest(shapes_[geometry_[s]].spans);
+        if (parts_[s].drawDistance>0) { --bounded_; clusterBudget_-=largest(shapes_[geometry_[s]].spans); }
         if (owner_[s]) {
             auto& g=owned_.at(owner_[s]);
             if (!c.leaving) --g.uses;
@@ -502,7 +503,10 @@ std::pair<uint32_t,uint32_t> PartStore::remove(uint32_t id, uint64_t frame) {
         assert(size_t(order_.end()-where)>=c.segments.size() &&
                std::equal(c.segments.begin(),c.segments.end(),where));
         order_.erase(where,where+c.segments.size());
-        for (const auto s : c.segments) segments_[s].alive=false;
+        for (const auto s : c.segments) {
+            if(segments_[s].flags&Reflectables)--reflectableSegments_;
+            segments_[s].alive=false;
+        }
         freeSegments_.insert(freeSegments_.end(),c.segments.begin(),c.segments.end());
     }
     if (c.count) retired_.push_back({frame,c.first,c.count,0});

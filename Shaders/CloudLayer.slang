@@ -208,7 +208,9 @@ float4 marchSky(float3 view,float offset,float spread,float stride,out float ran
     else range=begin;
     if(storm>.02){
         float shadow=0.;
-        [unroll]for(int j=0;j<7;++j){
+        // Leave unrolling to the driver. Forcing it on these loops can
+        // invalidate loop back edges in SPIR-V Tools and SwiftShader.
+        for(int j=0;j<7;++j){
             float3 p=origin+view*(begin*(.51+.079*float(j)));
             p.xz-=lighting.flow.xy*1.5;
             float4 a=field(p/2048.);
@@ -224,7 +226,7 @@ float4 marchSky(float3 view,float offset,float spread,float stride,out float ran
     float shafts=0.;
     float shaftWeight=smoothstep(.25,.79,align)*(1.-smoothstep(.12,.91,view.y))*(1.-storm);
     if(shaftWeight>.001&&day>.001){
-        [unroll]for(int k=0;k<5;++k){
+        for(int k=0;k<5;++k){
             float3 below=origin+view*(min(7500.,begin)*(.1+.2*k));
             float rise=(lerp(lighting.cloudLayer.x,lighting.cloudLayer.y,.35)-below.y)/max(.1,L.y);
             CloudForm c=(CloudForm)0;

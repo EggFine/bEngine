@@ -108,6 +108,7 @@ target_sources(bEngine PRIVATE
     Scene/Merge.cpp
     Renderer/TemporalHistory.cpp
     RHI/Vulkan/Context.cpp
+    RHI/Vulkan/PipelineCache.cpp
     RHI/Vulkan/Compositor.cpp
     RHI/Vulkan/RayScene.cpp
     RHI/Presentation/PresentationSession.cpp

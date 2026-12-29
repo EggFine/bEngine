@@ -397,6 +397,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | --- | --- |
 | [运行时](Docs/Runtime.md) | 资源管理、实体与组件、流式世界、物理和存档 |
 | [环境渲染](Docs/Environment.md) | 天气循环、体积云、降雨和全局光照 |
+| [GPU 性能分析](Docs/GPU.md) | 同帧采样、固定镜头、画质回归与缓存测试 |
 | [RTX 集成](Docs/RTX.md) | DLSS、FSR、帧生成、Reflex 和光追反射 |
 | [自动 LOD](Docs/AutoLOD.md) | LOD 的生成和选级方式 |
 | [世界布局](Docs/World.md) | 区域、地形、河流、道路、城镇和地块，以及它们的网格 |

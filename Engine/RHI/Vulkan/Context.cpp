@@ -188,6 +188,7 @@ Context::Context(Window& window, spdlog::logger& logger, ValidationLog& stats, c
     deviceInfo.setPEnabledExtensionNames(required);
     deviceInfo.pNext = &features13;
     device = gpu.createDeviceUnique(deviceInfo);
+    cache.open(*device,gpu.getProperties(),options,logger);
     graphics = device->getQueue(graphicsFamily, 0);
     present = device->getQueue(presentFamily, 0);
     if (useSL) presentation.attach(*this,window);

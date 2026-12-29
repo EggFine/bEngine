@@ -25,6 +25,8 @@ public:
     bool flush(vk::CommandBuffer, Buffer& staging, vk::DeviceSize& at, uint64_t frame);
     void recycle(uint64_t frame);
     // Once the frame's earlier work has finished, before its draws.
+    // A replacement descriptor pool may recycle handles from an earlier generation.
+    void invalidateBindings() { bound_={}; }
     void bind(uint32_t frame, vk::DescriptorSet);
 
     static constexpr uint32_t MapBinding = 17, LightBinding = 18;
@@ -50,6 +52,8 @@ private:
     std::vector<uint32_t> map_;
     uint64_t version_{1};
     std::array<uint64_t, FramesInFlight> written_{};
+    std::array<vk::DescriptorSet,FramesInFlight> bound_{};
+    std::array<vk::Buffer,FramesInFlight> lighting_{};
     std::array<std::unique_ptr<Buffer>, FramesInFlight> maps_;
 };
 

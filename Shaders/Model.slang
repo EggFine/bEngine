@@ -81,18 +81,48 @@ float3 mappedNormal(Varying v)
 float visibility(float3 point, float3 normal)
 {
 #ifdef BENGINE_RAY_QUERY
-    RayDesc ray;
-    ray.Origin = point + normal * (lighting.sun.w * 0.00008);
-    ray.Direction = lighting.sun.xyz;
-    ray.TMin = lighting.sun.w * 0.00003;
-    ray.TMax = lighting.sun.w * 2.05;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> query;
-    query.TraceRayInline(geometry, RAY_FLAG_NONE, 0xff, ray);
-    while (query.Proceed()) {}
-    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0;
+    // Keep one copy of the shadow filter for raster-only receivers
+    // and for the moving and cutout casters left out of the TLAS.
+    if (lighting.reflection.x!=0.) {
+        RayDesc ray;
+        ray.Origin = point + normal * (lighting.sun.w * 0.00008);
+        ray.Direction = lighting.sun.xyz;
+        ray.TMin = lighting.sun.w * 0.00003;
+        ray.TMax = lighting.sun.w * 2.05;
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> query;
+        query.TraceRayInline(geometry, RAY_FLAG_NONE, 0xff, ray);
+        while (query.Proceed()) {}
+        if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0;
+    }
 #endif
     return sunVisibility(point,normal);
 }
+
+#ifdef BENGINE_RAY_QUERY
+// Only explicit water receivers opt in. Static placed instances have an
+// RGB8 diffuse proxy in the TLAS. Flat meshes share instance zero, so a
+// hit there uses ambient illumination rather than inventing a material.
+// Misses preserve the exact environment/room reflection.
+float3 waterReflection(float3 world,float3 normal,float3 direction,float3 sky,
+                       float3 ambient,float3 fresnel,float roughness)
+{
+    if (lighting.reflection.y==0. || (material.moreMaps.y&1u)==0u) return sky;
+    RayDesc ray;
+    ray.Origin=world+normal*(lighting.sun.w*.00008);
+    ray.Direction=direction;
+    ray.TMin=lighting.sun.w*.00003;
+    ray.TMax=lighting.sun.w*2.05;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> hit;
+    hit.TraceRayInline(geometry,RAY_FLAG_NONE,0xff,ray);
+    while(hit.Proceed()) {}
+    if(hit.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return sky;
+    uint id=hit.CommittedInstanceID();
+    float3 tint=float3(id&255u,(id>>8)&255u,(id>>16)&255u);
+    tint=saturate((tint-1.)/254.);
+    float3 surface=id==0u ? ambient : tint*tint*ambient;
+    return surface*fresnel*(1.-.68*roughness);
+}
+#endif
 
 static const float PI = 3.14159265;
 
@@ -135,7 +165,9 @@ float3 lightSurface(Varying input, float3 base, float3 n, float3 eye, float faci
     const float3 view = normalize(eye-input.world);
     const float3 h = normalize(sun+view);
     const float3 orm = metalRoughMap.Sample(texCoords(input.tex,1)).rgb;
-    const float ao = lerp(1,aoMap.Sample(texCoords(input.tex,3)).r,material.factors.w);
+    float ao=1.;
+    if ((material.moreMaps.y&2u)==0u && material.factors.w!=0.)
+        ao=lerp(1,aoMap.Sample(texCoords(input.tex,3)).r,material.factors.w);
     const float metallic = saturate(orm.b*material.factors.x);
     float roughness = clamp(orm.g*material.factors.y,0.075,1.0);
     // Surface water darkens porous ground and narrows the specular lobe.
@@ -180,6 +212,9 @@ float3 lightSurface(Varying input, float3 base, float3 n, float3 eye, float faci
             reflection*=saturate(.08+.36*openness+room.reflectedWindow);
         } else ambient=diffuseEnvironment(input.world,n,irradiance);
     }
+#ifdef BENGINE_RAY_QUERY
+    reflection=waterReflection(input.world,n,reflectedDir,reflection,ambient,envF,roughness);
+#endif
     float3 result = (ambient*diffuse+reflection)*ao + direct*irradiance*sunLight;
     for (int j=0; j<int(lighting.localCount.x); ++j)
     {
@@ -188,16 +223,21 @@ float3 lightSurface(Varying input, float3 base, float3 n, float3 eye, float faci
         float d2 = max(dot(L,L),0.001);
         float power=localPower(light,L);
         if(power<=0.)continue;
-        if(projectedLight(j))power*=spotVisibility(input.world,normalize(input.normal)*facing,light);
         float3 l = L*rsqrt(d2);
         float nlLocal = saturate(dot(n,l));
+        // Zero contribution: skip PCF and the specular lobe entirely.
+        if(nlLocal==0.)continue;
+        if(projectedLight(j))power*=spotVisibility(input.world,normalize(input.normal)*facing,light);
         float nhLocal = saturate(dot(n,normalize(view+l)));
         float dLocal = 1 + nhLocal*nhLocal*(a2-1);
         float gLocal = 0.5 / max(nlLocal*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nlLocal*nlLocal*(1-a2)+a2),1e-4);
         float3 specLocal = f0 * gLocal * a2 / max(dLocal*dLocal,1e-5);
         result += light.colorIntensity.rgb * power * nlLocal * (diffuse + specLocal) * ao;
     }
-    result += emissionMap.Sample(texCoords(input.tex,4)).rgb * material.emissionCutoff.rgb;
+    float3 emission=material.emissionCutoff.rgb;
+    if ((material.moreMaps.y&4u)==0u && any(emission!=0.))
+        emission*=emissionMap.Sample(texCoords(input.tex,4)).rgb;
+    result+=emission;
     float distance = length(eye-input.world);
     if(environmentEnabled())return weatherFog(result,input.world,-view,distance);
     float haze = 1-exp(-0.034*distance/lighting.sun.w);

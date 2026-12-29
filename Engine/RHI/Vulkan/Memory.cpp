@@ -150,8 +150,12 @@ DeviceTable::DeviceTable(Context& ctx, vk::BufferUsageFlags usage, vk::DeviceSiz
     const auto limits=ctx_.gpu.getProperties2<vk::PhysicalDeviceProperties2,vk::PhysicalDeviceVulkan13Properties>();
     const auto most=std::min(limits.get<vk::PhysicalDeviceVulkan13Properties>().maxBufferSize,
                              limits.get<vk::PhysicalDeviceProperties2>().properties.limits.sparseAddressSpaceSize/16);
-    reach=std::min(reach,most);
-    if (ctx_.sparseBuffers && reach>=size_) {
+    // Sparse buffers cannot later grow beyond their virtual extent. A
+    // truncated reservation can accept the first tiles and fail in the
+    // middle of a route. Fall back to copy-on-grow for that entire table.
+    if(ctx_.sparseBuffers&&reach>most)
+        ctx_.log.info("Geometry uses growable buffers | requested {} sparse bytes | available {}",reach,most);
+    if (ctx_.sparseBuffers && reach>=size_ && reach<=most) {
         using Flag=vk::BufferCreateFlagBits;
         sparse_=ctx_.device->createBufferUnique(vk::BufferCreateInfo(Flag::eSparseBinding|Flag::eSparseResidency,reach,usage_));
         const auto need=ctx_.device->getBufferMemoryRequirements(*sparse_);
@@ -170,6 +174,7 @@ DeviceTable::DeviceTable(Context& ctx, vk::BufferUsageFlags usage, vk::DeviceSiz
 
 DeviceTable::~DeviceTable() {
     if (pending_) settle(false);
+    for(const auto& old:retired_)ctx_.deferredBytes-=old.bytes;
     sparse_.reset();
     for (auto block : blocks_) vmaFreeMemory(ctx_.allocator.get(),block);
 }
@@ -204,6 +209,7 @@ void DeviceTable::bind(vk::DeviceSize bytes, bool wait) {
         info.setBufferBinds(buffer);
         ctx_.device->resetFences(*bound_);
         ctx_.graphics.bindSparse(info,*bound_);
+        ctx_.sparseBytes+=target-from;
         pending_=target;
     }
     if (wait) settle(false);
@@ -247,6 +253,15 @@ void DeviceTable::write(vk::DeviceSize offset, const void* data, vk::DeviceSize 
     if (offset>size_ || bytes>size_-offset) throw std::out_of_range("Device table write outside allocation");
     const auto from=vk::DeviceSize(bytes_.size());
     const auto* source=static_cast<const std::byte*>(data);
+    // Repeated writes to exactly the same region before flush have no
+    // intermediate reader. Keep only the final payload in staging.
+    if(!ops_.empty()){
+        const auto& op=ops_.back();
+        if(!op.fill&&op.offset==offset&&op.bytes==bytes){
+            std::memcpy(bytes_.data()+op.from,source,size_t(bytes));
+            return;
+        }
+    }
     bytes_.insert(bytes_.end(),source,source+size_t(bytes));
     // Consecutive slots written in order become one copy.
     if (!ops_.empty()) {
@@ -288,13 +303,23 @@ void DeviceTable::flush(vk::CommandBuffer cmd, Buffer& staging, vk::DeviceSize& 
                                          Stage::eCopy,Mask::eTransferRead);
         cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(written));
         cmd.copyBuffer(source_->handle(),buffer_->handle(),vk::BufferCopy(0,0,sourceSize_));
-        retired_.push_back({frame,std::move(source_)});
+        retired_.push_back({frame,sourceSize_,std::move(source_)});
+        ctx_.growthBytes+=sourceSize_;
+        ctx_.deferredBytes+=sourceSize_;
         if (!ops_.empty()) {
             const vk::MemoryBarrier2 copied(Stage::eCopy,Mask::eTransferWrite,Stage::eCopy|Stage::eClear,Mask::eTransferWrite);
             cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(copied));
         }
     }
     if (!bytes_.empty()) staging.write(bytes_.data(),bytes_.size(),size_t(at));
+    // Most tables have just one coalesced write. It has no intra-batch
+    // hazards and needs neither an interval map nor a copy vector.
+    if(ops_.size()==1){
+        const auto& op=ops_.front();
+        if(op.fill)cmd.fillBuffer(handle(),op.offset,op.bytes,op.value);
+        else cmd.copyBuffer(staging.handle(),handle(),vk::BufferCopy(at+op.from,op.offset,op.bytes));
+        ops_.clear();
+    }
     std::vector<vk::BufferCopy> copies;
     const auto copy=[&] {
         if (!copies.empty()) cmd.copyBuffer(staging.handle(),handle(),copies);
@@ -324,7 +349,11 @@ void DeviceTable::flush(vk::CommandBuffer cmd, Buffer& staging, vk::DeviceSize& 
 }
 
 void DeviceTable::release(uint64_t frame) {
-    std::erase_if(retired_,[&](const Old& o){return o.frame+RetireFrames<=frame;});
+    std::erase_if(retired_,[&](const Old& o){
+        if(o.frame+RetireFrames>frame)return false;
+        ctx_.deferredBytes-=o.bytes;
+        return true;
+    });
 }
 
 vk::UniqueImageView makeView(vk::Device device, vk::Image image, vk::Format format, vk::ImageAspectFlags aspect,

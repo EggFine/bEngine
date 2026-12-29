@@ -101,7 +101,7 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamicState;
     info.layout = *layout;
-    solid = ctx.device->createGraphicsPipelineUnique({}, info).value;
+    solid = ctx.cache.graphics(info);
     if(materials){
         // Same vertex shader as the main pass, so both produce identical depth.
         const auto fs=loadShader(*ctx.device,shaders/"Depth.fragment.spv");
@@ -122,7 +122,7 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         prepass.pColorBlendState=&quiet;
         prepass.pRasterizationState=&behind;
         prepass.pNext=&depthRender;
-        depth=ctx.device->createGraphicsPipelineUnique({},prepass).value;
+        depth=ctx.cache.graphics(prepass);
     }
     if(materials){
         const auto vs=loadShader(*ctx.device,shaders/"Clouds.vertex.spv");
@@ -142,7 +142,7 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         sky.pDepthStencilState=&noDepth;
         sky.pMultisampleState=&single;
         sky.pColorBlendState=&skyBlend;
-        atmosphere=ctx.device->createGraphicsPipelineUnique({},sky).value;
+        atmosphere=ctx.cache.graphics(sky);
     }
 #ifdef BENGINE_PLANAR
     if(materials){
@@ -163,12 +163,12 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         capture.pNext=&mirrorRender;
         capture.pColorBlendState=&mirrorBlend;
         capture.pMultisampleState=&single;
-        mirror=ctx.device->createGraphicsPipelineUnique({},capture).value;
+        mirror=ctx.cache.graphics(capture);
     }
 #endif
     if (ctx.wireframe) {
         raster.polygonMode = vk::PolygonMode::eLine;
-        lines = ctx.device->createGraphicsPipelineUnique({}, info).value;
+        lines = ctx.cache.graphics(info);
     }
     if (materials) {
         raster.polygonMode = vk::PolygonMode::eFill;
@@ -179,9 +179,9 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         attachment.dstColorBlendFactor = attachment.dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
         attachment.srcAlphaBlendFactor = vk::BlendFactor::eOne;
         if (writesMotion) writes.fill(attachment);
-        coverage=ctx.device->createGraphicsPipelineUnique({},info).value;
+        coverage=ctx.cache.graphics(info);
         depthState.depthWriteEnable = VK_FALSE;
-        transparent = ctx.device->createGraphicsPipelineUnique({},info).value;
+        transparent = ctx.cache.graphics(info);
         const auto rainVS=loadShader(*ctx.device,shaders/"Rain.vertex.spv");
         const auto rainFS=loadShader(*ctx.device,shaders/(writesMotion?"RainVelocity.fragment.spv":"Rain.fragment.spv"));
         auto rainStages=stages;
@@ -189,7 +189,7 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         auto streaks=info;streaks.setStages(rainStages);
         vk::PipelineVertexInputStateCreateInfo noData;
         streaks.pVertexInputState=&noData;
-        rain=ctx.device->createGraphicsPipelineUnique({},streaks).value;
+        rain=ctx.cache.graphics(streaks);
 
         const auto vs = loadShader(*ctx.device, shaders / "Sun.vertex.spv");
         const auto fs = loadShader(*ctx.device, shaders / "Sun.fragment.spv");
@@ -213,9 +213,9 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         shadowInfo.pColorBlendState = &noColor;
         shadowInfo.pRasterizationState = &bias;
         shadowInfo.pMultisampleState = &single;
-        shadow = ctx.device->createGraphicsPipelineUnique({},shadowInfo).value;
+        shadow = ctx.cache.graphics(shadowInfo);
         shadowRender.depthAttachmentFormat = RollingShadow::Format;
-        rollingShadow = ctx.device->createGraphicsPipelineUnique({},shadowInfo).value;
+        rollingShadow = ctx.cache.graphics(shadowInfo);
     }
     if (atlas) {
         const auto uiVert = loadShader(*ctx.device, shaders / "Overlay.vertex.spv");
@@ -234,7 +234,7 @@ Pipeline::Pipeline(Context& ctx, vk::Format colorFormat, const std::filesystem::
         attachment.blendEnable = VK_TRUE;
         attachment.srcColorBlendFactor = attachment.srcAlphaBlendFactor = vk::BlendFactor::eOne;
         attachment.dstColorBlendFactor = attachment.dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
-        overlay = ctx.device->createGraphicsPipelineUnique({}, info).value;
+        overlay = ctx.cache.graphics(info);
     }
 }
 

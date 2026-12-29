@@ -163,7 +163,7 @@ uint bucketOf(uint bits, uint kind)
 
 bool inFrustum(uint g, float3 c, float r)
 {
-    [unroll] for (uint k = 0; k < 6; ++k)
+    for (uint k = 0; k < 6; ++k)
         if (dot(groups[g].planes[k], float4(c,1)) < -r) return false;
     return true;
 }
@@ -312,10 +312,10 @@ void countLevels(bool drawn, Geometry geo, uint level)
 {
     // Parts per level, then source and drawn triangles.
     uint values[6];
-    [unroll] for (uint k = 0; k < 4; ++k) values[k] = drawn && level == k ? 1u : 0u;
+    for (uint k = 0; k < 4; ++k) values[k] = drawn && level == k ? 1u : 0u;
     values[4] = drawn ? geo.levels[0].count/3 : 0;
     values[5] = drawn ? geo.levels[level].count/3 : 0;
-    [unroll] for (uint k = 0; k < 6; ++k)
+    for (uint k = 0; k < 6; ++k)
     {
         const uint sum = WaveActiveSum(values[k]);
         if (WaveIsFirstLane() && sum != 0) InterlockedAdd(stats[LodStats+k], sum);
@@ -429,6 +429,9 @@ groupshared uint scanShared[1024];
 [numthreads(1024,1,1)]
 void bucketsMain(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 {
+    // An empty output has no keys to scatter or order. Classify is
+    // complete, so the whole group agrees before the first group barrier.
+    if (state[sortedOutput(group.x)*4] == 0) return;
     const uint base = group.x*3*Buckets;
     const uint per = Buckets/1024;
     const uint t = thread.x;
@@ -499,8 +502,10 @@ void orderMain(uint3 id : SV_DispatchThreadID)
     const uint b = bucketOf(v.x, out.kind);
     const uint start = buckets[base + Buckets + b], n = buckets[base + b];
     uint rank = 0;
-    for (uint q = start; q < start + n; ++q)
-        if (before(sorted[out.sortBase + q], v, out.kind)) ++rank;
+    // A singleton already occupies its final rank. Avoid reloading its key.
+    if (n > 1)
+        for (uint q = start; q < start + n; ++q)
+            if (before(sorted[out.sortBase + q], v, out.kind)) ++rank;
     const uint e = out.element + start + rank;
     const uint slot = v.y & SlotMask, geometry = instances[slot].geometry;
     const Shown s = shownOf(slot, v.y >> SlotBits & 3, (v.y >> SlotBits & 4) != 0);

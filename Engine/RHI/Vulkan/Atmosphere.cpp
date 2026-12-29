@@ -2,10 +2,13 @@
 #include "RHI/Vulkan/Pipeline.hpp"
 #include "Environment/Irradiance.hpp"
 #include "Environment/CloudField.hpp"
+#include <chrono>
 #include <algorithm>
 #include <cmath>
 #include <span>
 #include <stdexcept>
+
+#include "RHI/Vulkan/PassTimer.hpp"
 
 namespace be::vulkan {
 namespace {
@@ -47,7 +50,12 @@ std::unique_ptr<ImageResource> volume(Context& ctx,glm::ivec3 size,std::span<con
 }
 }
 Atmosphere::Atmosphere(Context& ctx,const Mesh& mesh){
-    noise=volume(ctx,glm::ivec3(CloudFieldSize),cloudFieldTexels(),CloudFieldLevels);
+    const auto start=std::chrono::steady_clock::now();
+    std::string storage;
+    const auto texels=ctx.cache.cloudField(storage);
+    noise=volume(ctx,glm::ivec3(CloudFieldSize),texels,CloudFieldLevels);
+    ctx.log.info("Cloud field | {} | {:.2f} ms including upload",storage.empty()?"generated":"cached",
+                 std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
     if(mesh.irradiance){
         const auto& source=*mesh.irradiance;
         probes=volume(ctx,source.size*glm::ivec3(1,3,1),source.rgba);
@@ -138,7 +146,7 @@ struct CloudFrame {
 };
 static_assert(sizeof(CloudFrame)<=128); // Matches CloudView.slang.
 
-vk::UniquePipeline fullscreen(vk::Device device,vk::PipelineLayout layout,const std::filesystem::path& shaders,const char* file){
+vk::UniquePipeline fullscreen(vk::Device device,PipelineCache& cache,vk::PipelineLayout layout,const std::filesystem::path& shaders,const char* file){
     const auto vert=loadShader(device,shaders/"Clouds.vertex.spv"),frag=loadShader(device,shaders/file);
     const std::array stages{vk::PipelineShaderStageCreateInfo({},vk::ShaderStageFlagBits::eVertex,*vert,"main"),
                             vk::PipelineShaderStageCreateInfo({},vk::ShaderStageFlagBits::eFragment,*frag,"main")};
@@ -169,11 +177,11 @@ vk::UniquePipeline fullscreen(vk::Device device,vk::PipelineLayout layout,const 
     info.pColorBlendState=&blend;
     info.pDynamicState=&dynamicState;
     info.layout=layout;
-    return device.createGraphicsPipelineUnique({},info).value;
+    return cache.graphics(info);
 }
 }
 CloudView::CloudView(Context& ctx,const Swapchain& swapchain,const std::filesystem::path& shaders,const Atmosphere& atmosphere,
-                     vk::DescriptorSetLayout materials,vk::DescriptorSetLayout environment,std::span<const vk::DescriptorSet> sets):
+                     vk::DescriptorSetLayout materials,vk::DescriptorSetLayout environment):
     swap(swapchain),size(swapchain.renderSize),
     depthReadable(ctx.samples==one){
     const auto device=*ctx.device;
@@ -184,12 +192,6 @@ CloudView::CloudView(Context& ctx,const Swapchain& swapchain,const std::filesyst
     };
     marched=make({(size.width+1)/2,(size.height+1)/2}); // The most any quality marches.
     for(auto& r:resolved)r=make(size);
-    // The first frame binds a history it does not read.
-    upload(ctx,[&](vk::CommandBuffer cmd){
-        for(const auto* p:{&marched,&resolved[0],&resolved[1]})for(const auto* image:{p->sky.get(),p->range.get()})
-            barrier(cmd,image->image(),Layout::eUndefined,Layout::eShaderReadOnlyOptimal,Stage::eNone,Mask::eNone,
-                    Stage::eFragmentShader,Mask::eShaderSampledRead);
-    });
     vk::SamplerCreateInfo s;
     s.addressModeU=s.addressModeV=s.addressModeW=vk::SamplerAddressMode::eClampToEdge;
     point=device.createSamplerUnique(s);
@@ -216,17 +218,34 @@ CloudView::CloudView(Context& ctx,const Swapchain& swapchain,const std::filesyst
         std::vector<vk::WriteDescriptorSet> writes;
         for(uint32_t pass=0;pass<Passes;++pass)for(uint32_t k=0;k<Inputs;++k)
             writes.emplace_back(sets_[f*Passes+pass],k,0,1,type,&images[k]);
-        const vk::DescriptorImageInfo finished(*clamp,resolved[f].sky->view(),read);
-        writes.emplace_back(sets[f],8,0,1,type,&finished);
         device.updateDescriptorSets(writes,{});
     }
     const std::array all{*inputs,materials,environment};
     const vk::PushConstantRange constants(ShaderStages,0,sizeof(CloudFrame));
     layout=device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo{}.setSetLayouts(all).setPushConstantRanges(constants));
-    march=fullscreen(device,*layout,shaders,"CloudMarch.fragment.spv");
-    resolve=fullscreen(device,*layout,shaders,"CloudResolve.fragment.spv");
+    march=fullscreen(device,ctx.cache,*layout,shaders,"CloudMarch.fragment.spv");
+    resolve=fullscreen(device,ctx.cache,*layout,shaders,"CloudResolve.fragment.spv");
 }
-void CloudView::record(vk::CommandBuffer cmd,uint32_t frame,const SceneView& view,const TemporalFrame& temporal,vk::DescriptorSet environment){
+void CloudView::prepare(vk::Device device,vk::CommandBuffer cmd,uint32_t frame,vk::DescriptorSet set){
+    // Transition the unread first history in this submission. No startup
+    // upload or wait. Only update a descriptor after its own slot fence.
+    if(!initialized_){
+        const auto init=[&](const Picture& picture){
+            for(const auto* image:{picture.sky.get(),picture.range.get()})
+                barrier(cmd,image->image(),Layout::eUndefined,Layout::eShaderReadOnlyOptimal,Stage::eNone,Mask::eNone,
+                        Stage::eFragmentShader,Mask::eShaderSampledRead);
+        };
+        init(marched);
+        for(const auto& r:resolved)init(r);
+        initialized_=true;
+    }
+    if(bound_[frame])return;
+    const vk::DescriptorImageInfo finished(*clamp,resolved[frame].sky->view(),Layout::eShaderReadOnlyOptimal);
+    device.updateDescriptorSets(vk::WriteDescriptorSet(set,8,0,1,vk::DescriptorType::eCombinedImageSampler,&finished),{});
+    bound_[frame]=true;
+}
+
+void CloudView::record(vk::CommandBuffer cmd,uint32_t frame,const SceneView& view,const TemporalFrame& temporal,vk::DescriptorSet environment, PassTimer& timer){
     // Every fourth, third or second pixel each way.
     const auto quality=view.environment.cloudQuality;
     const uint32_t apart=4u-uint32_t(quality);
@@ -291,6 +310,7 @@ void CloudView::record(vk::CommandBuffer cmd,uint32_t frame,const SceneView& vie
     depth(Layout::eDepthStencilAttachmentOptimal,Layout::eDepthStencilReadOnlyOptimal,Stage::eLateFragmentTests,
           Mask::eDepthStencilAttachmentWrite,Stage::eFragmentShader,Mask::eShaderSampledRead);
     pass(marched,cells,*march,sets_[frame*2]);
+    timer.cut(cmd,FrameTimings::CloudMarch);
     pass(resolved[frame],size,*resolve,sets_[frame*2+1]);
     depth(Layout::eDepthStencilReadOnlyOptimal,Layout::eDepthStencilAttachmentOptimal,Stage::eFragmentShader,Mask::eNone,
           Stage::eEarlyFragmentTests,Mask::eDepthStencilAttachmentRead|Mask::eDepthStencilAttachmentWrite);

@@ -57,15 +57,23 @@ struct FrameSample {
     size_t resident{}, queued{}, gpuBytes{}, bodies{};
     double physics{},gpu{};
     size_t draws{},triangles{};
+    uint64_t submission{},generation{};
+    bool resolved{},timed{},counted{},presented{};
+    double wait{},acquire{},record{},submit{},present{};
+    bool external{};
 };
 class Profiler {
     std::array<FrameSample,240> frames_{};
     size_t count_{}, next_{};
 public:
     void record(FrameSample);
+    // Join the fence result to the original CPU sample. Ignore retries,
+    // duplicate results and samples that have already aged out of the ring.
+    bool complete(const FrameSample& result);
     size_t size() const { return count_; }
     const FrameSample& latest(size_t ago=0) const;
     double percentile(double fraction) const;
     std::string csv() const;
+    std::string detailedCsv() const;
 };
 } // namespace be::play

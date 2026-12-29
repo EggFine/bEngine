@@ -4,6 +4,7 @@
 #include "Renderer/TemporalHistory.hpp"
 
 namespace be::vulkan {
+struct PassTimer;
 struct AtmosphereUniform {
     glm::vec4 climate,flow,layer,control,skyTint,hazeTint,eye,gridMin,gridSize;
 };
@@ -38,11 +39,12 @@ private:
 // into a full size picture that follows the wind and the camera.
 class CloudView {
 public:
-    // Points the scene's environment sets at the finished picture.
+    // Allocate only when a view first requests screen-space clouds.
     CloudView(Context&,const Swapchain&,const std::filesystem::path& shaders,const Atmosphere&,
-              vk::DescriptorSetLayout materials,vk::DescriptorSetLayout environment,std::span<const vk::DescriptorSet> sets);
+              vk::DescriptorSetLayout materials,vk::DescriptorSetLayout environment);
+    void prepare(vk::Device,vk::CommandBuffer,uint32_t frame,vk::DescriptorSet);
     // After the depth prepass. Leaves its depth in the attachment layout.
-    void record(vk::CommandBuffer,uint32_t frame,const SceneView&,const TemporalFrame&,vk::DescriptorSet environment);
+    void record(vk::CommandBuffer,uint32_t frame,const SceneView&,const TemporalFrame&,vk::DescriptorSet environment, PassTimer&);
 private:
     struct Picture {std::unique_ptr<ImageResource> sky,range;};
     const Swapchain& swap;
@@ -50,6 +52,8 @@ private:
     Picture marched;
     std::array<Picture,FramesInFlight> resolved; // Each frame's picture is the next one's history.
     bool depthReadable{};
+    std::array<bool,FramesInFlight> bound_{};
+    bool initialized_{};
     uint32_t last{};      // Number of the frame that wrote the newest picture.
     bool any{};
     glm::vec2 displacement{};

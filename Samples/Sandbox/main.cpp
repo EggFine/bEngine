@@ -8,6 +8,8 @@
 #include "Renderer/Daylight.hpp"
 #include "Hud.hpp"
 #include "LaunchScreen.hpp"
+#include "../GpuBenchmark.hpp"
+#include "WaterFixture.hpp"
 
 #include <SDL3/SDL_main.h>
 #include <algorithm>
@@ -90,6 +92,8 @@ void runSoftware(spdlog::logger& log, bool smokeTest, const char* capture) {
 }
 
 struct Options {
+    be::bench::Options bench;
+    bool water{};
     bool gyro{};
     std::filesystem::path scene;
     bool software{};
@@ -121,7 +125,9 @@ void parse(Options& opt, int argc, char** argv) {
     };
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
-        if (arg == "--p0") opt.software = true;
+        if (opt.bench.parse(i,argc,argv))continue;
+        if (arg=="--water-fixture")opt.water=true;
+        else if (arg == "--p0") opt.software = true;
         else if (arg == "--p1") opt.gyro = true;
         else if (arg == "--rt") opt.rays = true;
         else if (arg == "--rtx-info") opt.probe = opt.smoke = true;
@@ -159,6 +165,14 @@ void parse(Options& opt, int argc, char** argv) {
             throw std::invalid_argument(std::string("Invalid argument: ") + argv[i]);
         }
     }
+    if(opt.bench.configured&&!opt.bench)throw std::invalid_argument("GPU options require --gpu-benchmark");
+    if(opt.bench){
+        if(opt.bench.period!=1200)throw std::invalid_argument("Use --gpu-period in a town stream benchmark");
+        if(opt.smoke||opt.software||opt.gyro||opt.animate||opt.bench.route=="stream")
+            throw std::invalid_argument("Use a fixed Vulkan scene for the GPU benchmark");
+        opt.validation|=opt.bench.validate;
+    }
+    if(opt.water&&(!opt.bench||!opt.scene.empty()))throw std::invalid_argument("Water fixture requires an isolated benchmark");
     if (opt.stress && opt.software) throw std::invalid_argument("--gpu-test requires Vulkan");
     if ((opt.software || opt.gyro) && (opt.rays || opt.probe || opt.multiplier>1 || opt.upscaling != be::DlssMode::Native))
         throw std::invalid_argument("RTX features require a P3 scene");
@@ -169,7 +183,8 @@ void runVulkan(spdlog::logger& log, const Options& opt, be::ValidationLog& stats
     using Clock = std::chrono::steady_clock;
     be::VideoSystem video;
     const auto root = be::basePath();
-    const auto initial = opt.smoke ? be::Extent{1280,720} : startupSize();
+    const auto started=Clock::now();
+    const auto initial = opt.bench ? opt.bench.size : opt.smoke ? be::Extent{1280,720} : startupSize();
     const std::string title = opt.gyro ? "bEngine Sandbox  |  P1" : "bEngine Sandbox  |  P3";
     be::Window window(title.c_str(),initial,be::WindowApi::Vulkan);
     Gyroscope scene;
@@ -177,6 +192,9 @@ void runVulkan(spdlog::logger& log, const Options& opt, be::ValidationLog& stats
     be::StaticScene asset;
     if (opt.gyro) {
         asset.mesh = scene.buildMesh();
+    } else if(opt.water){
+        asset=sandbox::waterFixture();
+        camera.emplace(asset,initial);
     } else {
         const auto path = opt.scene.empty() ? root / "Assets" / "Cloister.glb" : opt.scene;
         log.info("Loading {}", be::pathText(path.filename()));
@@ -188,11 +206,23 @@ void runVulkan(spdlog::logger& log, const Options& opt, be::ValidationLog& stats
         log.info("glTF: {} draws | {} materials | {} images | {} camera", asset.mesh.parts.size(),
                  asset.mesh.materials.size(),asset.mesh.textures.size(),asset.camera ? "authored" : "automatic");
     }
+    if(opt.bench&&opt.bench.bounds){
+        for(auto& part:asset.mesh.parts)
+            if(part.radius>0&&!asset.mesh.materials.at(part.material).animatedCaster)part.drawDistance=100000.f;
+    }
+    const auto loaded=Clock::now();
     be::RendererOptions options{root / "Shaders", root / "Assets" /
                           (opt.gyro ? "Hud.png" : "Lighting.png"), opt.gpu, opt.validation,
                           opt.rays,opt.probe,opt.upscaling,opt.multiplier};
     options.applicationName = "bEngine Sandbox";
+    opt.bench.configure(options);
     be::Renderer renderer(window, log, stats, options, asset.mesh);
+    be::bench::Recorder benchmark(opt.bench,options,renderer,started,
+        opt.water?"water":opt.scene.empty()?"Cloister":be::pathText(opt.scene));
+    if(opt.smoke||opt.bench)
+        log.info("Startup | asset {:.2f} ms | renderer {:.2f} ms",
+                 std::chrono::duration<double,std::milli>(loaded-started).count(),
+                 std::chrono::duration<double,std::milli>(Clock::now()-loaded).count());
     asset = {};
     if (opt.probe) return;
     if (opt.wireframe && !renderer.supportsWireframe()) {
@@ -225,11 +255,13 @@ void runVulkan(spdlog::logger& log, const Options& opt, be::ValidationLog& stats
         if (opt.smoke && Clock::now() - start > std::chrono::seconds(20)) {
             throw std::runtime_error("Timed out waiting for Vulkan presentation");
         }
+        const auto iteration=Clock::now();
         const bool idle = paused || window.isMinimized();
         if (!idle) renderer.beginInput();
-        const auto input = sandbox::pollControls(window, idle && !opt.smoke && !retry);
+        auto input = sandbox::pollControls(window, idle && !opt.smoke && !retry);
+        if(opt.bench&&!input.closeRequested)input={};
         if (input.closeRequested) {
-            if (opt.smoke) throw std::runtime_error("Window closed during GPU test");
+            if (opt.smoke||opt.bench) throw std::runtime_error("Window closed during GPU test");
             break;
         }
         if (input.toggleFullscreen) window.toggleFullscreen();
@@ -258,6 +290,7 @@ void runVulkan(spdlog::logger& log, const Options& opt, be::ValidationLog& stats
             continue;
         }
         const bool resetTiming = suspended || input.togglePause || size != lastSize;
+        if(opt.bench&&size!=opt.bench.size)throw std::runtime_error("Benchmark output size changed");
         if (cycle && !resetTiming) hour = std::fmod(hour+std::min(delta,0.05f)*0.6f,24.f);
         suspended = false;
         if (paused && !opt.smoke && !retry && !resetTiming && !input.redraw && !input.toggleFullscreen &&
@@ -273,7 +306,7 @@ void runVulkan(spdlog::logger& log, const Options& opt, be::ValidationLog& stats
             wire = frames >= 12 && frames < 24 && renderer.supportsWireframe();
         }
         const double elapsed = std::chrono::duration<double>(now - sampleStart).count();
-        const bool updateFps = elapsed >= 0.5 && !paused && !opt.smoke;
+        const bool updateFps = elapsed >= 0.5 && !paused && !opt.smoke && !opt.bench;
         if (updateFps || resetTiming) {
             // Minimized, paused and resized windows start a fresh measurement.
             fps = resetTiming ? 0 : int(std::round(sampleFrames/elapsed));
@@ -299,8 +332,18 @@ void runVulkan(spdlog::logger& log, const Options& opt, be::ValidationLog& stats
                                           window.isFullscreen() ? "fullscreen" : "windowed");
             lastSize = size;
         }
-        const auto capture = opt.smoke && frames + 1 == testFrames ? opt.capture : nullptr;
-        if (camera && !opt.smoke) camera->update(input,input.movement,resetTiming?0.0f:std::min(delta,0.05f));
+        const auto capture = opt.bench ? opt.bench.shot(frames) :
+            opt.smoke && frames + 1 == testFrames ? opt.capture : nullptr;
+        if (opt.bench){
+            seconds=opt.bench.route=="static"?0.f:float(frames)/60.f;
+            if(camera&&(opt.bench.route=="turn"||opt.bench.route=="cut")){
+                be::CameraInput pan{};
+                pan.dragX=std::cos(float(frames)*.025f)*3.f;
+                pan.resetView=opt.bench.route=="cut"&&frames%60==0;
+                camera->update(pan,{},1.f/60.f);
+            }
+        }
+        if (camera && !opt.smoke&&!opt.bench) camera->update(input,input.movement,resetTiming?0.0f:std::min(delta,0.05f));
         if (camera && opt.stress) {
             be::CameraInput look{};
             look.dragX = 3.0f;
@@ -316,6 +359,11 @@ void runVulkan(spdlog::logger& log, const Options& opt, be::ValidationLog& stats
         view.solarHour = opt.stress && frames<36 ? 9.f + float(frames)*0.24f : hour;
         view.exposureEV = ev;
         view.showMotion = motion;
+        if(opt.bench&&opt.bench.route=="cut"&&frames%60==0)view.cameraCut=true;
+        if(opt.bench&&opt.bench.route=="weather"){
+            be::bench::weather(view,frames);
+            view.reflectionPlanes={0,-2};
+        }
         if (camera && opt.scene.empty()) {
             const auto sun = be::daylight(view.solarHour);
             const float power = (1-sun.day)*1.72f + 0.36f*sun.sunset;
@@ -328,7 +376,15 @@ void runVulkan(spdlog::logger& log, const Options& opt, be::ValidationLog& stats
             }
         }
         if (hud) view.overlay = sprites;
+        opt.bench.configure(view);
         retry = !renderer.draw(view,capture);
+        if(opt.smoke)log.info("Smoke frame {} | {:.2f} ms since loop start | submission {} | retry {}",
+            frames+1,std::chrono::duration<double,std::milli>(Clock::now()-start).count(),
+            renderer.lastSubmission().submission,retry);
+        if(opt.bench){
+            if(retry)throw std::runtime_error("Benchmark presentation changed");
+            if(benchmark.submitted(renderer,iteration,view)){++frames;break;}
+        }
         if (retry) {
             SDL_Delay(8);
             continue;
@@ -367,7 +423,7 @@ int main(int argc, char** argv) {
             runVulkan(*log,opt,stats);
             if (opt.validation) {
                 log->info("Vulkan validation: {} errors, {} warnings",stats.errors.load(),stats.warnings.load());
-                if (stats.errors || (opt.smoke && stats.warnings)) return EXIT_FAILURE;
+                if (stats.errors || ((opt.smoke||opt.bench) && stats.warnings)) return EXIT_FAILURE;
             }
         }
         log->info("Shutdown complete");
@@ -376,7 +432,7 @@ int main(int argc, char** argv) {
         if (log) {
             log->critical("Startup or runtime failure: {}", error.what());
         }
-        if (!opt.smoke) {
+        if (!opt.smoke&&!opt.bench) {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "bEngine Sandbox", error.what(), nullptr);
         }
         return EXIT_FAILURE;

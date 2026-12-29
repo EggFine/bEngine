@@ -189,6 +189,29 @@ void Profiler::record(FrameSample f) {
     next_=(next_+1)%frames_.size();
     count_=std::min(count_+1,frames_.size());
 }
+bool Profiler::complete(const FrameSample& r) {
+    if(!r.submission)return false;
+    for(size_t i=0;i<count_;++i){
+        auto& f=frames_[(next_+frames_.size()-1-i)%frames_.size()];
+        if(f.submission!=r.submission||f.generation!=r.generation)continue;
+        if(f.resolved)return false;
+        f.resolved=true;
+        f.timed=r.timed;
+        f.counted=r.counted;
+        f.presented=r.presented;
+        f.gpu=r.gpu;
+        f.draws=r.draws;
+        f.triangles=r.triangles;
+        f.wait=r.wait;
+        f.acquire=r.acquire;
+        f.record=r.record;
+        f.submit=r.submit;
+        f.present=r.present;
+        f.external=r.external;
+        return true;
+    }
+    return false;
+}
 const FrameSample& Profiler::latest(size_t ago) const {
     if (ago>=count_) throw std::out_of_range("Frame not recorded");
     return frames_[(next_+frames_.size()-1-ago)%frames_.size()];
@@ -201,15 +224,34 @@ double Profiler::percentile(double p) const {
     std::nth_element(ms.begin(),ms.begin()+k,ms.begin()+count_);
     return ms[k];
 }
-std::string Profiler::csv() const {
+static std::string writeProfile(const Profiler& profiler,bool detailed) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out<<"frame_ms,simulation_ms,render_ms,upload_ms,tiles,queued,gpu_bytes,bodies,physics_ms,gpu_ms,draws,scene_triangles\n";
-    for(size_t i=count_;i;--i) {
-        const auto& f=latest(i-1);
+    out<<"frame_ms,simulation_ms,render_ms,upload_ms,tiles,queued,gpu_bytes,bodies,physics_ms,gpu_ms,draws,scene_triangles";
+    if(detailed)out<<",version,submission,generation,resolved,timed,counted,presented,fence_ms,acquire_ms,record_ms,submit_ms,present_ms,external";
+    out<<'\n';
+    for(size_t i=profiler.size();i;--i) {
+        const auto& f=profiler.latest(i-1);
         out<<f.milliseconds<<','<<f.simulation<<','<<f.render<<','<<f.upload<<','<<f.resident<<','
-           <<f.queued<<','<<f.gpuBytes<<','<<f.bodies<<','<<f.physics<<','<<f.gpu<<','<<f.draws<<','<<f.triangles<<'\n';
+           <<f.queued<<','<<f.gpuBytes<<','<<f.bodies<<','<<f.physics<<',';
+        if(!f.submission||f.timed)out<<f.gpu;
+        out<<',';
+        if(!f.submission||f.counted)out<<f.draws<<','<<f.triangles;
+        else out<<',';
+        if(detailed){
+            out<<",2,"<<f.submission<<','<<f.generation<<','<<f.resolved<<','<<f.timed<<','<<f.counted;
+            if(f.resolved){
+                out<<','<<f.presented<<','<<f.wait<<',';
+                if(!f.external)out<<f.acquire;
+                out<<','<<f.record<<','<<f.submit<<',';
+                if(!f.external)out<<f.present;
+                out<<','<<f.external;
+            }else out<<",,,,,,,";
+        }
+        out<<'\n';
     }
     return out.str();
 }
+std::string Profiler::csv() const {return writeProfile(*this,false);}
+std::string Profiler::detailedCsv() const {return writeProfile(*this,true);}
 } // namespace be::play

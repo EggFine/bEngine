@@ -1,3 +1,4 @@
+#include <utility>
 #include "Renderer/Renderer.hpp"
 #include "Renderer/LodSelection.hpp"
 #include "RHI/Vulkan/Pipeline.hpp"
@@ -182,11 +183,11 @@ struct Renderer::Impl {
     // Updates to the part store reach the GPU at the start of a frame, through this frame's staging.
     std::array<std::unique_ptr<vulkan::Buffer>,vulkan::FramesInFlight> uploads;
     std::array<vk::DeviceSize,vulkan::FramesInFlight> uploadBytes{};
+    std::array<unsigned,vulkan::FramesInFlight> quietUploads{};
     // GPU-driven frames: the culling kernels and this frame's plan of groups and outputs.
     std::unique_ptr<vulkan::SceneCulling> culling;
     Culling::Plan plan;
     bool driven{};
-    std::array<bool,vulkan::FramesInFlight> drivenFrames{}, twicePrepass{};
     struct Outputs {
         uint32_t main=~0u,prepass=~0u,coverage=~0u,blend=~0u;
         std::array<uint32_t,2> mirror{~0u,~0u};
@@ -197,18 +198,27 @@ struct Renderer::Impl {
     void makeOcclusion(){
         occlusion.reset();
         if(!materials||!swap||!swap->valid()||ctx.samples!=vk::SampleCountFlagBits::e1||!ctx.indirectFirstInstance)return;
+        // Unbounded parts are visible in phase one and never participate
+        // in Hi-Z. Streaming may introduce the first bounded part later.
+        if(!store->hasBounds()&&!store->streaming())return;
         occlusion=std::make_unique<vulkan::Occlusion>(ctx,*swap,shaders);
     }
     void makeClouds(){
         cloudView.reset();
         if(!materials||!swap||!swap->valid())return;
         materials->fitMirrors(swap->renderSize);
-        cloudView=std::make_unique<vulkan::CloudView>(ctx,*swap,shaders,materials->atmosphere,*materials->layout,
-                                                      *materials->skyLayout,materials->skySets);
+        // Called while idle on resize, scene and shader reload. Replace any
+        // old cloud views with the permanent hemisphere until actually used.
+        const auto sky=materials->atmosphere.descriptors()[3];
+        for(auto set:materials->skySets)
+            ctx.device->updateDescriptorSets(vk::WriteDescriptorSet(set,8,0,1,vk::DescriptorType::eCombinedImageSampler,&sky),{});
     }
     // GPU-driven frames need counted indirect draws, several per call, and
     // subgroup votes and sums in compute shaders.
     void makeCulling(){
+        // Statistics from old indirect buffers cannot be looked up in a
+        // replacement scene. The independent timestamp queries remain valid.
+        for(auto& slot:pending)if(slot.gpuDriven)slot.countsValid=false;
         culling.reset();
         if(!materials||!ctx.indirectCount||!ctx.multiDraw||!ctx.indirectFirstInstance)return;
         if(ctx.gpu.getProperties().limits.maxDrawIndirectCount<(1u<<24))return;
@@ -313,9 +323,17 @@ struct Renderer::Impl {
     }
     float tick{};          // Milliseconds per timestamp unit.
     uint64_t validMask{};
-    std::array<bool,vulkan::FramesInFlight> stamped{};
-    std::array<float,vulkan::FramesInFlight> recorded{};
-    std::array<uint32_t,vulkan::FramesInFlight> drawn{},issued{};
+    using Clock=std::chrono::steady_clock;
+    using Timer=vulkan::PassTimer;
+    std::array<Timer,vulkan::FramesInFlight> timersBySlot{};
+    std::array<FrameTimings,vulkan::FramesInFlight> pending{};
+    FrameKey submitted{};
+    uint64_t serial{}, generation{};
+    bool detailed{};
+    Clock::time_point inputAt{};
+    static float elapsed(Clock::time_point start) {
+        return std::chrono::duration<float,std::milli>(Clock::now()-start).count();
+    }
     uint32_t draws{},calls{},triangles{};
     std::array<std::array<uint32_t,Marks>,vulkan::FramesInFlight> drawMarks{},triangleMarks{};
     FrameTimings latest{};
@@ -432,22 +450,25 @@ struct Renderer::Impl {
     }
     void mark(vk::CommandBuffer cmd,uint32_t slot){
         drawMarks[current][slot]=draws;triangleMarks[current][slot]=triangles;
-        if(timers)cmd.writeTimestamp2(Stage::eAllCommands,*timers,current*Marks+slot);
+        auto& timer=timersBySlot[current];
+        timer.previous=slot;
+        if(timers)cmd.writeTimestamp2(Stage::eAllCommands,*timers,timer.base+slot);
     }
     // Called once the frame's fence has signalled, so its queries are complete.
     void collect(){
-        if(!stamped[current])return;
-        latest.record=recorded[current];latest.draws=drawn[current];latest.calls=issued[current];
+        if(!pending[current].key.submission)return;
+        latest=pending[current];
+        pending[current]={};
         for(size_t k=0;k<FrameTimings::Passes;++k){
             latest.passDraws[k]=drawMarks[current][k+1]-drawMarks[current][k];
             latest.passTriangles[k]=triangleMarks[current][k+1]-triangleMarks[current][k];
         }
-        latest.gpuDriven=drivenFrames[current];
-        if(drivenFrames[current]&&culling){
+        if(latest.gpuDriven&&latest.countsValid&&culling){
             const auto r=culling->collect(current);
+            latest.countsValid=r.valid;
             for(uint32_t j=0;j<r.outputs;++j){
                 // The prepass draws its commands in both phases of occlusion culling.
-                const uint32_t times=r.roles[j]==RolePrepass&&twicePrepass[current]?2u:1u;
+                const uint32_t times=r.roles[j]==RolePrepass&&latest.occlusion?2u:1u;
                 latest.passDraws[r.passes[j]]+=times*r.parts[j];
                 latest.passTriangles[r.passes[j]]+=times*r.triangles[j];
                 latest.draws+=times*r.parts[j];
@@ -458,22 +479,27 @@ struct Renderer::Impl {
                 std::copy_n(r.levels.begin(),4,lodStats.draws.begin());
                 lodStats.sourceTriangles=r.levels[4];
                 lodStats.submittedTriangles=r.levels[5];
+                latest.lod=lodStats;
             }
         }
         if(statistics){
             // Flag bit order: vertex invocations, clipped primitives, fragment invocations.
             std::array<std::array<uint64_t,3>,Counted> s{};
             if(ctx.device->getQueryPoolResults(*statistics,current*Counted,Counted,sizeof(s),s.data(),sizeof(s[0]),
-                                               vk::QueryResultFlagBits::e64)==vk::Result::eSuccess)
+                                               vk::QueryResultFlagBits::e64)==vk::Result::eSuccess){
+                latest.workValid=true;
                 for(uint32_t k=0;k<Counted;++k)latest.work[countedPass[k]]={s[k][0],s[k][1],s[k][2]};
+            }
         }
         if(!timers)return;
-        std::array<uint64_t,Marks> t{};
-        if(ctx.device->getQueryPoolResults(*timers,current*Marks,Marks,sizeof(t),t.data(),sizeof(uint64_t),
+        const auto& timer=timersBySlot[current];
+        std::array<uint64_t,Timer::Capacity> t{};
+        if(ctx.device->getQueryPoolResults(*timers,timer.base,timer.count,sizeof(t),t.data(),sizeof(uint64_t),
                                            vk::QueryResultFlagBits::e64)!=vk::Result::eSuccess)return;
         const auto span=[&](size_t a,size_t b){return float(((t[b]-t[a])&validMask))*tick;};
         for(size_t k=0;k<FrameTimings::Passes;++k)latest.gpu[k]=span(k,k+1);
         latest.gpuTotal=span(0,FrameTimings::Passes);
+        timer.read(latest,span);
         latest.timed=true;
     }
 
@@ -481,6 +507,7 @@ struct Renderer::Impl {
          const RendererOptions& options, const Mesh& mesh)
         : window(owner), ctx(owner, log, validation, options), shaders(options.shaderDirectory), pictures(ctx) {
         if (!options.atlas.empty()) atlas = std::make_unique<vulkan::Atlas>(ctx, options.atlas);
+        detailed=options.detailedTimings;
         rayCapable = ctx.rayQueries;
         ctx.rayQueries = rayCapable && raysFor(mesh,options.rayShadows||options.rayReflections);
         shadowRays=options.rayShadows;reflectionRays=options.rayReflections;
@@ -496,12 +523,16 @@ struct Renderer::Impl {
                 ctx.rayQueries = false;
             }
         }
+        const auto materialStart=Clock::now();
         if (!mesh.materials.empty()) materials = std::make_unique<vulkan::Materials>(
             ctx,mesh,rays?rays->handle():vk::AccelerationStructureKHR{});
-        if (materials) rooms = std::make_unique<vulkan::RoomTable>(ctx);
+        if (materials) {
+            ctx.materialsMs=elapsed(materialStart);
+            rooms = std::make_unique<vulkan::RoomTable>(ctx);
+        }
         const auto bits=ctx.gpu.getQueueFamilyProperties()[ctx.graphicsFamily].timestampValidBits;
         if(bits&&ctx.gpu.getProperties().limits.timestampComputeAndGraphics){
-            timers=ctx.device->createQueryPoolUnique({{},vk::QueryType::eTimestamp,Marks*vulkan::FramesInFlight});
+            timers=ctx.device->createQueryPoolUnique({{},vk::QueryType::eTimestamp,Timer::Capacity*vulkan::FramesInFlight});
             tick=ctx.gpu.getProperties().limits.timestampPeriod*1e-6f;
             validMask=bits>=64?~0ull:(1ull<<bits)-1;
         }
@@ -548,13 +579,14 @@ struct Renderer::Impl {
         if (replacement) {
             replacement->adopt(*materials);
             occlusion.reset();
+            rooms->invalidateBindings();
             materials = std::move(replacement);
             rays = std::move(next);
             ctx.rayQueries = needRays;
-            shadowReady = false;
         }
         shadowRays=options.rayShadows;reflectionRays=options.rayReflections;
         shadowReady=false;history.invalidate();
+        detailed=options.detailedTimings;
         ctx.presentation.updateOptions(options);
         ctx.configureDisplay(options);
         rebuild = true;
@@ -655,6 +687,7 @@ struct Renderer::Impl {
         if (materials) compositor = std::make_unique<vulkan::Compositor>(ctx,*swap,shaders);
         makeOcclusion();
         makeClouds();
+        ++generation;
         lastSize = extent;
         rebuild = false;
         return true;
@@ -742,6 +775,12 @@ struct Renderer::Impl {
             while(j<c.segments.size()&&sum<total*c.bounds.size()/map.steps)sum+=all[c.segments[j++].first].casterTriangles;
         c.bounds.push_back(c.segments.size());
     }
+    // The first slice must clear, the last must publish the depth image
+    // and account for streamed additions. A proven empty middle slice
+    // only advances the fade clock, on both the CPU and GPU draw paths.
+    static bool emptySlice(const vulkan::RollingShadow& map,const Casters& c){
+        return map.step()!=0&&!map.finishing()&&c.bounds[map.step()]==c.bounds[map.step()+map.share()];
+    }
     // The segments this frame draws into a rolling map.
     template<class Each> void share(const vulkan::RollingShadow& map,const Casters& c,Each each) const {
         const auto& all=store->segments();
@@ -770,6 +809,7 @@ struct Renderer::Impl {
     void recordRolling(vk::CommandBuffer cmd,const SceneView& view,vulkan::RollingShadow& map,const Casters& casters,uint32_t out,
                        const glm::vec4& params){
         constexpr auto Tests=Stage::eEarlyFragmentTests|Stage::eLateFragmentTests;
+        if(emptySlice(map,casters)){map.recorded();return;}
         const auto& target=map.target();
         const bool fresh=map.step()==0;
         // A camera cut can restart a cascade mid-update. Its last use may
@@ -925,7 +965,7 @@ struct Renderer::Impl {
         // against each reflected frustum before the capture begins.
         struct Layer { vulkan::Push push; size_t first, count; };
         std::array<Layer,2> layerPlan{};
-        const bool clustered=occlusion!=nullptr;
+        const bool clustered=occlusion&&store->hasBounds();
         for(uint32_t i=0;i<layers;++i){
             const float y=view.reflectionPlanes[i];
             auto eye=view.eye;eye.y=2*y-eye.y;
@@ -998,6 +1038,7 @@ struct Renderer::Impl {
                    Mask::eDepthStencilAttachmentWrite,Layout::eDepthStencilReadOnlyOptimal,Stage::eFragmentShader,Mask::eShaderSampledRead);
         materials->filterMirrors(cmd,layers);
         materials->mirrorsReady=true;
+        materials->emptyMirrorLayers=store->hasReflectors()?0:layers;
     }
 
     // What the shadow passes do this frame, decided once the materials have
@@ -1048,6 +1089,7 @@ struct Renderer::Impl {
         return plan.output(g,0,Culling::SlotOrder,false,moving?RoleMovingAll:RoleSunAll,moving?FrameTimings::MovingShadow:FrameTimings::SunShadow);
     }
     uint32_t planRolling(const SceneView& view,const vulkan::RollingShadow& map,const Casters& casters,Role role,FrameTimings::Pass pass){
+        if(emptySlice(map,casters))return ~0u;
         const auto g=shadowGroup(view,casters.mask==AnyCasters?0u:uint32_t(Culling::MatchAnimation),map.target().matrix,map.radius,limits(map));
         if(g==~0u)return g;
         share(map,casters,[&](const Segment& s){plan.segment(g,s.first,s.count);});
@@ -1110,7 +1152,7 @@ struct Renderer::Impl {
                 if(s.flags&P::Unbounded)return true;
                 return s.high.y>=y-.05f&&distanceTo(s,eye)<=std::min(s.reach,95.f)&&!visible.outside(s.low,s.high);
             });
-            outs.mirror[i]=plan.output(id,0,Culling::NearestFirst,occlusion!=nullptr,i?RoleMirror2:RoleMirror,FrameTimings::Mirrors);
+            outs.mirror[i]=plan.output(id,0,Culling::NearestFirst,occlusion&&store->hasBounds(),i?RoleMirror2:RoleMirror,FrameTimings::Mirrors);
         }
     }
     void planMain(const SceneView& view,bool prepass,bool occlude){
@@ -1140,9 +1182,19 @@ struct Renderer::Impl {
         if(!store->records)return;
         auto& staging=uploads[current];
         const auto need=std::max<vk::DeviceSize>(store->staged()+materials->staged()+rooms->staged(),256);
-        if(!staging||uploadBytes[current]<need){
-            uploadBytes[current]=std::max(need,uploadBytes[current]+uploadBytes[current]/2);
-            staging=std::make_unique<vulkan::Buffer>(ctx,uploadBytes[current],vk::BufferUsageFlagBits::eTransferSrc,vulkan::Access::Upload);
+        // This slot's fence is signalled. Bound retained staging after a
+        // burst without shrinking during short gaps between terrain pages.
+        auto& capacity=uploadBytes[current];
+        auto& quiet=quietUploads[current];
+        constexpr vk::DeviceSize floor=1u<<20;
+        if(capacity>4*floor&&need<=capacity/4)++quiet;
+        else quiet=0;
+        if(!staging||capacity<need||quiet>=IdleFrames){
+            const auto next=quiet>=IdleFrames?std::max(floor,need*2):std::max(need,capacity+capacity/2);
+            if(quiet>=IdleFrames)staging.reset();
+            staging=std::make_unique<vulkan::Buffer>(ctx,next,vk::BufferUsageFlagBits::eTransferSrc,vulkan::Access::Upload);
+            capacity=next;
+            quiet=0;
         }
         vk::DeviceSize at=0;
         // Occlusion clears the entire visibility buffer each frame, including
@@ -1165,7 +1217,12 @@ struct Renderer::Impl {
         store->release(frameCount);
         materials->release(frameCount);
         // Before this frame's set is bound: its earlier frame has finished.
+        const auto before=materials->addedBytes();
         materials->streamTextures(cmd,current,frameCount,remaining);
+        auto& metrics=pending[current];
+        metrics.uploads=at;
+        metrics.textureBytes=materials->addedBytes()-before;
+        for(auto bytes:uploadBytes)metrics.stagingBytes+=bytes;
     }
 
     void record(Frame& frame, const vulkan::Swapchain::Image& image, const SceneView& view) {
@@ -1175,7 +1232,8 @@ struct Renderer::Impl {
         const float w = static_cast<float>(size.width);
         const float h = static_cast<float>(size.height);
         cmd.begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-        if(timers)cmd.resetQueryPool(*timers,current*Marks,Marks);
+        auto& timer=timersBySlot[current];
+        if(timers)timer.reset(cmd,*timers,current,detailed);
         if(statistics)cmd.resetQueryPool(*statistics,current*Counted,Counted);
         commands.clear();open=0;
         mark(cmd,0);
@@ -1200,20 +1258,56 @@ struct Renderer::Impl {
         // order. Coverage cutouts stay out: measured, a second run of their wind
         // vertex shaders costs more than the blended pixels it would save.
         const bool prepass = materials && !(view.wireframe && pipeline->lines);
-        const bool occlude = prepass && occlusion && view.occlusionCulling;
+        const bool occlude = prepass && occlusion && store->hasBounds() && view.occlusionCulling;
         // Initialize both descriptors on the first draw after loading or
         // reconfiguration. Otherwise omit planning and drawing together.
-        const bool captureMirrors=pipeline->mirror&&materials&&(view.captureReflections||!materials->mirrorsReady);
+        // Empty atlases remain transparent on every camera path. Clear
+        // again when a reflector leaves or a second layer becomes visible.
+        const uint32_t layers=view.reflectionPlanes.x==view.reflectionPlanes.y?1u:2u;
+        const bool captureMirrors=pipeline->mirror&&materials&&(!materials->mirrorsReady||
+            (view.captureReflections&&(store->hasReflectors()||materials->emptyMirrorLayers<layers)));
         driven = materials && culling && view.gpuDriven && prepass;
-        drivenFrames[current]=driven;
-        twicePrepass[current]=occlude;
+        auto& metrics=pending[current];
+        metrics.gpuDriven=driven;
+        metrics.countsValid=true;
+        metrics.occlusion=occlude;
+        metrics.mirrored=captureMirrors;
+        metrics.pictureBytes=pictured;
+        metrics.samples=uint32_t(ctx.samples);
+        metrics.renderWidth=size.width;
+        metrics.renderHeight=size.height;
+        metrics.width=swap->size.width;
+        metrics.height=swap->size.height;
+        metrics.external=swap->external;
+        metrics.output=swap->output;
+        metrics.upscaling=ctx.presentation.active();
+        metrics.rayShadows=rays&&shadowRays;
+        metrics.rayReflections=rays&&reflectionRays;
+        uint32_t commandStart{};
         ShadowWork work;
         if (materials) {
             flushStore(cmd,pictured<budget?budget-pictured:0);
+            timer.cut(cmd,FrameTimings::Upload);
+            commandStart=timer.previous;
             if(!shadowReady)materials->resetShadows();
-            materials->atmosphere.direct=cloudView && prepass;
+            const bool clouds=prepass&&view.environment.enabled&&view.environment.clouds;
+            if(clouds){
+                if(!cloudView)cloudView=std::make_unique<vulkan::CloudView>(
+                    ctx,*swap,shaders,materials->atmosphere,*materials->layout,*materials->skyLayout);
+                cloudView->prepare(*ctx.device,cmd,current,materials->skySets[current]);
+            }
+            materials->atmosphere.direct=clouds;
             materials->update(current,view,temporal,shadowRays,reflectionRays);
             work=shadowWork(view);
+            metrics.relit=work.relight;
+            metrics.mirrorLayers=captureMirrors?layers:0;
+            if(!shadowReady)metrics.shadowUpdates|=FrameTimings::First;
+            if(lastSunHour!=materials->steppedHour)metrics.shadowUpdates|=FrameTimings::SunChanged;
+            if(sunStale)metrics.shadowUpdates|=FrameTimings::StaticDirty;
+            if(view.cameraCut)metrics.shadowUpdates|=FrameTimings::CameraCut;
+            if(work.sunAll)metrics.shadowUpdates|=FrameTimings::Full;
+            if(work.movingAll||work.cascades)metrics.shadowUpdates|=FrameTimings::Moving;
+            if(materials->spotActive)metrics.shadowUpdates|=FrameTimings::Spot;
             if(work.cascades){
                 chooseCasters(*materials->nearby,nearCasters);
                 chooseCasters(*materials->middle,middleCasters);
@@ -1225,15 +1319,18 @@ struct Renderer::Impl {
                 planShadows(view,work);
                 if(captureMirrors)planMirrors(view);
                 planMain(view,prepass,occlude);
-                culling->record(cmd,current,plan,*store,now,last);
+                culling->record(cmd,current,plan,*store,now,last,timer);
                 releaseCpuCommands();
-
             } else reserveCommands();
             materials->bindRecords(current,store->records->handle());
             rooms->bind(current,materials->skySets[current]);
-            if(occlusion)occlusion->bind(current,{driven?culling->commands(current):indirect[current]->handle(),store->records->handle(),
+            if(occlude||(captureMirrors&&occlusion&&store->hasBounds()))occlusion->bind(current,{driven?culling->commands(current):indirect[current]->handle(),store->records->handle(),
                                                   store->visible->handle(),store->clusterTable->handle(),
                                                   driven?culling->draws(current):vk::Buffer{}});
+        }
+        if(driven){
+            timer.end(FrameTimings::Expand,1);
+            timer.end(FrameTimings::Commands,1,commandStart);
         }
         mark(cmd,1);
         // After the store's flush: a grown table has a new buffer.
@@ -1245,20 +1342,29 @@ struct Renderer::Impl {
             materials->atmosphere.record(cmd,view,*pipeline->atmosphere,work.relight);
             mark(cmd,2);
             if (work.cascades) {
+                for(auto* map:{materials->nearby.get(),materials->middle.get(),materials->distant.get()})
+                    metrics.shadowUpdates|=map->share()==map->steps?FrameTimings::Full:FrameTimings::Sliced;
                 recordRolling(cmd,view,*materials->middle,middleCasters,outs.middle,view.surfaceParams);
+                timer.cut(cmd,FrameTimings::MiddleShadow);
+                timer.end(FrameTimings::DistantShadow,3);
                 recordRolling(cmd,view,*materials->distant,distantCasters,outs.distant,view.distantParams.value_or(view.surfaceParams));
             } else if (work.sunAll) recordSun(cmd,view,false);
             mark(cmd,3);
             count(cmd,0,true);
             if (work.cascades) {
                 recordRolling(cmd,view,*materials->nearby,nearCasters,outs.nearby,view.surfaceParams);
+                timer.cut(cmd,FrameTimings::NearShadow);
                 recordNear(cmd,view);
             } else if (work.movingAll) {
                 recordSun(cmd,view,true);
                 lastShadowTime=view.seconds;
                 lastSurface=view.surfaceParams;
             }
-            if(materials->spotActive)recordSpot(cmd,view);
+            if(work.cascades||work.movingAll)timer.cut(cmd,FrameTimings::DynamicShadow);
+            if(materials->spotActive){
+                recordSpot(cmd,view);
+                timer.end(FrameTimings::SpotShadow,4);
+            }
             count(cmd,0,false);
             mark(cmd,4);
             shadowReady=true;
@@ -1379,6 +1485,9 @@ struct Renderer::Impl {
         if (prepass&&!driven) for (const auto& d : early) addPart(d.part,d.level,occlude);
         const size_t secondPhase=commands.size();
         if (occlude&&!driven) for (const auto& d : early) addPart(d.part,d.level,true);
+        // Queueing a run prepares it before the depth pass. Attribute it
+        // when issued, keeping both prepass phases out of the scene count.
+        const auto beforeSceneDraws=draws,beforeSceneTriangles=triangles;
         const size_t shading=commands.size();
         if (materials&&!driven) {
             const auto queue = [&](const Draw& d, AlphaMode mode) {
@@ -1390,6 +1499,9 @@ struct Renderer::Impl {
             for (const auto& d : coverage) queue(d,AlphaMode::Coverage);
             for (const auto& d : transparent) queue(d,AlphaMode::Blend);
         }
+        const auto sceneDraws=draws-beforeSceneDraws,sceneTriangles=triangles-beforeSceneTriangles;
+        draws=beforeSceneDraws;
+        triangles=beforeSceneTriangles;
         const size_t finished=commands.size();
         open=finished;
         cmd.setViewport(0, vk::Viewport(0, 0, w, h, 0, 1));
@@ -1422,7 +1534,9 @@ struct Renderer::Impl {
             }
             depthPhase(firstPhase,secondPhase-firstPhase,true);
             if (occlude) {
+                timer.cut(cmd,FrameTimings::DepthFirst);
                 occlusion->build(cmd,current);
+                timer.cut(cmd,FrameTimings::Pyramid);
                 // The final test reuses the first pyramid. Without the newly
                 // visible parts it is a little farther, so it can only keep more.
                 if(driven){
@@ -1436,9 +1550,11 @@ struct Renderer::Impl {
             }
             depth.loadOp = vk::AttachmentLoadOp::eLoad;
         }
+        if(prepass)timer.end(occlude?FrameTimings::DepthSecond:FrameTimings::DepthFirst,6);
         mark(cmd,6);
         if (cloudView && prepass && view.environment.enabled && view.environment.clouds) {
-            cloudView->record(cmd,current,view,temporal,materials->skySets[current]);
+            cloudView->record(cmd,current,view,temporal,materials->skySets[current],timer);
+            timer.end(FrameTimings::CloudResolve,7);
             // The passes above bind other sets and another viewport.
             const std::array sets{materials->scenes[current],materials->skySets[current]};
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline->layout,1,sets,{});
@@ -1446,6 +1562,8 @@ struct Renderer::Impl {
             cmd.setScissor(0,rendering.renderArea);
         }
         mark(cmd,7);
+        draws+=sceneDraws;
+        triangles+=sceneTriangles;
         cmd.beginRendering(rendering);
         count(cmd,2,true);
         if (materials) {
@@ -1453,13 +1571,24 @@ struct Renderer::Impl {
             if(driven){
                 cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline->solid);
                 drawOutput(cmd,outs.main);
+                timer.cut(cmd,FrameTimings::Opaque);
                 cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline->coverage);
                 drawOutput(cmd,outs.coverage);
+                timer.cut(cmd,FrameTimings::Coverage);
                 cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline->transparent);
                 drawOutput(cmd,outs.blend);
-            } else for (const auto& r : runs) {
-                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, r.pipeline);
-                issue(cmd,r.first,r.count);
+                timer.cut(cmd,FrameTimings::Blend);
+            } else {
+                for (const auto& r : runs) {
+                    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, r.pipeline);
+                    issue(cmd,r.first,r.count);
+                    // Wireframe can alternate pipelines many times per group.
+                    if(!view.wireframe){
+                        if(r.pipeline==*pipeline->solid)timer.cut(cmd,FrameTimings::Opaque);
+                        if(r.pipeline==*pipeline->coverage)timer.cut(cmd,FrameTimings::Coverage);
+                        if(r.pipeline==*pipeline->transparent)timer.cut(cmd,FrameTimings::Blend);
+                    }
+                }
             }
         } else {
             vk::Pipeline bound{};
@@ -1487,6 +1616,8 @@ struct Renderer::Impl {
             cmd.pushConstants(*pipeline->layout,vulkan::ShaderStages,0,sizeof(push),&push);
             const auto drops=falling+drips;
             ++draws,++calls;triangles+=2u*drops;cmd.draw(6u*drops,1,0,0);
+            metrics.rainParticles=drops;
+            if(!view.wireframe)timer.cut(cmd,FrameTimings::Rain);
         }
         if (!compositor && atlas && !view.overlay.empty()) {
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline->overlay);
@@ -1503,7 +1634,7 @@ struct Renderer::Impl {
         count(cmd,2,false);
         cmd.endRendering();
         mark(cmd,8);
-        if (compositor) compositor->finish(cmd,current,*swap,*image.view,view,temporal,*pipeline,atlas.get(),pictures,photograph);
+        if (compositor) compositor->finish(cmd,current,*swap,*image.view,view,temporal,*pipeline,atlas.get(),pictures,photograph,timer);
         mark(cmd,9);
 
         if (!image.handle) { cmd.end();return; }
@@ -1531,8 +1662,14 @@ struct Renderer::Impl {
         record(frame,image,view);
         if(!commands.empty())indirect[current]->write(commands.data(),commands.size()*Stride);
         if(!driven&&materials)lastCommands=commands.size();
-        recorded[current]=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-start).count();
-        drawn[current]=draws;issued[current]=calls;stamped[current]=true;
+        auto& slot=pending[current];
+        slot.record=elapsed(start);
+        if(!driven)slot.lod=lodStats;
+        slot.growthBytes=std::exchange(ctx.growthBytes,0);
+        slot.sparseBytes=std::exchange(ctx.sparseBytes,0);
+        slot.deferredBytes=ctx.deferredBytes;
+        slot.draws=draws;
+        slot.calls=calls;
     }
 
     std::vector<uint8_t> decodeOnGpu(TextureFormat format,uint32_t width,uint32_t height,std::span<const uint8_t> blocks){
@@ -1597,14 +1734,37 @@ struct Renderer::Impl {
     }
 
     bool draw(const SceneView& view, const char* capture) {
+        submitted={};
+        latest={};
+        const auto input=inputAt;
+        inputAt={};
         if (!materials && view.rotations.size() != store->baseParts()) {
             throw std::invalid_argument("Each mesh part requires one rotation");
         }
         if (!prepare(window.pixelSize())) return false;
         swap->setPeak(ctx,std::clamp(view.hdrPeakNits,400.f,4000.f));
         auto& frame = frames[current];
+        const auto waitStart=Clock::now();
         frame.wait(*ctx.device);
+        const float waited=elapsed(waitStart);
         collect();
+        auto& slot=pending[current];
+        slot={};
+        slot.wait=waited;
+        const bool external=ctx.presentation.generationRequested();
+        uint32_t index{};
+        if(!external){
+            const auto start=Clock::now();
+            const auto result=ctx.presentation.wsi.acquire(*ctx.device,*swap->chain,UINT64_MAX,
+                                                           *frame.acquired,VK_NULL_HANDLE,&index);
+            slot.acquire=elapsed(start);
+            if(result==VK_ERROR_OUT_OF_DATE_KHR){
+                rebuild=true;
+                return false; // No queue submission, retirement or slot advance.
+            }
+            if(result==VK_SUBOPTIMAL_KHR)rebuild=true;
+            else vulkan::check(result,"Acquire swapchain image");
+        }
         ++frameCount;
         advance();
         store->recycle(frameCount);
@@ -1612,25 +1772,25 @@ struct Renderer::Impl {
         pictures.release(frameCount);
         if(shot && shot->slot==current)shot->done=true;
         overflowed=false;
-        if (ctx.presentation.generationRequested()) {
+        const auto noteSubmit=[&](Clock::time_point start){
+            slot.submit=elapsed(start);
+            slot.inputTimed=input!=Clock::time_point{};
+            if(slot.inputTimed)slot.inputToSubmit=std::chrono::duration<float,std::milli>(start-input).count();
+            submitted={++serial,generation};
+            slot.key=submitted;
+            current=(current+1)%vulkan::FramesInFlight;
+        };
+        if (external) {
             ctx.device->resetCommandPool(*frame.pool);
             ctx.presentation.beginRendering(view.interpolateScene);
             timedRecord(frame,{},view);
+            const auto start=Clock::now();
             ctx.presentation.submit(current,frame.cmd,*frame.complete,capture);
-            current=(current+1)%vulkan::FramesInFlight;
+            noteSubmit(start);
+            slot.presented=true;
             history.presented(view);
             return true;
         }
-        uint32_t index{};
-        const auto result = ctx.presentation.wsi.acquire(*ctx.device, *swap->chain, UINT64_MAX,
-                                                  *frame.acquired, VK_NULL_HANDLE, &index);
-        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-            rebuild = true;
-            return false; // No submission, so keep this frame's fence signaled.
-        }
-        if (result == VK_SUBOPTIMAL_KHR) rebuild = true;
-        else vulkan::check(result, "Acquire swapchain image");
-
         const auto& image = swap->images[index];
         if (capture) {
             if (!swap->canRead) throw std::runtime_error("Surface does not support framebuffer readback");
@@ -1648,15 +1808,19 @@ struct Renderer::Impl {
         vk::SubmitInfo2 submit;
         submit.setWaitSemaphoreInfos(wait).setSignalSemaphoreInfos(signal).setCommandBufferInfos(command);
         ctx.device->resetFences(*frame.complete);
+        const auto submitStart=Clock::now();
         ctx.graphics.submit2(submit, *frame.complete);
-        current = (current + 1) % vulkan::FramesInFlight;
+        noteSubmit(submitStart);
 
         vk::PresentInfoKHR present;
         const vk::SwapchainKHR currentChain = *swap->chain;
         present.setWaitSemaphores(*image.rendered).setSwapchains(currentChain).setImageIndices(index);
+        const auto presentStart=Clock::now();
         ctx.presentation.beginPresent();
         const auto status = ctx.presentation.wsi.present(ctx.present,&static_cast<const VkPresentInfoKHR&>(present));
         ctx.presentation.endPresent();
+        slot.present=elapsed(presentStart);
+        slot.presented=status==VK_SUCCESS||status==VK_SUBOPTIMAL_KHR;
         if (capture) {
             frame.wait(*ctx.device);
             const auto peak=frame.readback->savePng(swap->size, swap->format, capture);
@@ -1737,7 +1901,19 @@ void Renderer::beforeDisplayChange(){
         impl_->rebuild=true;
     }
 }
-void Renderer::beginInput() { impl_->ctx.presentation.beginInput(); }
+void Renderer::beginInput() {
+    impl_->inputAt=Impl::Clock::now();
+    impl_->ctx.presentation.beginInput();
+}
+AdapterInfo Renderer::adapterInfo() const {
+    const auto& ctx=impl_->ctx;
+    const auto p=ctx.gpu.getProperties();
+    return {p.vendorID,p.deviceID,p.driverVersion,p.apiVersion,
+            p.deviceType==vk::PhysicalDeviceType::eDiscreteGpu,p.deviceType==vk::PhysicalDeviceType::eCpu,
+            ctx.cache.loaded(),ctx.cache.graphicsCount,ctx.cache.computeCount,
+            ctx.cache.graphicsMs,ctx.cache.computeMs,ctx.blasMs,ctx.tlasMs,ctx.materialsMs};
+}
+FrameKey Renderer::lastSubmission() const { return impl_->submitted; }
 LodStats Renderer::lodStats() const { return impl_->lodStats; }
 FrameTimings Renderer::timings() const { return impl_->latest; }
 MemoryUse Renderer::memoryUse() const { return impl_->memoryUse(); }

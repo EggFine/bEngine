@@ -1,4 +1,5 @@
 #include "Core/Log.hpp"
+#include "../GpuBenchmark.hpp"
 #include "Autoplay.hpp"
 #include "Interaction.hpp"
 #include "Palette.hpp"
@@ -77,7 +78,8 @@ struct State {
     }
 };
 
-int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},unsigned short port=0,fs::path prefab={},bool ai=false) {
+int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},unsigned short port=0,fs::path prefab={},bool ai=false,const bench::Options& profileOptions={}) {
+    const auto started=Clock::now();
     VideoSystem video;
     const auto dir = prefPath("WorldSandbox");
     const auto head = dir / "town.sav";
@@ -85,7 +87,7 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
     const bool online=!ip.empty();
     const bool quick = smoke && !capture && !online;
     Remote remote;
-    Window window("bEngine | Streaming town", ai ? (smoke ? Extent{640,480} : Extent{960,720}) :
+    Window window("bEngine | Streaming town", profileOptions ? profileOptions.size : ai ? (smoke ? Extent{640,480} : Extent{960,720}) :
                   quick ? Extent{640,360} : Extent{1280,720}, WindowApi::Vulkan);
     WorldOptions options;
     options.seed = seed;
@@ -110,8 +112,10 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
     config.streamedIndices = 1048576;
     config.applicationName = "bEngine World Sandbox";
     config.validation = smoke;
+    profileOptions.configure(config);
     ValidationLog validation;
     Renderer renderer(window, *log, validation, config, base);
+    bench::Recorder benchmark(profileOptions,config,renderer,started,"Town",seed);
     WorldRenderer display(renderer);
     if (ai) {
         int result=town::autoplay(window,renderer,display,options.materials,smoke,capture);
@@ -142,14 +146,14 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
     Interaction session;
     play::Logic logic(basePath()/"Assets"/"Town.be",std::move(plugin));
     if(!logic.poll()) throw std::runtime_error(logic.error());
-    if (!smoke) session.sound=std::make_unique<audio::Output>(session.mixer);
+    if (!smoke&&!profileOptions) session.sound=std::make_unique<audio::Output>(session.mixer);
     const auto load = [&] {
         if (ledger && ledger->saving()) ledger->finish();
         State next;
         ledger::Table table;
         table.folder = "town";
         table.origin = worldOrigin(seed);
-        if (!smoke && !online && fs::exists(head)) {
+        if (!smoke && !profileOptions && !online && fs::exists(head)) {
             const auto text = readFile(head, 64u << 20);
             const auto saved = ledger::Table::find(text);
             if (!saved || saved->origin != table.origin) throw std::runtime_error("Incompatible world save");
@@ -183,7 +187,7 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
         session.grip.drop();
         runtime.reset();
         ledger.reset();
-        if (!smoke && !online) ledger = std::make_unique<ledger::Ledger>(dir, table, std::vector{head});
+        if (!smoke && !profileOptions && !online) ledger = std::make_unique<ledger::Ledger>(dir, table, std::vector{head});
         runtime = std::make_unique<WorldRuntime>(options, &display, ledger.get());
         state = next;
     };
@@ -192,20 +196,23 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
     window.show();
     bool walking = false;
     unsigned frames = 0;
+    auto nextProgress=Clock::now();
     const auto began = Clock::now();
     auto last = began;
     auto report = began;
     std::string status;
     while (true) {
         const auto now = Clock::now();
-        const double dt = std::min(.05, std::chrono::duration<double>(now - last).count());
+        const double dt = profileOptions ? 1./60. : std::min(.05, std::chrono::duration<double>(now - last).count());
         last = now;
         if (smoke && now - began > std::chrono::seconds(100)) throw std::runtime_error("Town smoke test timed out");
         SDL_Event event;
         SDL_Keycode action{};
         bool jump = false, toggle = false, place = false, save = false;
+        renderer.beginInput();
         while (window.pollEvent(event)) {
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return 0;
+            if(profileOptions)continue;
             if (event.type == SDL_EVENT_MOUSE_MOTION && (event.motion.state & SDL_BUTTON_LMASK)) {
                 state.yaw += event.motion.xrel * .004f;
                 state.pitch = std::clamp(state.pitch - event.motion.yrel * .004f, -1.5f, 1.5f);
@@ -219,7 +226,11 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
             case SDLK_SPACE: jump = true; break;
             case SDLK_E: place = true; break;
             case SDLK_F3: session.debug=!session.debug; break;
-            case SDLK_F6: writeFileReplacing(dir/"frames.csv",session.profiler.csv()); status="frames.csv"; break;
+            case SDLK_F6:
+                writeFileReplacing(dir/"frames.csv",session.profiler.csv());
+                writeFileReplacing(dir/"frames-v2.csv",session.profiler.detailedCsv());
+                status="frames.csv";
+                break;
             case SDLK_F5: save = true; break;
             case SDLK_F9: load(); walking = false; break;
             case SDLK_HOME: {
@@ -235,6 +246,14 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
         const bool* keys = SDL_GetKeyboardState(nullptr);
         const glm::vec2 movement{float(keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]),
                                  float(keys[SDL_SCANCODE_W] - keys[SDL_SCANCODE_S])};
+        if(profileOptions){
+            // One return trip per period (default 1,200), crossing two 64 m
+            // boundaries in either direction without touching player saves.
+            const auto phase=double(frames%profileOptions.period)/profileOptions.period;
+            if(profileOptions.route=="stream")state.position.x=start.x+72.*(1.-std::cos(6.283185307179586*phase));
+            if(profileOptions.route=="turn")state.yaw=-1.94f+float(6.283185307179586*phase);
+            if(profileOptions.route=="cut")state.yaw=-1.94f+(frames/60%2?3.14f:0.f);
+        }
         const float s = std::sin(state.yaw), c = std::cos(state.yaw);
         const glm::vec3 forward{s*std::cos(state.pitch), std::sin(state.pitch), -c*std::cos(state.pitch)};
         character::Drive drive{movement, state.yaw, keys[SDL_SCANCODE_LSHIFT], keys[SDL_SCANCODE_LCTRL], jump};
@@ -245,14 +264,16 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
                 continue;
             }
             state.initial=false;
-        } else if (!walking && !smoke && !state.initial) {
+        } else if (!walking && !smoke && !profileOptions && !state.initial) {
             const glm::dvec3 move = glm::vec3(c,0,s)*movement.x + forward*movement.y +
                 glm::vec3(0, float(keys[SDL_SCANCODE_SPACE] - keys[SDL_SCANCODE_LCTRL]), 0);
             state.position += move * dt * (drive.sprint ? 40. : 9.);
         }
         const auto focus = worldChunk(state.position);
         const auto previous = w.origin();
-        w.update(state.position, dt, walking ? &drive : nullptr);
+        // The number of polls while the initial tiles stream in depends
+        // on the worker. Do not advance simulation time on those polls.
+        w.update(state.position, profileOptions&&!frames?0.:dt, walking ? &drive : nullptr);
         if (w.settled() && w.stats().rejected && !w.ready(focus)) throw std::runtime_error(w.stats().lastError);
         if (state.initial && w.ready(focus)) {
             const auto p = w.local(state.position);
@@ -261,7 +282,20 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
             state.position.y = hit.point.y + 7.5;
             state.initial = false;
         }
-        if (state.initial || (smoke && !w.settled())) { SDL_Delay(2); continue; }
+        if(profileOptions&&w.stats().rejected)throw std::runtime_error("Benchmark tile rejected: "+w.stats().lastError);
+        if (state.initial || ((smoke||(profileOptions&&!frames)) && !w.settled())) {
+            if(profileOptions&&now>=nextProgress){
+                const auto& s=w.stats();
+                log->info("Initial town | {} of {} tiles | {} pending | {} world bytes",s.tiles,s.desired,s.queued,s.gpuBytes);
+                nextProgress=now+std::chrono::seconds(5);
+            }
+            SDL_Delay(2);
+            continue;
+        }
+        if(profileOptions&&!frames)
+            log->info("Town ready | {} tiles | {} buildings | {} interiors | {} ms",
+                      w.stats().tiles,w.stats().buildings,w.stats().interiors,
+                      std::chrono::duration_cast<std::chrono::milliseconds>(now-started).count());
         if (smoke && (w.stats().rejected || !w.stats().interiors || !renderer.streamedParts()))
             throw std::runtime_error("Incomplete streamed scene: " + w.stats().lastError);
         if (toggle && w.ready(focus)) {
@@ -339,7 +373,7 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
         }
         if (now - report > std::chrono::milliseconds(250)) {
             report = now;
-            if(!smoke && logic.poll()) status="Logic "+std::to_string(logic.revision());
+            if(!smoke && !profileOptions && logic.poll()) status="Logic "+std::to_string(logic.revision());
             if(!logic.error().empty()) status=logic.error();
             window.setTitle(std::string("bEngine | ") + (online?"Online":walking ? "Walk" : "Fly") + (online?" | F L R T | ":" | Tab  F  E  F5  F9 | ") +
                 std::to_string(w.stats().tiles) + "/" + std::to_string(w.stats().desired) + " tiles | " +
@@ -350,7 +384,11 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
         const auto size = window.pixelSize();
         if (window.isMinimized() || size.width <= 0 || size.height <= 0) { SDL_Delay(16); continue; }
         auto view = perspectiveView(size, eye, eye + forward, 1.f, .05f, 8000.f, std::chrono::duration<float>(now - began).count());
-        view.cameraCut = !frames || previous != w.origin();
+        if(profileOptions){
+            if(size!=profileOptions.size)throw std::runtime_error("Benchmark output size changed");
+            view.seconds=float(frames)/60.f;
+        }
+        view.cameraCut = !frames || previous != w.origin() || (profileOptions.route=="cut"&&frames%60==0);
         worldSeconds+=dt;
         play::Clock calendar{online?remote.client.state().tick:uint64_t(worldSeconds*play::Clock::Hz)};
         auto sky=calendar.sample();
@@ -359,6 +397,7 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
         view.environment.enabled = true;
         view.environment.clouds = !smoke;
         view.environment.weather=sky.weather;
+        if(profileOptions.route=="weather")bench::weather(view,frames);
         view.lights = std::span(draws.lights).first(std::min<size_t>(8, draws.lights.size()));
         std::vector<Sprite> hud;
         auto rect=[&](float x,float y,float width,float height,glm::vec4 color) {
@@ -380,13 +419,43 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
             rect(20,63,240,1,{1,1,1,.5f});
         }
         view.overlay=hud;
+        profileOptions.configure(view);
         const auto rendered=Clock::now();
-        if (!renderer.draw(view, smoke && frames == 2 ? capture : nullptr)) continue;
+        const bool shown=renderer.draw(view,profileOptions?profileOptions.shot(frames):smoke && frames == 2 ? capture : nullptr);
+        const auto finished=Clock::now();
         const auto ms=[](auto duration){return std::chrono::duration<double,std::milli>(duration).count();};
+        if(profileOptions){
+            if(!shown)throw std::runtime_error("Benchmark presentation changed");
+            const auto& s=w.stats();
+            if(benchmark.submitted(renderer,now,view,{s.tiles,s.queued,s.gpuBytes,s.rejected,
+                    w.physics()->stats().milliseconds,s.commitMilliseconds,s.readyMilliseconds,
+                    s.desired,s.uploadedBytes,s.commits,s.cancelled,w.ready(focus)})){
+                if(validation.errors||validation.warnings)throw std::runtime_error("Benchmark validation messages");
+                break;
+            }
+        }
         const auto gpu=renderer.timings();
-        session.profiler.record({ms(Clock::now()-now),ms(rendered-now),ms(Clock::now()-rendered),
-            w.stats().commitMilliseconds,w.stats().tiles,w.stats().queued,w.stats().gpuBytes,w.physics()->stats().bodies,
-            w.physics()->stats().milliseconds,gpu.timed?gpu.gpuTotal:0.,gpu.draws,gpu.passTriangles[FrameTimings::Scene]});
+        play::FrameSample result{};
+        result.submission=gpu.key.submission;
+        result.generation=gpu.key.generation;
+        result.timed=gpu.timed;
+        result.counted=gpu.countsValid;
+        result.presented=gpu.presented;
+        result.gpu=gpu.gpuTotal;
+        result.draws=gpu.draws;
+        result.triangles=gpu.passTriangles[FrameTimings::Scene];
+        result.wait=gpu.wait;
+        result.acquire=gpu.acquire;
+        result.record=gpu.record;
+        result.submit=gpu.submit;
+        result.present=gpu.present;
+        result.external=gpu.external;
+        session.profiler.complete(result);
+        if(const auto id=renderer.lastSubmission();id.submission)
+            session.profiler.record({ms(finished-now),ms(rendered-now),ms(finished-rendered),
+                w.stats().commitMilliseconds,w.stats().tiles,w.stats().queued,w.stats().gpuBytes,w.physics()->stats().bodies,
+                w.physics()->stats().milliseconds,0,0,0,id.submission,id.generation});
+        if(!shown)continue;
         ++frames;
         // Exercise changes while previous draws are in flight. The quick
         // test adds a lamp, then reloads the starting tile without a save.
@@ -409,6 +478,13 @@ int run(bool smoke, const char* capture,fs::path plugin={},std::string ip={},uns
 
 int main(int argc, char** argv) try {
     if (argc == 1) return run(false, nullptr);
+    if(std::string_view(argv[1])=="--gpu-benchmark"){
+        bench::Options options;
+        for(int i=1;i<argc;++i)if(!options.parse(i,argc,argv))
+            throw std::invalid_argument("Invalid town benchmark option");
+        if(options.bounds)throw std::invalid_argument("Town geometry already has bounds");
+        return run(false,nullptr,{},{},0,{},false,options);
+    }
     if (argc==2 && std::string_view(argv[1])=="--ai-playtest") return run(false,nullptr,{},{},0,{},true);
     if (argc<=3 && std::string_view(argv[1])=="--ai-smoke-test")
         return run(true,argc==3?argv[2]:nullptr,{},{},0,{},true);

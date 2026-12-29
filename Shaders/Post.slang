@@ -104,5 +104,7 @@ float4 composeDisplay(float3 scene,float4 ui,float2 uv)
 float4 combineMain(float4 position : SV_Position) : SV_Target
 {
     float2 uv=position.xy/post.output.xy;
-    return composeDisplay(first.SampleLevel(uv,0).rgb,second.SampleLevel(uv,0),uv);
+    float4 ui=0;
+    if(post.output.w>0.)ui=second.SampleLevel(uv,0);
+    return composeDisplay(first.SampleLevel(uv,0).rgb,ui,uv);
 }

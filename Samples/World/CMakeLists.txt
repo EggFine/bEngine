@@ -14,6 +14,7 @@ if(NOT BENGINE_3D)
 endif()
 
 add_executable(bEngineWorldSandbox main.cpp)
+target_compile_definitions(bEngineWorldSandbox PRIVATE BENGINE_CONFIG="$<CONFIG>")
 target_link_libraries(bEngineWorldSandbox PRIVATE bEngine::WorldRenderer bEngine::Playtest bEngine::Audio SDL3::SDL3)
 add_dependencies(bEngineWorldSandbox bEngineShaders)
 bengine_target(bEngineWorldSandbox)

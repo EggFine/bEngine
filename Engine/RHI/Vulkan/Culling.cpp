@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "RHI/Vulkan/PassTimer.hpp"
+
 namespace be::vulkan {
 namespace {
 using Stage = vk::PipelineStageFlagBits2;
@@ -88,7 +90,7 @@ SceneCulling::SceneCulling(Context& ctx, const std::filesystem::path& shaders) :
     for (size_t k=0;k<kernels_.size();++k) {
         const auto module=loadShader(device,shaders/(std::string("Instances.")+kernelNames[k]+".compute.spv"));
         const vk::ComputePipelineCreateInfo info({},{{},vk::ShaderStageFlagBits::eCompute,*module,"main"},*pipelineLayout_);
-        kernels_[k]=device.createComputePipelineUnique({},info).value;
+        kernels_[k]=ctx.cache.compute(info);
     }
     const vk::DescriptorPoolSize size(vk::DescriptorType::eStorageBuffer,uint32_t(bindings.size())*FramesInFlight);
     pool_=device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo({},FramesInFlight,size));
@@ -108,7 +110,7 @@ SceneCulling::SceneCulling(Context& ctx, const std::filesystem::path& shaders) :
     }
 }
 
-void SceneCulling::record(vk::CommandBuffer cmd, uint32_t f, Plan& plan, const PartStore& store, uint32_t now, uint32_t last) {
+void SceneCulling::record(vk::CommandBuffer cmd, uint32_t f, Plan& plan, const PartStore& store, uint32_t now, uint32_t last, PassTimer& timer) {
     auto& frame=frames_[f];
     frame.recorded=false;
     ++generation_;
@@ -128,7 +130,7 @@ void SceneCulling::record(vk::CommandBuffer cmd, uint32_t f, Plan& plan, const P
         o.candidates=g.candidates;
         o.size=roundUp(g.candidates,BlockSize);
         elements+=o.size;
-        if (o.kind!=SlotOrder) {
+        if (o.kind!=SlotOrder && g.candidates) {
             o.sorted=sortedCount;
             push.sortedOutputs[sortedCount++]=uint32_t(j);
             o.sortBase=sortedElements;
@@ -219,6 +221,7 @@ void SceneCulling::record(vk::CommandBuffer cmd, uint32_t f, Plan& plan, const P
     const uint32_t classifyGroups=candidates/64;
     run(Classify,std::min(classifyGroups,RowGroups),(classifyGroups+RowGroups-1)/RowGroups);
     computeBarrier(cmd);
+    timer.cut(cmd,FrameTimings::Classify);
     if (sortedCount) {
         run(BucketStarts,sortedCount,1);
         computeBarrier(cmd);
@@ -226,6 +229,7 @@ void SceneCulling::record(vk::CommandBuffer cmd, uint32_t f, Plan& plan, const P
         computeBarrier(cmd);
         run(Sort,(sortedLargest+255)/256,sortedCount);
         computeBarrier(cmd);
+        timer.cut(cmd,FrameTimings::Sort);
     }
     run(Reduce,blocks,1);
     computeBarrier(cmd);

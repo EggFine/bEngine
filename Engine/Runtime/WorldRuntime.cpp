@@ -33,6 +33,7 @@ struct Resident {
     }
 };
 struct Product {
+    Clock::time_point dispatched{};
     WorldRequest request;
     WorldTile tile;
     std::string error;
@@ -51,6 +52,7 @@ struct Product {
 class Worker {
     std::mutex lock_;
     std::condition_variable_any wake_;
+    Clock::time_point dispatched_{};
     std::optional<WorldRequest> job_;
     play::Changes changes_;
     std::optional<Product> result_;
@@ -63,6 +65,7 @@ public:
         while (wake_.wait(guard, exit, [&] { return job_.has_value(); })) {
             Product done;
             done.request = *job_;
+            done.dispatched = dispatched_;
             job_.reset();
             auto changes = std::move(changes_);
             const auto stop = cancel_.get_token();
@@ -90,6 +93,7 @@ public:
     void start(WorldRequest req, play::Changes changes) {
         std::lock_guard guard(lock_);
         cancel_ = std::stop_source{};
+        dispatched_ = Clock::now();
         job_ = req;
         changes_ = std::move(changes);
         wake_.notify_one();
@@ -377,10 +381,13 @@ struct WorldRuntime::Impl {
         rejected.erase(tile);
         reconsider();
         ++stats.commits;
+        stats.readyMilliseconds = std::max(stats.readyMilliseconds,
+            std::chrono::duration<double, std::milli>(Clock::now() - p.dispatched).count());
     }
     void commit() {
         const auto start = Clock::now();
         const auto elapsed = [&] { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); };
+        stats.readyMilliseconds = 0;
         stats.uploadedBytes = stats.commits = 0;
         for (;;) {
             if (!pending && running && worker.take(pending)) running.reset();

@@ -1,3 +1,8 @@
+find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME engine.gpu_report COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/GpuReport.py")
+endif()
+
 if(TARGET bEngineMCP)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     add_test(NAME engine.mcp COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/MCP.py"
@@ -194,6 +199,16 @@ endif()
 if(NOT BENGINE_3D)
     return()
 endif()
+# Exercise driver-style optimization separately. The application still
+# loads the compiler's original, validated binaries.
+find_program(BENGINE_SPIRV_OPT spirv-opt HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+if(BENGINE_SPIRV_OPT AND SPIRV_VAL AND TARGET bEngineSandbox)
+    add_test(NAME engine.shader_portability COMMAND "${CMAKE_COMMAND}"
+        "-DOPT=${BENGINE_SPIRV_OPT}" "-DVAL=${SPIRV_VAL}"
+        "-DSHADERS=$<TARGET_FILE_DIR:bEngineSandbox>/Shaders"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/ShaderPortability.cmake")
+endif()
+
 add_executable(bEngineStairTests Stairs.cpp)
 target_link_libraries(bEngineStairTests PRIVATE bEngine::BuildingKit)
 bengine_target(bEngineStairTests)
@@ -240,6 +255,13 @@ set_tests_properties(sandbox.controls sandbox.startup PROPERTIES
 
 option(BENGINE_GPU_TESTS "Exercise Vulkan presentation on a real display" OFF)
 if(BENGINE_GPU_TESTS)
+    add_executable(bEngineSubmissionTests GpuSubmission.cpp)
+    target_link_libraries(bEngineSubmissionTests PRIVATE bEngine::Engine SDL3::SDL3)
+    add_dependencies(bEngineSubmissionTests bEngineShaders)
+    bengine_target(bEngineSubmissionTests)
+    add_test(NAME engine.submission.vulkan COMMAND bEngineSubmissionTests)
+    set_tests_properties(engine.submission.vulkan PROPERTIES LABELS gpu TIMEOUT 180
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
     if(TARGET bEngineWorldSandbox)
         add_test(NAME world.vulkan COMMAND bEngineWorldSandbox --smoke-test)
         add_test(NAME world.player.vulkan COMMAND bEngineWorldSandbox --ai-smoke-test)

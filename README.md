@@ -399,6 +399,7 @@ The detailed guides are in Simplified Chinese.
 | --- | --- |
 | [Runtime](Docs/Runtime.md) | Resources, scene entities, streamed worlds, physics and saves |
 | [Environment](Docs/Environment.md) | Weather cycles, volumetric clouds, rain and global illumination |
+| [GPU profiling](Docs/GPU.md) | Frame timings, fixed camera runs, image comparisons and cache tests |
 | [RTX](Docs/RTX.md) | DLSS, FSR, frame generation, Reflex and ray-traced reflections |
 | [Automatic LOD](Docs/AutoLOD.md) | How LOD levels are generated and chosen |
 | [World layout](Docs/World.md) | Regions, terrain, rivers, roads, towns and plots, and their meshes |

@@ -1,5 +1,6 @@
 #pragma once
 #include "RHI/Vulkan/Pictures.hpp"
+#include "RHI/Vulkan/PassTimer.hpp"
 #include "RHI/Vulkan/Pipeline.hpp"
 #include "RHI/Vulkan/Swapchain.hpp"
 
@@ -21,7 +22,7 @@ class Compositor {
 public:
     Compositor(Context&, const Swapchain&, const std::filesystem::path&);
     void finish(vk::CommandBuffer, uint32_t slot, const Swapchain&, vk::ImageView backBuffer,
-                const SceneView&,const TemporalFrame&,const Pipeline&,const Atlas*,const Pictures&,const Shot*) const;
+                const SceneView&,const TemporalFrame&,const Pipeline&,const Atlas*,const Pictures&,const Shot*,PassTimer&) const;
 
 private:
     Context& ctx_;
@@ -31,6 +32,7 @@ private:
     std::vector<vk::DescriptorSet> sets_;
     vk::UniquePipelineLayout layout_;
     vk::UniquePipeline motion_, tone_, combine_, plain_;
+    mutable std::array<bool,FramesInFlight> clearUi_{};
 };
 
 } // namespace be::vulkan

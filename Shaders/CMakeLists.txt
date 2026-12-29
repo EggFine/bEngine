@@ -34,7 +34,11 @@ function(bengine_shader source stage entry)
     endif()
     if(source STREQUAL "RayModel")
         list(APPEND extra -capability spvRayQueryKHR)
-        list(APPEND includes ${BENGINE_SHADER_INCLUDES})
+        # The built-in RayModel and RayVelocity wrap the main model shader.
+        # A change to its body must invalidate both fragment binaries.
+        if(NOT DEFINED BENGINE_SHADER_RayModel)
+            list(APPEND includes "${CMAKE_CURRENT_SOURCE_DIR}/Model.slang")
+        endif()
     endif()
     set(output "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Shaders/${outputName}.${stage}.spv")
     add_custom_command(OUTPUT "${output}"

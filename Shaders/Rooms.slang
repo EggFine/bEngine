@@ -205,14 +205,17 @@ bool roomIn(uint house,float3 at,float3 face,float4 reflection,out RoomSample ro
                 windowLight(start+4*j,p,n,sun,lower.xz,upper.xz,mirror,room);
             room.floorRay=buildingVector(room.floorRay,back);
             start+=4*(counts&65535u);
-            float3 source=room.window*rsqrt(.0004+dot(room.window,room.window));
-            float nearby=1.-smoothstep(12.,20.,distance(lighting.observer.xyz,at));
-            float occlusion=1.;
-            if(nearby>0.){
-                [loop]for(uint j=0;j<(counts>>16);++j)
-                    occlusion*=roomOcclusion(start+4*j,p,n,source);
+            // No occluder records means a multiplier of one, at all distances.
+            if((counts>>16)!=0){
+                float nearby=1.-smoothstep(12.,20.,distance(lighting.observer.xyz,at));
+                if(nearby>0.){
+                    float3 source=room.window*rsqrt(.0004+dot(room.window,room.window));
+                    float occlusion=1.;
+                    [loop]for(uint j=0;j<(counts>>16);++j)
+                        occlusion*=roomOcclusion(start+4*j,p,n,source);
+                    room.shade*=lerp(1.,max(.19,occlusion),nearby);
+                }
             }
-            room.shade*=lerp(1.,max(.19,occlusion),nearby);
             room.window=buildingVector(room.window,back);
         }
         return true;

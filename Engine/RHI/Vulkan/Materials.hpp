@@ -53,6 +53,7 @@ struct Materials final {
     static constexpr float mirrorGuard=.88f;
     uint32_t mirrorWidth=1536,mirrorHeight=864;
     bool mirrorsReady=false;
+    uint32_t emptyMirrorLayers{};
     void fitMirrors(vk::Extent2D renderSize);
     uint32_t mirrorLevels=1;
     std::unique_ptr<ImageResource> mirrorColor,mirrorDepth;
@@ -100,6 +101,7 @@ private:
     struct Slot { uint64_t serial{}; bool used{}, ready{}, normal{}; };
     std::vector<Slot> slots_;            // Per texture slot past the scene's own.
     std::vector<uint32_t> freeSlots_, freeMaterials_;
+    std::array<std::array<vk::ImageView,8>,FramesInFlight> shadowViews_{};
     std::array<std::vector<uint32_t>,FramesInFlight> dirty_; // Slots whose descriptor a frame must write.
     // The parameter table each frame's set names. A grown table is larger, so
     // a handle that comes back for it still differs.
