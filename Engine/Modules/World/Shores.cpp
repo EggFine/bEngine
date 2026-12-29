@@ -15,6 +15,21 @@ constexpr int32_t Inland = -5000;               // Nowhere near water.
 // by its share of the ground within 48 m, some 30 to 35 m from the shore.
 constexpr int32_t RiverSetback = 250;
 constexpr int Radius = 3;
+constexpr int Diameter = 2 * Radius + 1;
+struct ShoreWeights {
+    std::array<int64_t, Diameter * Diameter> value{};
+    int64_t total{};
+};
+constexpr auto Weights = [] {
+    ShoreWeights result;
+    for (int b = -Radius; b <= Radius; ++b)
+        for (int a = -Radius; a <= Radius; ++a) {
+            const auto weight = std::max<int64_t>(0, 400 - int64_t(isqrt(uint64_t(a * a + b * b) * 10000)));
+            result.value[size_t((b + Radius) * Diameter + a + Radius)] = weight;
+            result.total += weight;
+        }
+    return result;
+}();
 // Bridges for arterials over a lake are at most this long.
 constexpr int64_t LakeSpan = 1200;
 // How far a promenade keeps to the town, and a street reaches out to it.
@@ -64,25 +79,19 @@ const std::vector<int32_t>& Generator::shoreSquare(int64_t i, int64_t j) {
         constexpr int64_t Wide = Side + 2 * Radius;
         std::vector<uint8_t> wet(size_t(Wide * Wide));
         bool any = false;
-        for (int64_t k = 0; k < Wide * Wide; ++k) any |= bool(wet[size_t(k)] = stillWater(ox + (k % Wide - Radius) * Pace, oz + (k / Wide - Radius) * Pace));
-        std::array<int64_t, size_t((2 * Radius + 1) * (2 * Radius + 1))> weights;
-        for (int64_t n = 0; n < int64_t(weights.size()); ++n) {
-            const int64_t a = n % (2 * Radius + 1) - Radius, b = n / (2 * Radius + 1) - Radius;
-            weights[size_t(n)] = 400 - int64_t(isqrt(uint64_t(a * a + b * b) * 10000));
+        for (int64_t k = 0; k < Wide * Wide; ++k) {
+            wet[size_t(k)] = stillWater(ox + (k % Wide - Radius) * Pace, oz + (k / Wide - Radius) * Pace);
+            any |= wet[size_t(k)] != 0;
         }
         for (int64_t z = 0; any && z < Side; ++z)
             for (int64_t x = 0; x < Side; ++x) {
                 // Points weigh less the further off they are, so the line runs smooth.
-                int64_t under = 0, all = 0;
-                for (int b = -Radius; b <= Radius; ++b)
-                    for (int a = -Radius; a <= Radius; ++a) {
-                        const int64_t weight = weights[size_t((b + Radius) * (2 * Radius + 1) + a + Radius)];
-                        if (weight <= 0) continue;
-                        all += weight;
-                        if (wet[size_t((z + b + Radius) * Wide + x + a + Radius)]) under += weight;
-                    }
+                int64_t under = 0;
+                for (int b = 0; b < Diameter; ++b)
+                    for (int a = 0; a < Diameter; ++a)
+                        if (wet[size_t((z + b) * Wide + x + a)]) under += Weights.value[size_t(b * Diameter + a)];
                 int32_t& v = out[size_t(z * Side + x)];
-                v = std::max(v, int32_t(under ? under * 10000 / all - 400 : Inland));
+                v = std::max(v, int32_t(under ? under * 10000 / Weights.total - 400 : Inland));
             }
         if (!any && !rivers) out.clear();
     }

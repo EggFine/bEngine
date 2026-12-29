@@ -2,6 +2,7 @@
 #include "Modules/World/UrbanDetail.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace be::world {
 namespace {
@@ -52,8 +53,8 @@ Point pointAt(const Line& l, int64_t t, Heading* way = nullptr) {
 }
 
 // How far a point is from a line, and the nearest point `t` along it.
-int64_t nearest(const Line& l, Point p, int64_t& t) {
-    int64_t best = INT64_MAX, run = 0;
+std::pair<int64_t, int64_t> nearest(const Line& l, Point p) {
+    int64_t best = INT64_MAX, run = 0, t = 0;
     for (size_t k = 0; k + 1 < l.size(); ++k) {
         const int64_t dx = l[k + 1][0] - l[k][0], dz = l[k + 1][1] - l[k][1], span = apart(l[k], l[k + 1]);
         const int64_t f = clampFixed(((p[0] - l[k][0]) * dx + (p[1] - l[k][1]) * dz) * One / std::max<int64_t>(1, dx * dx + dz * dz), 0, One);
@@ -61,7 +62,7 @@ int64_t nearest(const Line& l, Point p, int64_t& t) {
         if (d < best) best = d, t = run + span * f / One;
         run += span;
     }
-    return best;
+    return {best, t};
 }
 
 // A stretch of road as a rectangle, to test against others.
@@ -149,15 +150,15 @@ struct VillageBuilder {
         int ring = -1;     // The lane its far end runs into.
         int64_t meets = 0; // Along that one.
         bool gone = false;
-        std::vector<int64_t> used;
+        std::vector<int64_t> used{};
     };
 
     Generator& g;
     const Settlement& v;
     det::Rng rng;
-    std::vector<Way> ways;
-    std::vector<Plot> taken, houses; // The hall, open ground and ponds; and the houses.
-    std::vector<const Link*> roads;
+    std::vector<Way> ways{};
+    std::vector<Plot> taken{}, houses{}; // The hall, open ground and ponds; and the houses.
+    std::vector<const Link*> roads{};
     const urban::VillageStyle& look = urban::villageStyle();
 
     bool within(const Plot& p, int64_t margin) const {
@@ -336,9 +337,9 @@ void VillageBuilder::close(Way& w, Heading h) {
     int64_t best = 450, t = 0;
     int target = -1;
     for (size_t n = 0; n < ways.size(); ++n) {
-        int64_t at;
-        const int64_t d = nearest(ways[n].line, end, at);
-        if (int(n) == w.parent || d >= best || d < 60) continue;
+        if (int(n) == w.parent) continue;
+        const auto [d, at] = nearest(ways[n].line, end);
+        if (d >= best || d < 60) continue;
         const Point to = pointAt(ways[n].line, at);
         if ((to[0] - end[0]) * h.x + (to[1] - end[1]) * h.z < d * Unit / 2) continue;
         best = d, target = int(n), t = at;

@@ -102,8 +102,8 @@ struct Furnisher {
     Streetscape::Set& out;
     uint64_t seed;
     uint64_t count = 0;
-    std::vector<Pole> poles;
-    std::vector<int> joined; // Union-find over rows of poles.
+    std::vector<Pole> poles{};
+    std::vector<int> joined{}; // Union-find over rows of poles.
 
     Region region() const { return Region(own.region); }
     bool wired() const { return village || region() != Region::NewCity; }
