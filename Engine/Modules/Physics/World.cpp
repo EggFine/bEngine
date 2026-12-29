@@ -629,7 +629,7 @@ struct World::Impl final : Scene,JPH::ContactListener {
     void step(int left){
         const float h=float(options.step);
         stepFull=false;
-        if(trace)trace->begin(count,*this,slots);
+        if(trace)trace->begin(count,*this,slots,bodies);
         steer(h,left);
         if(trace)trace->steered(*this,h);
         ++count;

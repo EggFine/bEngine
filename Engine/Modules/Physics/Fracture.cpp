@@ -6,6 +6,8 @@
 #include <map>
 #include <iterator>
 #include <numeric>
+#include <optional>
+#include <utility>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
@@ -172,7 +174,9 @@ struct BreakableWall::Impl final : Tenant {
         }
     }
 
-    Impl(World& w,WallSpec s,const WallState& state):world(w),scene(Access::scene(w)),spec(s),serial(state.serial),queued(state.queued){
+    Impl(World& w,WallSpec config,const WallState& state)
+        :world(w),scene(Access::scene(w)),spec(std::move(config)),serial(state.serial),queued(state.queued){
+        const auto& s=spec;
         unit=s.cellSize();
         count=uint16_t(unsigned(s.columns)*s.rows);
         require(finite(s.size)&&glm::all(glm::greaterThanEqual(unit,vec3(.01f)))&&
@@ -341,19 +345,22 @@ struct BreakableWall::Impl final : Tenant {
     }
     // Moving groups have already received their contact response from Jolt.
     // Partition their post-solve velocity field, never replay that impulse.
-    void fractureMoving(uint64_t step){
+    void fractureMoving(uint64_t step,std::span<float> delta){
         if(!spec.secondary||impacts.empty())return;
         for(const auto& g:debris){
             if(g.cells.size()<2)continue;
-            std::vector<float> delta;
+            std::optional<Pose> pose;
             for(const auto& c:impacts){
                 if(c.a!=g.body&&c.b!=g.body)continue;
                 if(c.speed<.75f)continue;
-                if(delta.empty())delta.resize(bonds.size());
-                const auto b=world.get(g.body);
-                load(g,g.centre+glm::conjugate(b.rotation)*(c.point-b.position),c.impulse,delta);
+                if(!pose){
+                    std::ranges::fill(delta,0.f);
+                    const auto b=world.get(g.body);
+                    pose=Pose{b.position,glm::conjugate(b.rotation)};
+                }
+                load(g,g.centre+pose->rotation*(c.point-pose->position),c.impulse,delta);
             }
-            if(delta.empty())continue;
+            if(!pose)continue;
             Fracture e;
             e.source=g.cells.front();
             changes(delta,e);
@@ -540,7 +547,7 @@ struct BreakableWall::Impl final : Tenant {
     void begin() override {events.clear();}
     void before(float,int) override {}
     void shift(vec3 by) override {spec.base.position+=by;}
-    void fractureFixed(uint64_t step){
+    void fractureFixed(uint64_t step,std::span<float> delta){
         if(fixed.body==Id::None||(queued.empty()&&impacts.empty()))return;
         std::erase_if(impacts,[&](const Impact& c){
             if(c.a!=fixed.body&&c.b!=fixed.body)return true;
@@ -548,10 +555,6 @@ struct BreakableWall::Impl final : Tenant {
             return std::ranges::find(debris,other,&Group::body)!=debris.end();
         });
         if(queued.empty()&&impacts.empty())return;
-        // A grid has at most two bonds per cell plus two anchors. Do not
-        // allocate per contact on the critical path for simultaneous impacts.
-        std::array<float,2*MaxCells+2> scratch;
-        auto delta=std::span<float>(scratch).first(bonds.size());
         std::ranges::fill(delta,0.f);
         for(const auto& hit:queued)load(fixed,hit.point,glm::length(hit.impulse),delta);
         for(const auto& c:impacts)if(c.speed>=.75f||spec.fatigue.rate==0)load(fixed,localPoint(c),c.impulse,delta);
@@ -572,12 +575,16 @@ struct BreakableWall::Impl final : Tenant {
     }
     void after(float,uint64_t step) override {
         if(queued.empty()&&impacts.empty()&&pending.empty())return;
-        fractureMoving(step);
-        fractureFixed(step);
+        // At most two bonds per cell plus two anchors. Each affected group
+        // resets this workspace before accumulating its own contacts.
+        std::array<float,2*MaxCells+2> scratch;
+        auto delta=std::span<float>(scratch).first(bonds.size());
+        fractureMoving(step,delta);
+        fractureFixed(step,delta);
         if(!pending.empty())drain(step);
     }
 };
-BreakableWall::BreakableWall(World& w,WallSpec s,const WallState& saved):impl(std::make_unique<Impl>(w,s,saved)){}
+BreakableWall::BreakableWall(World& w,WallSpec s,const WallState& saved):impl(std::make_unique<Impl>(w,std::move(s),saved)){}
 BreakableWall::~BreakableWall()=default;
 const WallSpec& BreakableWall::spec() const{return impl->spec;}
 vec3 BreakableWall::cellSize() const{return impl->unit;}

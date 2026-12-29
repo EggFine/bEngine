@@ -43,10 +43,11 @@ struct Telemetry {
         if(s.about.role==Role::Limb)b.factors|=LimbControl;
         return b;
     }
-    void begin(uint64_t step,const Scene& scene,const auto& slots){
+    void begin(uint64_t step,const Scene& scene,const auto& slots,size_t live){
         pairs.clear();
         current=&steps.emplace_back();
         current->step=step;
+        current->bodies.reserve(live);
         current->external.swap(pending);
         indices.assign(slots.size(),0);
         const auto& bodies=scene.system.GetBodyLockInterfaceNoLock();
@@ -112,6 +113,7 @@ struct Telemetry {
             return std::tuple(p.a,p.b,!c.reported,-c.impulse,-c.speed,c.point.x,c.point.y,c.point.z,
                               c.normal.x,c.normal.y,c.normal.z);
         });
+        current->contacts.reserve(pairs.size());
         for(size_t i=0;i<pairs.size();++i){
             auto& c=pairs[i].contact;
             if(i&&pairs[i].a==pairs[i-1].a&&pairs[i].b==pairs[i-1].b)c.reported=false;
