@@ -48,7 +48,8 @@ inline constexpr Node root = 0;
 class Stage {
   public:
     // Mesh references stay with the caller until the submitted layer is drawn.
-    Node add(const Mesh* mesh, glm::mat4 local = glm::mat4(1), Node parent = root, glm::vec3 tint = glm::vec3(1));
+    Node add(const Mesh* mesh, glm::mat4 local = glm::mat4(1), Node parent = root, glm::vec3 tint = glm::vec3(1),
+             Surface3D surface = {});
     void move(Node, glm::mat4 local);
     void remove(Node); // Remove the subtree. Handles are never recycled.
     void clear();

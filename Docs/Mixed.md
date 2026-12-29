@@ -76,3 +76,29 @@ void drawCity(be::Renderer2D& canvas, be::scene::Orbit& camera, float dt,
 `be::ModelCache::load(path)` 按规范化绝对路径复用网格，引用保持到缓存清空或销毁。混合画布加载器支持静态三角形、节点变换、顶点色和材质底色，仅接受内嵌数据的 glTF 2.0 或 GLB，输入文件与二进制缓冲分别限 32 MiB。资源来自应用自身，不会下载外部引用。读取失败会抛出异常，不会留下无效缓存。含纹理和蒙皮的资源继续用完整 3D 管线的 `loadGltf` 或 `loadSkinnedGltf`。
 
 在 CI 和完整构建中运行 `engine.stage` 可验证层级、镜头、拾取、路径、粒子和缓存。运行 `engine.mixed` 可检查图层合成与实例着色。
+
+## 从 Blender 到独立部件
+
+`decodeModelParts` 和 `be::assets::registerModelParts` 从内嵌 glTF 或 GLB 的默认场景创建 `be::ModelParts`。每个网格节点必须有唯一的名称。顶点保留在节点局部空间，原点就是部件转轴，编辑器中摆放物件的变换不会带入画布。需要整场景世界坐标时继续用 `decodeModel`。两个接口都支持普通顶点色。部件模式下，带法线的索引图元在各自内部复用顶点。
+
+```cpp
+#include "Assets/ModelAssets.hpp"
+#include "Scene/Stage.hpp"
+
+be::AssetManager assets({.root = "Assets"});
+be::assets::registerModelParts(assets);
+auto handle = assets.loadAsync<be::ModelParts>("Vehicle.glb");
+assets.wait();  // Loading screen
+auto parts = handle.snapshot();
+if (parts) {
+    be::scene::Stage stage;
+    auto body = stage.add(&parts->at("body"));
+    stage.add(&parts->at("wheel"), glm::mat4(1), body, glm::vec3(1),
+              {.roughness = .45f, .specular = .30f, .emission = 1, .mapped = true});
+    // Retain parts until render3D consumes stage.models(true).
+}
+```
+
+`Model3D::surface` 和 `Stage::add` 的最后一个参数使用 `Surface3D`。默认粗糙度为负数，保留旧的逐顶点光照。非负值开启 D3D11 逐像素光照，粗糙度越低，高光越集中。`specular` 控制高光幅度，`emission` 控制底色自发光强度。打开 `mapped` 时，部件解码器用 UV1 的两个分量分别传递材质粗糙度和自发光颜色的最大分量，作为强度遮罩。无需纹理采样，软件路径使用同一组参数近似计算逐顶点光照。
+
+设置 `Layer3D::antialias = true` 可在支持的 D3D11 设备上开启四倍多重采样。颜色和深度缓冲按尺寸复用。解析时按实际覆盖的样本计算 RGB，单独写入覆盖率，便于 SDL 合成透明边缘。此选项只影响当前三维图层。设备不支持时保留单采样。用 `bEngineMixedTests --gpu` 可以验证颜色混合、阴影偏移、自发光和边缘覆盖。

@@ -8,10 +8,19 @@ namespace be {
 
 // Small independent 3D views on a 2D canvas. Positions and light directions
 // are in world space. Linear RGB, opaque triangles, zero-to-one clip depth.
+// Negative roughness preserves the original vertex shader. With mapped=true,
+// UV1 packs roughness and an emissive mask. Emission scales the base colour.
+struct Surface3D {
+    float roughness = -1;
+    float specular = .24f;
+    float emission{};
+    bool mapped{};
+};
 struct Model3D {
     const Mesh* mesh{};
     glm::mat4 transform{1};
     glm::vec3 tint{1};
+    Surface3D surface{};
 };
 
 struct Layer3D {
@@ -26,6 +35,7 @@ struct Layer3D {
     // Optional directional shadow map on the D3D11 canvas. Zero disables it.
     float shadowRadius{};
     glm::vec3 shadowCenter{};
+    bool antialias{}; // Optional four-sample coverage on D3D11.
 };
 
 // Reuses scratch storage across renders. No device or window is required.

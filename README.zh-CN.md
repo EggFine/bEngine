@@ -355,7 +355,7 @@ target_link_libraries(MyGame PRIVATE bEngine::Engine bEngine::Character bEngine:
 | `bEngine::Network` | 按需链接 | 非阻塞 IPv4 消息通道与局域网房间广播。 |
 | `bEngine::Audio` | `BENGINE_AUDIO` 或 `BENGINE_2D` | `AudioDevice` 管理 SDL 设备，`AudioPlayer` 播放 WAV。可单独使用。 |
 | `bEngine::Renderer2D` | `BENGINE_2D` | SDL 画布、图像和文字。为兼容已有项目继续传递音频依赖。 |
-| `bEngine::Renderer2D` | `BENGINE_MIXED` | [混合绘制](Docs/Mixed.md)。把有独立深度缓冲的 `be::Mesh` 实例画成透明图层，在画布里和 2D 指令交错使用。自动启用 2D 和 GLM，不要求 Vulkan 设备。Windows 可用 D3D11 实例化绘制和方向光阴影。 |
+| `bEngine::Renderer2D` | `BENGINE_MIXED` | [混合绘制](Docs/Mixed.md)。把有独立深度缓冲的 `be::Mesh` 实例画成透明图层，在画布里和 2D 指令交错使用。自动启用 2D 和 GLM，不要求 Vulkan 设备。Windows 可用 D3D11 实例化绘制和方向光阴影。 [命名部件](Docs/Mixed.md#从-blender-到独立部件)支持材质粗糙度、自发光和可选四倍多重采样。 |
 | `bEngine::VisualNovel` | 按链接需求构建 | 无窗口的剧本、播放时钟、已读快进、历史回退、存读档和迁移。仅依赖 C++23 与 Files。 |
 | `bEngine::VisualNovel2D` | `BENGINE_2D` | [可直接接入的阅读器](Docs/VisualNovel.md#接入通用阅读器)，含舞台、对话框、快捷栏、分支、回看和存档界面。 |
 | `bEngine::Inventory` | 按链接需求构建 | 物品目录、带尺寸限制的格子、口袋和背包这类可嵌套的容器、拖拽移动、世界中的物品堆，以及文本存读档。放下的容器保留里面的东西。单件物品可带一个计数，比如枪里装了几发子弹。不依赖渲染，仅依赖 C++23。 |

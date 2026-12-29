@@ -126,8 +126,14 @@ std::span<const uint8_t> LayerBuffer::render(Extent pixels, const Layer3D& view)
             const float diffuse=std::max(0.f,dot(normal,sun));
             const float rim=1.f-std::clamp(dot(normal,eye),0.f,1.f);
             const float spec=std::max(0.f,dot(normal,unit(sun+eye)));
-            const auto lit=(view.ambient+view.light*diffuse)*model.tint*vec3(v.color)
-                + view.gloss*(std::pow(spec,40.f)+.30f*rim*rim*rim)*view.light;
+            const auto& s = model.surface;
+            const bool shaded = s.mapped || s.roughness >= 0;
+            const float rough = std::clamp(s.mapped ? v.uv1.x : s.roughness, .03f, 1.f);
+            const float glow = s.emission * (s.mapped ? std::clamp(v.uv1.y, 0.f, 1.f) : 1.f);
+            const float power = shaded ? 8.f + 168.f*(1-rough)*(1-rough) : 40.f;
+            const float gloss = shaded ? s.specular*(1-.92f*rough) : view.gloss;
+            const auto lit=(view.ambient+view.light*diffuse+vec3(glow))*model.tint*vec3(v.color)
+                + gloss*(std::pow(spec,power)+.30f*rim*rim*rim)*view.light;
             const auto clip=view.viewProjection*p;
             if (!finite(clip) || !finite(vec4(lit,1))) throw std::invalid_argument("Non-finite layer vertex");
             corners.push_back({clip,lit});

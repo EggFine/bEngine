@@ -19,7 +19,7 @@ using Microsoft::WRL::ComPtr;
 constexpr char shader[] = R"(
 struct Instance {
     column_major float4x4 model, normalMatrix;
-    float4 tint;
+    float4 tint, finish;
 };
 cbuffer View : register(b0) {
     column_major float4x4 vp, shadowVP;
@@ -27,8 +27,9 @@ cbuffer View : register(b0) {
     Instance batch[64];
 };
 Texture2D<float> depthMap:register(t0);
-struct In {float3 p:POSITION;float3 n:NORMAL;float4 color:COLOR;};
-struct V {float4 p:SV_POSITION;float3 shade:COLOR0;float3 direct:COLOR1;float3 projected:TEXCOORD0;};
+struct In {float3 p:POSITION;float3 n:NORMAL;float4 color:COLOR;float2 mask:TEXCOORD0;};
+struct V {float4 p:SV_POSITION;float3 shade:COLOR0;float3 direct:COLOR1;float3 projected:TEXCOORD0;
+    float3 normal:TEXCOORD1;float3 position:TEXCOORD2;float3 material:TEXCOORD3;};
 float3 unit(float3 v){return v*rsqrt(max(dot(v,v),1.e-12));}
 float4 depthMain(In i,uint id:SV_InstanceID):SV_POSITION {
     return mul(shadowVP,mul(batch[id].model,float4(i.p,1)));
@@ -41,7 +42,10 @@ V vertexMain(In i,uint id:SV_InstanceID){
     V o;
     o.p=mul(vp,p);
     float3 albedo=batch[id].tint.xyz*i.color.xyz;
-    o.shade=ambient.xyz*albedo;
+    float4 f=batch[id].finish;
+    o.material=float3(f.w>0?saturate(i.mask.x):f.x,f.y,f.z*(f.w>0?saturate(i.mask.y):1));
+    o.normal=n;o.position=p.xyz;
+    o.shade=o.material.x<0 ? (ambient.xyz+o.material.z)*albedo:albedo;
     o.direct=light.xyz*(max(0,dot(n,l))*albedo+sun.w*(pow(spec,40)+.3*rim*rim*rim));
     o.projected=mul(shadowVP,p+float4(n*eye.w,0)).xyz;
     return o;
@@ -54,19 +58,36 @@ float4 pixelMain(V i):SV_TARGET {
             if(i.projected.z-.00065>depthMap.Load(int3(uv+int2(x,y),0)))visibility-=.093;
         }
     }
-    return float4(sqrt(saturate(i.shade+visibility*i.direct)),1);
+    if(i.material.x<0)return float4(sqrt(saturate(i.shade+visibility*i.direct)),1);
+    float rough=clamp(i.material.x,.03,1);
+    float3 n=unit(i.normal),v=unit(eye.xyz-i.position),l=unit(sun.xyz);
+    float gloss=i.material.y*(1-.92*rough),rim=1-saturate(dot(v,n));
+    float spec=pow(saturate(dot(n,unit(l+v))),8+168*(1-rough)*(1-rough));
+    float3 reflected=gloss*(spec+.30*rim*rim*rim);
+    float3 result=i.shade*(ambient.xyz+i.material.z)+light.xyz*visibility*(i.shade*saturate(dot(n,l))+reflected);
+    return float4(sqrt(saturate(result)),1);
+}
+Texture2DMS<float4,4> samples:register(t1);
+float4 fullscreen(uint id:SV_VertexID):SV_POSITION{
+    return float4(id==2?3:-1,id==1?3:-1,0,1);
+}
+float4 resolve(float4 p:SV_POSITION):SV_TARGET{
+    // SDL expects straight alpha. Average covered samples only for RGB.
+    float4 s=0;
+    [unroll]for(int k=0;k<4;k++)s+=samples.Load(int2(p.xy),k);
+    return float4(s.rgb/max(1,s.a),s.a*.25);
 }
 )";
 struct Instance {
     glm::mat4 model, normals;
-    glm::vec4 tint;
+    glm::vec4 tint, finish;
 };
 struct Constants {
     glm::mat4 vp, shadowVP;
     glm::vec4 eye, sun, light, ambient;
     Instance batch[64];
 };
-static_assert(sizeof(Instance) == 144 && sizeof(Constants) == 192 + 64 * 144);
+static_assert(sizeof(Instance) == 160 && sizeof(Constants) == 192 + 64 * 160);
 
 ComPtr<ID3DBlob> compile(const char* entry, const char* profile) {
     ComPtr<ID3DBlob> blob, errors;
@@ -85,7 +106,13 @@ struct CanvasPass::Impl {
     ComPtr<ID3D11VertexShader> vs, shadowVS;
     ComPtr<ID3D11DepthStencilView> shadowDSV;
     ComPtr<ID3D11ShaderResourceView> shadowSRV;
-    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11PixelShader> ps, resolvePS;
+    ComPtr<ID3D11VertexShader> resolveVS;
+    ComPtr<ID3D11RenderTargetView> multisample;
+    ComPtr<ID3D11DepthStencilView> multiDepth;
+    ComPtr<ID3D11ShaderResourceView> multiSource;
+    UINT aaWidth{}, aaHeight{};
+    bool unsupported{};
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11RasterizerState> raster;
     ComPtr<ID3D11Buffer> constants, positions, indices;
@@ -108,19 +135,70 @@ struct CanvasPass::Impl {
         if (FAILED(gpu->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &vs)) ||
             FAILED(gpu->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &ps)))
             return false;
-        const D3D11_INPUT_ELEMENT_DESC inputs[]{{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,
-                                                 offsetof(Vertex, position), D3D11_INPUT_PER_VERTEX_DATA, 0},
-                                                {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,
-                                                 offsetof(Vertex, normal), D3D11_INPUT_PER_VERTEX_DATA, 0},
-                                                {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
-                                                 offsetof(Vertex, color), D3D11_INPUT_PER_VERTEX_DATA, 0}};
+        const D3D11_INPUT_ELEMENT_DESC inputs[]{
+            {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, position),
+             D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, normal), D3D11_INPUT_PER_VERTEX_DATA,
+             0},
+            {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, color), D3D11_INPUT_PER_VERTEX_DATA,
+             0},
+            {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, uv1), D3D11_INPUT_PER_VERTEX_DATA, 0}};
         D3D11_RASTERIZER_DESC r{};
         r.FillMode = D3D11_FILL_SOLID;
         r.CullMode = D3D11_CULL_NONE;
         r.DepthClipEnable = TRUE;
-        return SUCCEEDED(gpu->CreateInputLayout(inputs, 3, v->GetBufferPointer(), v->GetBufferSize(), &layout)) &&
+        r.MultisampleEnable = TRUE;
+        return SUCCEEDED(gpu->CreateInputLayout(inputs, 4, v->GetBufferPointer(), v->GetBufferSize(), &layout)) &&
                SUCCEEDED(gpu->CreateRasterizerState(&r, &raster)) &&
                allocate(constants, sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER);
+    }
+    bool coverage() {
+        if (unsupported) return false;
+        if (width == aaWidth && height == aaHeight && multiSource) return true;
+        if (!resolvePS) {
+            UINT support = 0;
+            for (auto fmt : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_D32_FLOAT}) {
+                if (FAILED(device->CheckMultisampleQualityLevels(fmt, 4, &support)) || !support) {
+                    unsupported = true;
+                    return false;
+                }
+            }
+            const auto v = compile("fullscreen", "vs_4_0"), p = compile("resolve", "ps_4_0");
+            if (!v || !p ||
+                FAILED(
+                    device->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &resolveVS)) ||
+                FAILED(
+                    device->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &resolvePS))) {
+                unsupported = true;
+                return false;
+            }
+        }
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = width;
+        d.Height = height;
+        d.MipLevels = d.ArraySize = 1;
+        d.SampleDesc.Count = 4;
+        d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> color, z;
+        ComPtr<ID3D11RenderTargetView> target;
+        ComPtr<ID3D11DepthStencilView> zview;
+        ComPtr<ID3D11ShaderResourceView> source;
+        if (FAILED(device->CreateTexture2D(&d, nullptr, &color)) ||
+            FAILED(device->CreateRenderTargetView(color.Get(), nullptr, &target)) ||
+            FAILED(device->CreateShaderResourceView(color.Get(), nullptr, &source)))
+            return false;
+        d.Format = DXGI_FORMAT_D32_FLOAT;
+        d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        if (FAILED(device->CreateTexture2D(&d, nullptr, &z)) ||
+            FAILED(device->CreateDepthStencilView(z.Get(), nullptr, &zview)))
+            return false;
+        multisample = target;
+        multiDepth = zview;
+        multiSource = source;
+        aaWidth = width;
+        aaHeight = height;
+        return true;
     }
     bool shadows() {
         if (shadowSRV) return true;
@@ -221,7 +299,9 @@ struct CanvasPass::Impl {
                     const auto& m = view.models[first++];
                     c.batch[n++] = {m.transform,
                                     glm::mat4(glm::transpose(glm::inverse(glm::mat3(m.transform)))),
-                                    {m.tint, 1}};
+                                    {m.tint, 1},
+                                    {m.surface.roughness, m.surface.specular, m.surface.emission,
+                                     m.surface.mapped ? 1.f : 0.f}};
                 } while (first < view.models.size() && n < 64 && view.models[first].mesh == &mesh);
                 if (mesh.indices.empty()) continue;
                 if (!upload(constants.Get(), &c, offsetof(Constants, batch) + n * sizeof(Instance)) ||
@@ -250,14 +330,25 @@ struct CanvasPass::Impl {
         }
         const D3D11_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
         commands->RSSetViewports(1, &viewport);
-        commands->OMSetRenderTargets(1, rt.GetAddressOf(), depth.Get());
+        const bool smooth = view.antialias && coverage();
+        auto* color = smooth ? multisample.Get() : rt.Get();
+        auto* z = smooth ? multiDepth.Get() : depth.Get();
+        commands->OMSetRenderTargets(1, &color, z);
         constexpr float clear[4]{};
-        commands->ClearRenderTargetView(rt.Get(), clear);
-        commands->ClearDepthStencilView(depth.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+        commands->ClearRenderTargetView(color, clear);
+        commands->ClearDepthStencilView(z, D3D11_CLEAR_DEPTH, 1, 0);
         commands->VSSetShader(vs.Get(), nullptr, 0);
         commands->PSSetShader(ps.Get(), nullptr, 0);
         if (c.eye.w > 0) commands->PSSetShaderResources(0, 1, shadowSRV.GetAddressOf());
         if (!submit()) return false;
+        if (smooth) {
+            commands->OMSetRenderTargets(1, rt.GetAddressOf(), nullptr);
+            commands->IASetInputLayout(nullptr);
+            commands->VSSetShader(resolveVS.Get(), nullptr, 0);
+            commands->PSSetShader(resolvePS.Get(), nullptr, 0);
+            commands->PSSetShaderResources(1, 1, multiSource.GetAddressOf());
+            commands->Draw(3, 0);
+        }
         ComPtr<ID3D11CommandList> list;
         if (FAILED(commands->FinishCommandList(FALSE, &list))) return false;
         ComPtr<ID3D11DeviceContext> immediate;

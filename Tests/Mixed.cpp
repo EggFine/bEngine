@@ -79,6 +79,18 @@ int main(int argc, char** argv) try {
     canvas.render3D("east",{100,100},batch);canvas.image("east",{0,150,100,100});
     batch.toLight.x=-.65f;
     canvas.render3D("west",{100,100},batch);canvas.image("west",{100,150,100,100});
+    auto luminous=triangle(.5f,{1,0,0,1});
+    for(auto& v:luminous.vertices)v.uv1={.25f,1};
+    be::Model3D glow{&luminous};
+    glow.surface={.25f,.1f,1,true};
+    be::Layer3D dark{std::span(&glow,1)};
+    dark.light=dark.ambient={};
+    dark.preferGpu=true;
+    dark.antialias=true;
+    const auto lit=buffer.render({64,64},dark);
+    check(lit[4*(32*64+32)]==255);
+    canvas.render3D("lamp",{128,128},dark);
+    canvas.image("lamp",{440,0,128,128});
     auto* renderer=SDL_GetRenderer(window.handle());
     std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)> frame(
         SDL_RenderReadPixels(renderer,nullptr),SDL_DestroySurface);
@@ -92,7 +104,14 @@ int main(int argc, char** argv) try {
     check(sample(330,40)==0xff0000 && sample(390,40)==0x00ff00);
     check(sample(11,11)==0x0000ff && sample(42,42)==0xffff00 &&
           sample(42,68)==0xff0000 && sample(148,48)==0x00ff00 && sample(248,48)==0xff0000);
+    check(sample(504,64)==0xff0000);
     if(canvas.lastLayerOnGpu()){
+        bool partial=false;
+        for(int x=465;x<480;++x){
+            const auto px=sample(x,64);
+            if((px&255)>0&&(px>>16)>0)partial=true;
+        }
+        if(argc>1&&std::string_view(argv[1])=="--gpu")check(partial);
         std::printf("shadow east %06x %06x west %06x %06x\n",sample(30,200),sample(69,200),sample(130,200),sample(169,200));
         check(sample(30,200)<sample(69,200)&&sample(130,200)>sample(169,200));
     }

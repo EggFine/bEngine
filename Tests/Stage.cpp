@@ -49,6 +49,8 @@ int main() try {
     check(closeTo(vec3(s.world(child)[3]), {0, 1, 0}));
     auto grouped = s.models(true);
     check(grouped.size() == 3 && grouped[1].mesh == &a);
+    s.add(&a, mat4(1), first, vec3(1), {.45f, .5f, .74f, true});
+    check(s.models().back().surface.mapped && s.models().back().surface.emission == .74f);
     s.remove(first);
     check(s.models().size() == 1);
     bool rejected = false;
@@ -61,6 +63,22 @@ int main() try {
     constexpr auto bytes = R"({"asset":{"version":"2.0"},"nodes":[{"mesh":0,"translation":[2,0,0]}],
     "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
     "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]})";
+    std::string named = bytes;
+    named.insert(named.find("\"mesh\":"), "\"name\":\"Door\",");
+    named.insert(
+        named.find("\"meshes\":"),
+        "\"materials\":[{\"pbrMetallicRoughness\":{\"roughnessFactor\":0.2},\"emissiveFactor\":[0.6,0,0]}],");
+    named.insert(named.find("\"attributes\":"), "\"material\":0,");
+    auto parts = be::decodeModelParts(named);
+    const auto& v = parts.at("Door").vertices[1];
+    check(closeTo(v.position, {1, 0, 0}) && std::abs(v.uv1.x - .2f) < .001f && std::abs(v.uv1.y - .6f) < .001f);
+    bool missing = false;
+    try {
+        (void)be::decodeModelParts(bytes);
+    } catch (const std::runtime_error&) {
+        missing = true;
+    }
+    check(missing);
     auto mesh = be::decodeModel(bytes);
     check(mesh.vertices.size() == 3 && closeTo(mesh.vertices[1].position, {3, 0, 0}) &&
           closeTo(mesh.vertices[0].normal, {0, 0, 1}));
