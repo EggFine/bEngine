@@ -1,4 +1,5 @@
 #include "Assets/Pack.hpp"
+#include "Assets/Gltf.hpp"
 #include "Assets/SceneAssets.hpp"
 #include "Assets/TextureCook.hpp"
 #include "Core/File.hpp"
@@ -52,6 +53,23 @@ int main() try {
     if (model.version() != 2 || model.snapshot()->mesh.maximum.x != 2 || image.version() != 1)
         throw std::runtime_error("External glTF buffer was not refreshed");
     if (cookStats().cached != 1 || cookStats().cooked != 1) throw std::runtime_error("Texture cache missed");
+    const auto png = readFile(input / "image.png", 16u << 20);
+    writeFileReplacing(loose / "embedded.bin", points() + png);
+    auto embedded = readFile(input / "model/item.gltf", 4096);
+    auto replace = [&](std::string_view key, std::string value) {
+        embedded.replace(embedded.find(key), key.size(), value);
+    };
+    replace(R"("points%201.bin","byteLength":36)", R"("embedded.bin","byteLength":)" + std::to_string(36 + png.size()));
+    replace(R"("byteStride":12})", R"("byteStride":12},{"buffer":0,"byteOffset":36,"byteLength":)" + std::to_string(png.size()) + "}");
+    replace(R"("uri":"../image.png")", R"("bufferView":1,"mimeType":"image/png")");
+    writeFileReplacing(loose / "embedded.gltf", embedded);
+    const auto scene = loadGltf(loose / "embedded.gltf");
+    if (scene.mesh.textures.size() != 1 || scene.mesh.textures.front().cooked != model.snapshot()->mesh.textures.front().cooked)
+        throw std::runtime_error("Embedded glTF texture differs from packed image");
+    writeFileReplacing(loose / "empty.gltf", "");
+    bool rejected = false;
+    try { (void)loadGltf(loose / "empty.gltf"); } catch (const std::runtime_error&) { rejected = true; }
+    if (!rejected) throw std::runtime_error("Empty glTF accepted");
     std::cout << "Packed textures, external glTF buffers and hot reload passed\n";
     return 0;
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

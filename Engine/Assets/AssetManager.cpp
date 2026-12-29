@@ -50,6 +50,7 @@ struct AssetManager::Impl {
     std::map<Key, Entry> entries;
     std::deque<Key> queue;
     size_t busy{}, used{};
+    std::mutex packLock;
     std::shared_ptr<const assets::Pack> pack;
     Stamp packedAt;
     std::vector<std::jthread> threads;
@@ -61,24 +62,28 @@ struct AssetManager::Impl {
         for (unsigned i = 0; i < options.workers; ++i)
             threads.emplace_back([this](std::stop_token stop) { work(stop); });
     }
-    std::string read(const std::string& name, Dependencies& deps) {
+    // A decoder may read images in parallel. Serialize dependency publication
+    // and cold pack indexing separately, leaving file reads outside both locks.
+    std::string read(const std::string& name, Dependencies& deps, std::mutex& dependencyLock) {
         const auto path = options.root / fromUtf8(name);
         const auto relative = fs::weakly_canonical(path).lexically_relative(options.root);
         if (relative.empty() || *relative.begin() == "..") throw std::invalid_argument("Asset outside mount");
-        deps.try_emplace(path, stamp(path));
+        const auto remember = [&](const fs::path& file, Stamp version) {
+            std::lock_guard guard(dependencyLock);
+            deps.try_emplace(file, version);
+        };
+        remember(path, stamp(path));
         if (options.pack.empty() || fs::exists(path)) return readFile(path, options.maxFile);
         const auto when = stamp(options.pack);
-        deps.try_emplace(options.pack, when);
+        remember(options.pack, when);
         std::shared_ptr<const assets::Pack> archive;
         {
-            std::lock_guard guard(lock);
-            if (pack && packedAt == when) archive = pack;
-        }
-        if (!archive) {
-            archive = std::make_shared<const assets::Pack>(options.pack);
-            std::lock_guard guard(lock);
-            pack = archive;
-            packedAt = when;
+            std::lock_guard guard(packLock);
+            if (!pack || packedAt != when) {
+                pack = std::make_shared<const assets::Pack>(options.pack);
+                packedAt = when;
+            }
+            archive = pack;
         }
         return archive->read(name, options.maxFile);
     }
@@ -122,11 +127,7 @@ struct AssetManager::Impl {
                 AssetSource src;
                 src.name_ = key.second;
                 std::mutex reading;
-                src.read_ = [&](const std::string& name) {
-                    // A decoder may fan out image reads to its own workers.
-                    std::lock_guard dependencyLock(reading);
-                    return read(name, deps);
-                };
+                src.read_ = [&](const std::string& name) { return read(name, deps, reading); };
                 result = decode(src);
             } catch (const std::exception& e) {
                 error = e.what();

@@ -14,7 +14,7 @@
 #include <mutex>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
+#include <span>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -34,25 +34,22 @@ fs::path relativeFile(const fs::path& root, std::string_view name) {
     return root / path;
 }
 
-std::vector<uint8_t> readFile(const fs::path& path) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    const auto n = static_cast<std::streamoff>(file.tellg());
-    if (n <= 0 || n > 1024LL * 1024 * 1024) {
-        throw std::runtime_error("Missing, empty or oversized asset: " + pathText(path));
-    }
-    std::vector<uint8_t> data(static_cast<size_t>(n));
-    if (!file.seekg(0).read(reinterpret_cast<char*>(data.data()), n)) throw std::runtime_error("Asset read failed");
+std::string assetFile(const fs::path& path) {
+    auto data = be::readFile(path, 1u << 30);
+    if (data.empty()) throw std::runtime_error("Empty asset: " + pathText(path));
     return data;
+}
+
+std::span<const uint8_t> byteView(std::string_view bytes) {
+    return {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()};
 }
 
 struct Resources {
     fs::path root;
     const AssetSource* source{};
-    std::vector<uint8_t> read(std::string_view name) const {
+    std::string read(std::string_view name) const {
         const auto relative = relativeFile({}, name);
-        if (!source) return readFile(root / relative);
-        const auto bytes = source->read(pathText(relative));
-        return {bytes.begin(), bytes.end()};
+        return source ? source->read(pathText(relative)) : assetFile(root / relative);
     }
 };
 
@@ -78,17 +75,26 @@ void check(cgltf_result result, const char* action) {
         throw std::runtime_error(std::string("glTF ") + action + " failed (" + std::to_string(int(result)) + ")");
 }
 
-std::vector<uint8_t> imageBytes(const Resources& root, const cgltf_image& source) {
+// Keep owned bytes local to a decode job. Embedded buffer views borrow the
+// cgltf document, which stays alive until all the jobs have joined.
+struct ImageStorage {
+    std::string file;
+    std::unique_ptr<void, decltype(&std::free)> decoded{nullptr, std::free};
+};
+
+std::span<const uint8_t> imageBytes(const Resources& root, const cgltf_image& source, ImageStorage& storage) {
     if (source.buffer_view) {
         const uint8_t* p = cgltf_buffer_view_data(source.buffer_view);
         if (!p) throw std::runtime_error("Missing embedded glTF image");
-        return {p, p + source.buffer_view->size};
+        return {p, source.buffer_view->size};
     }
     if (!source.uri) throw std::runtime_error("Missing glTF texture URI");
-    std::string uri(source.uri);
+    const std::string_view uri(source.uri);
     if (!uri.starts_with("data:")) {
-        uri.resize(cgltf_decode_uri(uri.data()));
-        return root.read(uri);
+        std::string path(uri);
+        path.resize(cgltf_decode_uri(path.data()));
+        storage.file = root.read(path);
+        return byteView(storage.file);
     }
     const auto mark = uri.find(";base64,");
     if (mark == std::string::npos) throw std::runtime_error("Expected base64 image URI");
@@ -99,9 +105,8 @@ std::vector<uint8_t> imageBytes(const Resources& root, const cgltf_image& source
     cgltf_options options{};
     void* raw{};
     check(cgltf_load_buffer_base64(&options,bytes,encoded.data(),&raw),"decode image");
-    std::unique_ptr<void,decltype(&std::free)> memory(raw,std::free);
-    auto* p = static_cast<uint8_t*>(raw);
-    return {p,p+bytes};
+    storage.decoded.reset(raw);
+    return {static_cast<const uint8_t*>(raw), bytes};
 }
 
 Wrap wrap(cgltf_wrap_mode mode) {
@@ -125,7 +130,7 @@ Texture placeholder(const cgltf_texture& texture, bool color) {
     return result;
 }
 
-void decodePixels(const std::vector<uint8_t>& bytes, Texture& result) {
+void decodePixels(std::span<const uint8_t> bytes, Texture& result) {
     int width{},height{},channels{};
     if (bytes.size() > INT_MAX ||
         !stbi_info_from_memory(bytes.data(), int(bytes.size()), &width, &height, &channels) ||
@@ -223,7 +228,8 @@ struct Loader {
         parallelFor(jobs.size(), [&](size_t i) {
             const auto& job = jobs[i];
             auto& t = list[size_t(job.index)];
-            const auto bytes = imageBytes(root, *job.texture->image);
+            ImageStorage storage;
+            const auto bytes = imageBytes(root, *job.texture->image, storage);
             if (cook) {
                 keys[i] = hashBytes(bytes, uint64_t(job.use) * 2 + uint64_t(t.srgb));
                 if (auto cached = loadCooked(keys[i])) {
@@ -454,11 +460,7 @@ static StaticScene loadScene(const fs::path& path,TextureProgress progress,SkinB
     Loader loader;
     loader.root.source = source;
     if (!source) loader.root.root = fs::absolute(path).parent_path();
-    std::vector<uint8_t> bytes;
-    if (source) {
-        const auto data = source->read();
-        bytes.assign(data.begin(), data.end());
-    } else bytes = readFile(path);
+    const auto bytes = source ? source->read() : assetFile(path);
     cgltf_options options{};
     options.file.user_data = &loader.root;
     options.file.read = readBuffer;
@@ -546,7 +548,7 @@ void assets::registerScenes(AssetManager& manager) {
         result.srgb = true;
         result.name = src.name();
         const auto data = src.read();
-        decodePixels({data.begin(), data.end()}, result);
+        decodePixels(byteView(data), result);
         const auto size = sizeof(result) + result.rgba.capacity();
         return Decoded<Texture>{std::move(result), size};
     });

@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <iostream>
+#include <future>
 #include <stdexcept>
 #include <thread>
 
@@ -44,7 +45,10 @@ int main() try {
         AssetManager manager({.root = loose, .pack = output});
         manager.loader<Recipe>([&](const AssetSource& src) {
             ++decoded;
-            const auto data = src.read(src.read());
+            const auto dependency = src.read();
+            auto extra = std::async(std::launch::async, [&] { return src.read(dependency); });
+            const auto data = src.read(dependency);
+            check(data == extra.get(), "Parallel reads disagreed");
             if (data == "broken") throw std::runtime_error("bad input");
             return Decoded<Recipe>{{data}, data.size()};
         });
