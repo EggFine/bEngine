@@ -232,13 +232,16 @@ struct Renderer::Impl {
     }
     void adoptScene(std::unique_ptr<vulkan::PartStore> next){
         store=std::move(next);
+        cpuDraws={};
         for(auto* c:{&nearCasters,&middleCasters,&distantCasters})*c={c->mask};
     }
     // A chunk came. The rolling maps under way take it in at the end, so where
     // it replaced one that is gone neither is missing. A chunk that left stays
     // in them until the next ones, within a second.
     void sceneChanged(uint32_t added){
-        for(auto* c:{&nearCasters,&middleCasters,&distantCasters})c->added.push_back(added);
+        // Single-map shadows never run chooseCasters to drain these lists.
+        if(materials->nearRadius>0)
+            for(auto* c:{&nearCasters,&middleCasters,&distantCasters})c->added.push_back(added);
         sunStale=true;
     }
     void checkMaterials(std::span<const DrawRange> parts) const{
@@ -350,12 +353,21 @@ struct Renderer::Impl {
     // GPU-driven frames free the CPU path's buffers once it has been idle for
     // a while, so a few frames recorded on the CPU leave no memory behind.
     // This frame's buffer is free: its earlier frame has finished.
+    struct Draw { size_t part; uint32_t count, first; float distance; uint8_t level; };
+    struct Run { vk::Pipeline pipeline; size_t first, count; };
+    struct CpuDraws {
+        std::vector<Draw> opaque,early,coverage,transparent;
+        std::vector<Run> runs;
+    } cpuDraws;
     static constexpr uint64_t IdleFrames=120;
     void releaseCpuCommands(){
         if(!indirect[current]||frameCount<indirectUsed[current]+IdleFrames)return;
         indirect[current].reset();
         indirectSizes[current]=0;
-        if(std::ranges::none_of(indirect,[](const auto& b){return bool(b);}))std::vector<Culling::Command>().swap(commands);
+        if(std::ranges::none_of(indirect,[](const auto& b){return bool(b);})) {
+            std::vector<Culling::Command>().swap(commands);
+            cpuDraws={};
+        }
     }
     bool overflowed{};
     size_t add(uint32_t count,uint32_t first,size_t part){
@@ -410,11 +422,13 @@ struct Renderer::Impl {
                                      vk::DeviceSize(o)*16,out.capacity,Stride);
         ++calls;
     }
-    void cullOutputs(vk::CommandBuffer cmd,std::initializer_list<uint32_t> list,vulkan::Occlusion::Mode mode,const glm::mat4& m){
-        std::vector<vulkan::Occlusion::Drawn> lists;
+    template<size_t N>
+    void cullOutputs(vk::CommandBuffer cmd,const uint32_t (&list)[N],vulkan::Occlusion::Mode mode,const glm::mat4& m){
+        std::array<vulkan::Occlusion::Drawn,N> lists;
+        size_t count=0;
         for(const auto o:list)
-            if(o!=~0u&&plan.outputs[o].capacity)lists.push_back({plan.outputs[o].region,o});
-        occlusion->cullDrawn(cmd,current,lists,mode,m);
+            if(o!=~0u&&plan.outputs[o].capacity)lists[count++]={plan.outputs[o].region,o};
+        occlusion->cullDrawn(cmd,current,std::span(lists).first(count),mode,m);
     }
     void mark(vk::CommandBuffer cmd,uint32_t slot){
         drawMarks[current][slot]=draws;triangleMarks[current][slot]=triangles;
@@ -796,8 +810,9 @@ struct Renderer::Impl {
         beginShadow(cmd,*pipeline->shadow,map.view(),dim,true,materials->lightMatrix,view.surfaceParams,glm::vec4(view.eye,view.seconds));
         if(driven)drawOutput(cmd,moving?outs.movingAll:outs.sunAll);
         else{
-            for (size_t i=0;i<store->slots();++i)
-                if(store->live(i)&&sunCaster(i,view,moving))addCaster(i,SceneLimits);
+            store->eachLive([&](size_t i){
+                if(sunCaster(i,view,moving))addCaster(i,SceneLimits);
+            });
             flush(cmd);
         }
         cmd.endRendering();
@@ -925,21 +940,20 @@ struct Renderer::Impl {
             reflected.lodPixelError*=2;
             reflected.cameraCut=true;
             mirrorDraws.clear();
-            for(size_t k=0;k<store->slots();++k){
-                if(!store->live(k))continue;
+            store->eachLive([&](size_t k){
                 const auto& p=store->part(k);
-                if(p.variant && !(p.variant&view.variant))continue;
-                if(!(materialOf(p)&vulkan::PartStore::Reflectable)||p.center.y+p.radius<y-.05f)continue;
+                if(p.variant && !(p.variant&view.variant))return;
+                if(!(materialOf(p)&vulkan::PartStore::Reflectable)||p.center.y+p.radius<y-.05f)return;
                 if(p.drawDistance>0){
-                    if(!visible.visible(p,eye))continue;
+                    if(!visible.visible(p,eye))return;
                     const float limit=std::min(95.f,p.radius*190.f)+p.radius;
                     const auto d=p.center-eye;
-                    if(glm::dot(d,d)>limit*limit)continue;
+                    if(glm::dot(d,d)>limit*limit)return;
                 }
                 const auto level=std::max<uint8_t>(chooseLod(p,reflected,int(height),0),p.lods[1].indexCount?2:p.lods[0].indexCount?1:0);
                 const auto d=p.center-eye;
                 mirrorDraws.push_back({glm::dot(d,d),k,level});
-            }
+            });
             // Nearest first, so depth testing rejects hidden pixels early.
             std::ranges::sort(mirrorDraws,{},&MirrorDraw::distance);
             layerPlan[i].first=commands.size();
@@ -1314,7 +1328,6 @@ struct Renderer::Impl {
         push.screen.w = view.wireframe && pipeline->lines ? 1.0f : 0.0f;
         if(!driven)lodStats={};
         const Visibility frustum(view.viewProjection);
-        struct Draw { size_t part; uint32_t count, first; float distance; uint8_t level; };
         // One LOD decision per part and frame: its hysteresis lives in levels.
         // Use output height even with DLSS. The static shadow map and BLAS
         // keep LOD0 so camera movement never invalidates their geometry.
@@ -1334,13 +1347,17 @@ struct Renderer::Impl {
             return wire ? *pipeline->lines : mode==AlphaMode::Blend ? *pipeline->transparent :
                 mode==AlphaMode::Coverage ? *pipeline->coverage : *pipeline->solid;
         };
-        std::vector<Draw> opaque,early,coverage,transparent;
+        auto& [opaque,early,coverage,transparent,runs]=cpuDraws;
+        opaque.clear();
+        early.clear();
+        coverage.clear();
+        transparent.clear();
+        runs.clear();
         if(!driven){
-            for (size_t i=0;i<store->slots();++i) {
-                if(!store->live(i))continue;
+            store->eachLive([&](size_t i){
                 const auto& part=store->part(i);
-                if(part.variant && !(part.variant&view.variant))continue;
-                if(part.drawDistance>0 && !frustum.visible(part,view.eye))continue;
+                if(part.variant && !(part.variant&view.variant))return;
+                if(part.drawDistance>0 && !frustum.visible(part,view.eye))return;
                 const auto flags=materials?materialOf(part):0u;
                 const auto mode=AlphaMode(flags&vulkan::PartStore::AlphaBits);
                 const auto d=choose(i);
@@ -1350,7 +1367,7 @@ struct Renderer::Impl {
                     opaque.push_back(d);
                     if (prepass && (flags&vulkan::PartStore::Prepass)) early.push_back(d);
                 }
-            }
+            });
             const auto farthest=[](const Draw& a,const Draw& b){return a.distance>b.distance||(a.distance==b.distance&&a.part>b.part);};
             std::ranges::sort(coverage,farthest);
             std::ranges::sort(transparent,farthest);
@@ -1358,8 +1375,6 @@ struct Renderer::Impl {
         }
         // Material scenes write every command first: the prepass, its second
         // phase when culling, then the main pass in runs that share a pipeline.
-        struct Run { vk::Pipeline pipeline; size_t first, count; };
-        std::vector<Run> runs;
         const size_t firstPhase=commands.size();
         if (prepass&&!driven) for (const auto& d : early) addPart(d.part,d.level,occlude);
         const size_t secondPhase=commands.size();

@@ -98,6 +98,15 @@ public:
     [[nodiscard]] size_t slots() const { return live_.size(); }
     [[nodiscard]] size_t baseParts() const { return base_; }
     [[nodiscard]] bool live(size_t slot) const { return live_[slot]!=0; }
+    // Skip reserved and retired ranges. A fading segment can outlive its
+    // CPU-visible slots, so the per-slot live test is still required.
+    template<class Visit> void eachLive(Visit visit) const {
+        for (auto id:order_) {
+            const auto& s=segments_[id];
+            for (size_t i=s.first;i<size_t(s.first)+s.count;++i)
+                if (live(i)) visit(i);
+        }
+    }
     [[nodiscard]] const DrawRange& part(size_t slot) const { return parts_[slot]; }
     [[nodiscard]] uint8_t& level(size_t slot) { return levels_[slot]; }
     [[nodiscard]] uint32_t lodBase() const { return lodBase_; }

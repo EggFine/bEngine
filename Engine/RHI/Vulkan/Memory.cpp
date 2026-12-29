@@ -244,10 +244,10 @@ void DeviceTable::reserve(vk::DeviceSize bytes) {
 
 void DeviceTable::write(vk::DeviceSize offset, const void* data, vk::DeviceSize bytes) {
     if (!bytes) return;
-    if (offset+bytes>size_) throw std::out_of_range("Device table write outside allocation");
+    if (offset>size_ || bytes>size_-offset) throw std::out_of_range("Device table write outside allocation");
     const auto from=vk::DeviceSize(bytes_.size());
-    bytes_.resize(bytes_.size()+size_t(bytes));
-    std::memcpy(bytes_.data()+from,data,size_t(bytes));
+    const auto* source=static_cast<const std::byte*>(data);
+    bytes_.insert(bytes_.end(),source,source+size_t(bytes));
     // Consecutive slots written in order become one copy.
     if (!ops_.empty()) {
         auto& last=ops_.back();
@@ -258,7 +258,7 @@ void DeviceTable::write(vk::DeviceSize offset, const void* data, vk::DeviceSize 
 
 void DeviceTable::fill(vk::DeviceSize offset, vk::DeviceSize bytes, uint32_t value) {
     if (!bytes) return;
-    if (offset%4 || bytes%4 || offset+bytes>size_) throw std::out_of_range("Device table fill outside allocation");
+    if (offset%4 || bytes%4 || offset>size_ || bytes>size_-offset) throw std::out_of_range("Device table fill outside allocation");
     if (!ops_.empty()) {
         auto& last=ops_.back();
         if (last.fill && last.value==value && last.offset+last.bytes==offset) { last.bytes+=bytes; return; }
@@ -268,7 +268,7 @@ void DeviceTable::fill(vk::DeviceSize offset, vk::DeviceSize bytes, uint32_t val
 
 void DeviceTable::uploadNow(vk::DeviceSize offset, const void* data, vk::DeviceSize bytes) {
     if (!bytes) return;
-    if (offset+bytes>size_) throw std::out_of_range("Device table upload outside allocation");
+    if (offset>size_ || bytes>size_-offset) throw std::out_of_range("Device table upload outside allocation");
     Buffer staging(ctx_,bytes,vk::BufferUsageFlagBits::eTransferSrc,Access::Upload);
     staging.write(data,size_t(bytes));
     upload(ctx_,[&](vk::CommandBuffer cmd) {

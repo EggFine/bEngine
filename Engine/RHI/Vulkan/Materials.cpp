@@ -634,7 +634,8 @@ void Materials::update(uint32_t frame,const SceneView& view,const TemporalFrame&
         const size_t actors=view.actorPoses.size()/J;
         if(view.actorPoses.size()%J||actors>SceneView::MaxActors)throw std::invalid_argument("Actor palettes must be whole and at most MaxActors");
         const bool history=!temporal.reset&&view.previousActorPoses.size()==view.actorPoses.size();
-        std::vector<glm::mat4> packed(2*J*actors);
+        auto& packed=actorUpload;
+        packed.resize(2*J*actors);
         for(size_t a=0;a<actors;++a){
             std::copy_n(view.actorPoses.begin()+std::ptrdiff_t(a*J),J,packed.begin()+std::ptrdiff_t(2*a*J));
             const auto& prior=history?view.previousActorPoses:view.actorPoses;

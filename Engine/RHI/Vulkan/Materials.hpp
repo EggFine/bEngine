@@ -120,6 +120,7 @@ private:
     std::vector<Retired> retired_;
 public:
     std::array<std::unique_ptr<Buffer>,FramesInFlight> skyBuffers,actorBuffers;
+    std::vector<glm::mat4> actorUpload;
     vk::UniqueDescriptorSetLayout skyLayout;
     vk::UniqueDescriptorPool skyPool;
     std::vector<vk::DescriptorSet> skySets;

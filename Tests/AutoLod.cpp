@@ -114,6 +114,7 @@ void gpu(StaticScene& scene,const fs::path& bin,bool probeAsset) {
     {
         Window window("LOD validation",probeAsset?Extent{1920,1080}:Extent{960,540},WindowApi::Vulkan);
         RendererOptions options{bin/"Shaders",bin/"Assets"/"Lighting.png","",true};
+        if(!probeAsset)options.streamedParts=1024;
         Renderer r(window,*log,val,options,m);
         // GPU culling reports its counts when the frame slot is reused.
         // Hold the view through both in-flight frames and their readback.
@@ -157,7 +158,26 @@ void gpu(StaticScene& scene,const fs::path& bin,bool probeAsset) {
                 expect(stats.draws[expected]==1 && stats.submittedTriangles==count/3,"Wrong GPU range");
             }
             expect(std::all_of(used.begin(),used.end(),[](bool hit){return hit;}),"Untested LOD level");
-            if(!step)r.reloadScene(m);
+            if(!step) {
+                // Leave a hole between the base scene and a live chunk. The
+                // CPU fallback must skip both unused capacity and fading slots.
+                auto a=r.addChunk(m.parts);
+                auto b=r.addChunk(m.parts);
+                auto v=camera(2);
+                v.gpuDriven=false;
+                v.cameraCut=true;
+                expect(measure(v).draws[0]==3,"Missing streamed parts");
+                r.removeChunk(a,true);
+                expect(measure(v).draws[0]==2,"Removed part still visible");
+                a=r.addChunk(m.parts);
+                r.removeChunk(b);
+                expect(measure(v).draws[0]==2,"Live part lost after removal");
+                v.gpuDriven=true;
+                expect(measure(v).draws[0]==2,"Different CPU and GPU slot order");
+                r.removeChunk(a);
+                expect(measure(v).draws[0]==1 && !r.streamedParts(),"Stale draw after unload");
+                r.reloadScene(m);
+            }
         }
     }
     expect(!val.errors&&!val.warnings,"Vulkan validation");

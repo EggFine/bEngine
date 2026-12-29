@@ -2,6 +2,7 @@
 #include "Core/Log.hpp"
 #include "Platform/Window.hpp"
 #include "Renderer/Renderer.hpp"
+#include "RHI/Vulkan/Textures.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -104,7 +105,25 @@ void testCodec() {
         const float reported = cookTexture(c.t, c.use);
         seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         pixels += double(c.t.width) * c.t.height;
-        const double measured = psnr(source, texturePixels(c.t), c.use == TextureUse::Normal ? 2 : 4);
+        const auto pixels0 = texturePixels(c.t);
+        const double measured = psnr(source, pixels0, c.use == TextureUse::Normal ? 2 : 4);
+        c.t.name = c.name;
+        c.t.nearest = true;
+        c.t.u = Wrap::Clamp;
+        c.t.v = Wrap::Mirror;
+        const auto fallback = vulkan::decoded(c.t);
+        check(fallback.format == TextureFormat::RGBA8 && fallback.levels.empty() &&
+              fallback.width == c.t.width && fallback.height == c.t.height &&
+              fallback.u == c.t.u && fallback.v == c.t.v && fallback.nearest &&
+              fallback.name == c.name && fallback.srgb == c.t.srgb, "Fallback sampling and size");
+        auto expected = pixels0;
+        if (c.use == TextureUse::Normal) {
+            for (size_t i = 0; i < expected.size(); i += 4) {
+                const float x = expected[i] / 127.5f - 1, y = expected[i + 1] / 127.5f - 1;
+                expected[i + 2] = uint8_t(std::lround((std::sqrt(std::max(0.f, 1 - x*x - y*y)) + 1) * 127.5f));
+            }
+        }
+        check(fallback.rgba == expected, "Software texture fallback pixels");
         check(measured >= c.floor, c.name, measured);
         check(std::abs(measured - reported) < .05, "reported PSNR matches decoding", reported);
     }

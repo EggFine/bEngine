@@ -117,10 +117,16 @@ bool sampleable(const Context& ctx, const Texture& t) {
 }
 
 Texture decoded(const Texture& t) {
-    auto copy=t;
+    Texture copy;
+    copy.width=t.width;
+    copy.height=t.height;
+    copy.srgb=t.srgb;
+    copy.u=t.u;
+    copy.v=t.v;
+    copy.nearest=t.nearest;
+    copy.name=t.name;
+    copy.cooked=t.cooked;
     copy.rgba=texturePixels(t,0);
-    copy.levels.clear();
-    copy.format=TextureFormat::RGBA8;
     if (t.format==TextureFormat::BC5)
         for (size_t i=0;i<copy.rgba.size();i+=4) {
             const float x=copy.rgba[i]/127.5f-1, y=copy.rgba[i+1]/127.5f-1;
