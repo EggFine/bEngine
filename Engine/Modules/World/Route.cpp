@@ -118,10 +118,10 @@ constexpr int32_t Straying[LinkKindCount] = {500, 300, 300};
 // A straight run from a to b can replace the lattice path between them when
 // it climbs within the grade limit, the ground under it stays near a straight
 // slope, and it meets water only where the path did.
-bool straight(Generator& g, LinkKind kind, const LinkPoint& a, const LinkPoint& b, bool wetPath, uint64_t keyA, uint64_t keyB) {
+bool straight(Generator& g, LinkKind kind, const LinkPoint& a, const LinkPoint& b,
+              Ground ga, Ground gb, bool wetPath, uint64_t keyA, uint64_t keyB) {
     const int64_t dx = b.gx - a.gx, dz = b.gz - a.gz;
     const int64_t run = std::max<int64_t>(1, int64_t(isqrt(uint64_t(dx * dx + dz * dz))));
-    const Ground ga = ground(g, a.gx, a.gz), gb = ground(g, b.gx, b.gz);
     if (int64_t(std::abs(gb.height - ga.height)) * 1000 > int64_t(MaxGrade[int(kind)]) * run * 10) return false;
     for (int64_t t = 250; t < run; t += 250) {
         const int64_t x = a.gx + dx * t / run, z = a.gz + dz * t / run;
@@ -139,17 +139,18 @@ std::vector<LinkPoint> smooth(Generator& g, LinkKind kind, std::vector<LinkPoint
     if (path.size() < 3) return path;
     // Pull the string: from each kept point, the furthest lattice point that a
     // straight run can reach.
-    std::vector<bool> wet(path.size());
-    for (size_t i = 0; i < path.size(); ++i) wet[i] = ground(g, path[i].gx, path[i].gz).water;
+    std::vector<Ground> samples;
+    samples.reserve(path.size());
+    for (const auto& p : path) samples.push_back(ground(g, p.gx, p.gz));
     std::vector<LinkPoint> kept{path.front()};
     for (size_t i = 0; i + 1 < path.size();) {
         size_t best = i + 1;
-        bool wetPath = wet[i] || wet[i + 1];
+        bool wetPath = samples[i].water || samples[i + 1].water;
         // Look a little past the first failure: a run blocked by one bump can
         // succeed further on.
         for (size_t j = i + 2, misses = 0; j < path.size() && misses < 4; ++j) {
-            wetPath = wetPath || wet[j];
-            if (straight(g, kind, path[i], path[j], wetPath, keyA, keyB)) best = j, misses = 0;
+            wetPath = wetPath || samples[j].water;
+            if (straight(g, kind, path[i], path[j], samples[i], samples[j], wetPath, keyA, keyB)) best = j, misses = 0;
             else ++misses;
         }
         kept.push_back(path[best]);

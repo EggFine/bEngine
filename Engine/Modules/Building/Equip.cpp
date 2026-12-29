@@ -1,5 +1,5 @@
 #include "Modules/Building/Plan.hpp"
-#include "Modules/Building/Space.hpp"
+#include "Modules/Building/RoomLayout.hpp"
 
 #include <algorithm>
 
@@ -16,6 +16,7 @@ struct Outfitter {
     const int32_t room;
     det::Rng rng;
     Items placed{};
+    RoomLayout layout{f, room, shafts};
     const Rect clear = clearBox(f.rooms[size_t(room)]);
     bool ajar = true; // Leaves a way past the doors as they stand open, or only once they are shut.
 
@@ -24,8 +25,8 @@ struct Outfitter {
         placed.push_back(item);
         return true;
     }
-    bool open() const { return passable(f, room, placed, shafts, ajar); }
-    bool stand(FurnitureType t) { return place(f, rng, room, t, placed, shafts, ajar); }
+    bool open() { return layout.passable(placed, ajar); }
+    bool stand(FurnitureType t) { return layout.place(rng, t, placed, ajar); }
 
     // A box `u`, `v` from the clear box's corner, `long_` along the rows and
     // `deep` across; rows run along x or along y.
@@ -61,7 +62,7 @@ struct Outfitter {
         }
     }
 
-    void middle(FurnitureType t) { placeFree(f, room, t, placed, shafts, ajar); }
+    void middle(FurnitureType t) { layout.placeFree(t, placed, ajar); }
 
     // Side by side along one wall, up to `most`. Returns how many stand.
     int32_t row(FurnitureType t, Side wall, int32_t most) {

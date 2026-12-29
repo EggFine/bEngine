@@ -4,13 +4,6 @@
 
 namespace be::world::mesh {
 
-uint32_t Assembler::shared(Surface s, bool solid, uint64_t key, const Vertex& v) {
-    Group& g = group(s, solid);
-    const auto [it, added] = g.known.try_emplace(key, uint32_t(g.vertices.size()));
-    if (added) g.vertices.push_back(v);
-    return it->second;
-}
-
 uint32_t Assembler::loose(Surface s, bool solid, const Vertex& v) {
     Group& g = group(s, solid);
     g.vertices.push_back(v);
@@ -46,6 +39,16 @@ void Assembler::face(Surface s, bool solid, std::span<const glm::vec3> corners) 
 }
 
 void Assembler::finish(TileMesh& out) const {
+    size_t vertices = 0, indices = 0, ranges = 0;
+    for (const auto& g : groups_) {
+        if (g.indices.empty()) continue;
+        vertices += g.vertices.size();
+        indices += g.indices.size();
+        ++ranges;
+    }
+    out.vertices.reserve(out.vertices.size() + vertices);
+    out.indices.reserve(out.indices.size() + indices);
+    out.ranges.reserve(out.ranges.size() + ranges);
     out.minimum = glm::vec3(1e30f), out.maximum = glm::vec3(-1e30f);
     for (size_t k = 0; k < groups_.size(); ++k) {
         const Group& g = groups_[k];

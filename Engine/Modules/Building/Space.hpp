@@ -41,7 +41,8 @@ bool hungFromStart(const Floor&, int32_t door, int32_t room);
 bool standsBefore(const Floor&, int32_t door, int32_t other, int32_t room);
 // A window's span across the thickness of its wall.
 Rect windowBand(const Floor&, const Window&);
-// True when `item` fits its room beside `others` (the room's other furniture):
+// The span may include the item itself. Other items with identical
+// geometry still collide. Check that the item fits its room:
 // inside the clear box with its strip, off door zones, shafts, columns and
 // other items and their strips, and not tall in front of a window.
 bool fits(const Floor&, const Furniture& item, std::span<const Furniture> others, std::span<const Rect> shafts);

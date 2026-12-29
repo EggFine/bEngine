@@ -1,5 +1,5 @@
 #include "Modules/Building/Plan.hpp"
-#include "Modules/Building/Space.hpp"
+#include "Modules/Building/RoomLayout.hpp"
 
 #include <algorithm>
 #include <array>
@@ -104,8 +104,7 @@ Furniture against(int32_t room, FurnitureType type, Rect c, Side s, int32_t alon
 
 // Tries every wall of the room in a random order, corners first, and keeps the
 // first spot that fits and leaves the room passable.
-bool place(Floor& f, det::Rng& rng, int32_t room, FurnitureType type, std::vector<Furniture>& placed,
-           std::span<const Rect> shafts, bool ajar) {
+bool RoomLayout::place(det::Rng& rng, FurnitureType type, std::vector<Furniture>& placed, bool ajar) {
     const Rect c = clearBox(f.rooms[size_t(room)]);
     std::array<Side, 4> sides{Side::Front, Side::Right, Side::Back, Side::Left};
     for (size_t i = sides.size(); i > 1; --i) std::swap(sides[i - 1], sides[rng.below(uint32_t(i))]);
@@ -135,14 +134,14 @@ bool place(Floor& f, det::Rng& rng, int32_t room, FurnitureType type, std::vecto
             Furniture item = against(room, type, c, s, along);
             if (!fits(f, item, placed, shafts)) continue;
             placed.push_back(item);
-            if (passable(f, room, placed, shafts, ajar)) return true;
+            if (passable(placed, ajar)) return true;
             placed.pop_back();
         }
     }
     return false;
 }
 
-bool placeFree(Floor& f, int32_t room, FurnitureType type, std::vector<Furniture>& placed, std::span<const Rect> shafts, bool ajar) {
+bool RoomLayout::placeFree(FurnitureType type, std::vector<Furniture>& placed, bool ajar) {
     const Rect c = clearBox(f.rooms[size_t(room)]);
     const FurnitureSpec s = spec(type);
     for (const bool alongX : {c.width() >= c.depth(), c.width() < c.depth()}) {
@@ -153,7 +152,7 @@ bool placeFree(Floor& f, int32_t room, FurnitureType type, std::vector<Furniture
             const Furniture item{type, room, {x, y, x + w, y + d}, alongX ? (far ? Side::Back : Side::Front) : (far ? Side::Right : Side::Left)};
             if (!fits(f, item, placed, shafts)) continue;
             placed.push_back(item);
-            if (passable(f, room, placed, shafts, ajar)) return true;
+            if (passable(placed, ajar)) return true;
             placed.pop_back();
         }
     }
@@ -167,6 +166,7 @@ int32_t arrange(Floor& f, int32_t r, uint64_t seed, std::span<const Rect> shafts
     // A first piece can stand where it leaves no room for a second one a
     // small room also needs, so later attempts place them the other way round.
     // The last ones only leave a way once the doors are shut.
+    RoomLayout layout(f, r, shafts);
     int32_t bestMissing = INT32_MAX;
     const Rect box = f.rooms[size_t(r)].box;
     const bool roomy = std::min(box.width(), box.depth()) >= 3000;
@@ -182,9 +182,9 @@ int32_t arrange(Floor& f, int32_t r, uint64_t seed, std::span<const Rect> shafts
             if (!rng.chance(w.chance, 8)) continue;
             // Many a table stands in the middle of the floor, with people all round it.
             const bool free = roomy && w.type == FurnitureType::Table && f.rooms[size_t(r)].type != RoomType::Kitchen && rng.chance(5, 8);
-            const bool ok = (free && placeFree(f, r, w.type, placed, shafts, ajar)) ||
-                            place(f, rng, r, w.type, placed, shafts, ajar) ||
-                            (w.fallback != w.type && place(f, rng, r, w.fallback, placed, shafts, ajar));
+            const bool ok = (free && layout.placeFree(w.type, placed, ajar)) ||
+                            layout.place(rng, w.type, placed, ajar) ||
+                            (w.fallback != w.type && layout.place(rng, w.fallback, placed, ajar));
             missing += !ok && w.chance == 8;
         }
         if (missing < bestMissing) bestMissing = missing, best = std::move(placed);

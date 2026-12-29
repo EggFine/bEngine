@@ -67,10 +67,6 @@ void furnish(Floor&, std::span<const Rect> shafts, std::span<const Household> ho
 // hall. Runs after doors and windows and before furniture.
 void renovate(Floor&, std::span<Household> households);
 
-// Stands an item against a wall of the room where it fits and leaves the room passable, with `ajar` past open doors too.
-bool place(Floor&, det::Rng&, int32_t room, FurnitureType, std::vector<Furniture>& placed, std::span<const Rect> shafts, bool ajar = false);
-// The same in the middle of the floor.
-bool placeFree(Floor&, int32_t room, FurnitureType, std::vector<Furniture>& placed, std::span<const Rect> shafts, bool ajar = false);
 // Rows of desks, or a table, stools and shelves by the use of each room of a
 // framed building: `furnish` for rooms people work in, shared ones too.
 void equip(Floor&, std::span<const Rect> shafts, std::span<const Household> households, uint64_t seed);

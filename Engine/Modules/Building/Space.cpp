@@ -1,4 +1,4 @@
-#include "Modules/Building/Space.hpp"
+#include "Modules/Building/RoomLayout.hpp"
 
 #include <algorithm>
 
@@ -135,8 +135,10 @@ bool fits(const Floor& f, const Furniture& item, std::span<const Furniture> othe
         if (meets(item.box, s) || meets(strip, s)) return false;
     for (const Rect& c : f.columns)
         if (meets(item.box, c) || meets(strip, c)) return false;
-    for (const Furniture& o : others)
+    for (const Furniture& o : others) {
+        if (&o == &item) continue;
         if (meets(item.box, o.box) || meets(strip, o.box) || meets(item.box, accessStrip(o))) return false;
+    }
     // A knocked-out wall leaves an open span, not a doorway: nothing stands
     // against it, but the passage check alone decides whether people get through.
     for (const Door& d : f.doors) {
@@ -152,30 +154,35 @@ bool fits(const Floor& f, const Furniture& item, std::span<const Furniture> othe
 }
 
 bool passable(const Floor& f, int32_t room, std::span<const Furniture> items, std::span<const Rect> shafts, bool ajar) {
-    // A 100 mm raster over the room and a margin past its walls, where door
-    // openings let a person stand in the doorway.
-    const Room& r = f.rooms[size_t(room)];
-    const Rect area = grow(r.box, Passage / 2);
-    const int32_t nx = area.width() / Grid, ny = area.depth() / Grid;
-    std::vector<uint8_t> free(size_t(nx * ny), 0);
-    // Everything here lies on the grid, so cells are either inside a box or out of it.
-    // Should anything stray off it, free space rounds inwards and obstacles outwards.
-    auto mark = [&](Rect box, uint8_t value) {
-        const Rect c = intersect(box, area);
-        if (c.empty()) return;
-        const int32_t out = value ? 0 : Grid - 1, in = value ? Grid - 1 : 0;
-        for (int32_t y = (c.y0 - area.y0 + in) / Grid; y < (c.y1 - area.y0 + out) / Grid; ++y)
-            for (int32_t x = (c.x0 - area.x0 + in) / Grid; x < (c.x1 - area.x0 + out) / Grid; ++x)
-                free[size_t(y * nx + x)] = value;
-    };
-    mark(clearBox(r), 1);
-    // A doorway is reached when a person stands anywhere in it, so a wide
-    // opening counts however furniture crowds one end of it.
-    std::vector<Opening> doorways;
+    return RoomLayout(f, room, shafts).passable(items, ajar);
+}
+
+// Round free space inwards and obstacles outwards on the 100 mm raster.
+void RoomLayout::mark(Rect box, uint8_t value) {
+    const Rect c = intersect(box, area);
+    if (c.empty()) return;
+    const int32_t out = value ? 0 : Grid - 1, in = value ? Grid - 1 : 0;
+    const auto left = (c.x0 - area.x0 + in) / Grid, right = (c.x1 - area.x0 + out) / Grid;
+    for (int32_t y = (c.y0 - area.y0 + in) / Grid; y < (c.y1 - area.y0 + out) / Grid; ++y)
+        for (int32_t x = left; x < right; ++x) cells[size_t(y * nx + x)] = value;
+}
+
+void RoomLayout::prepare(bool ajar) {
+    cells.assign(size_t(nx * ny), 0);
+    mark(clearBox(f.rooms[size_t(room)]), 1);
+    // Store all doorway spans together. A wide opening is reached if any
+    // lattice point within its span fits a person.
+    points.clear();
+    doorEnds.clear();
     for (const Door& d : f.doors) {
         if (d.from != room && d.to != room) continue;
-        doorways.push_back(opening(f, d, room));
-        mark(band(doorways.back(), -Passage / 2, Passage / 2), 1);
+        const auto o = opening(f, d, room);
+        mark(band(o, -Passage / 2, Passage / 2), 1);
+        for (int32_t t = (o.from + Passage / 2 + Grid - 1) / Grid * Grid; t <= o.to - Passage / 2; t += Grid) {
+            const auto x = o.vertical ? o.line : t, y = o.vertical ? t : o.line;
+            points.emplace_back((x - area.x0) / Grid, (y - area.y0) / Grid);
+        }
+        doorEnds.push_back(points.size());
     }
     // A door too narrow to lose anything keeps its width, and one in the middle
     // of its wall may hang from either side, as the building is turned to its
@@ -191,16 +198,28 @@ bool passable(const Floor& f, int32_t room, std::span<const Furniture> items, st
         mark(standing(f, d, room, start, 0, Grid), 0);
         if (2 * d.offset + d.width == f.walls[size_t(d.wall)].length()) mark(standing(f, d, room, !start, 0, Grid), 0);
     }
-    for (const Furniture& item : items) mark(item.box, 0);
     for (const Rect& s : shafts) mark(s, 0);
     for (const Rect& c : f.columns) mark(c, 0);
+    base.swap(cells);
+    prepared = ajar;
+}
 
-    // Lattice points on the grid are walkable when the 600 mm square around them is free.
-    std::vector<int32_t> sum(size_t((nx + 1) * (ny + 1)), 0);
-    for (int32_t y = 0; y < ny; ++y)
-        for (int32_t x = 0; x < nx; ++x)
-            sum[size_t((y + 1) * (nx + 1) + x + 1)] = free[size_t(y * nx + x)] + sum[size_t(y * (nx + 1) + x + 1)] +
-                                                      sum[size_t((y + 1) * (nx + 1) + x)] - sum[size_t(y * (nx + 1) + x)];
+bool RoomLayout::passable(std::span<const Furniture> items, bool ajar) {
+    if (prepared != ajar) prepare(ajar);
+    if (doorEnds.empty()) return true;
+    cells = base;
+    for (const Furniture& item : items) mark(item.box, 0);
+
+    // The top row and left column stay zero between trials.
+    const auto stride = nx + 1;
+    sum.resize(size_t(stride * (ny + 1)));
+    for (int32_t y = 0; y < ny; ++y) {
+        int32_t row = 0;
+        for (int32_t x = 0; x < nx; ++x) {
+            row += cells[size_t(y * nx + x)];
+            sum[size_t((y + 1) * stride + x + 1)] = row + sum[size_t(y * stride + x + 1)];
+        }
+    }
     const int32_t half = Passage / 2 / Grid;
     auto walkable = [&](int32_t px, int32_t py) { // Lattice indices.
         if (px - half < 0 || py - half < 0 || px + half > nx || py + half > ny) return false;
@@ -209,42 +228,36 @@ bool passable(const Floor& f, int32_t room, std::span<const Furniture> items, st
                           at(px - half, py - half);
         return n == 4 * half * half;
     };
-    std::vector<uint8_t> seen(size_t((nx + 1) * (ny + 1)), 0);
-    auto index = [&](int32_t x, int32_t y) { return std::pair{(x - area.x0) / Grid, (y - area.y0) / Grid}; };
-    if (doorways.empty()) return true;
-    // Lattice points in a doorway where a person's square fits inside its span.
-    auto points = [&](const Opening& o) {
-        std::vector<std::pair<int32_t, int32_t>> out;
-        for (int32_t t = (o.from + Passage / 2 + Grid - 1) / Grid * Grid; t <= o.to - Passage / 2; t += Grid)
-            out.push_back(index(o.vertical ? o.line : t, o.vertical ? t : o.line));
-        return out;
-    };
-    std::vector<std::pair<int32_t, int32_t>> open;
-    for (const auto [sx, sy] : points(doorways[0]))
-        if (walkable(sx, sy) && !seen[size_t(sy * (nx + 1) + sx)]) {
-            seen[size_t(sy * (nx + 1) + sx)] = 1;
-            open.push_back({sx, sy});
+    seen.assign(sum.size(), 0);
+    open.clear();
+    for (size_t i = 0; i < doorEnds.front(); ++i) {
+        const auto [sx, sy] = points[i];
+        if (walkable(sx, sy) && !seen[size_t(sy * stride + sx)]) {
+            seen[size_t(sy * stride + sx)] = 1;
+            open.emplace_back(sx, sy);
         }
+    }
     if (open.empty()) return false;
     while (!open.empty()) {
         const auto [x, y] = open.back();
         open.pop_back();
         const std::pair<int32_t, int32_t> next[] = {{x + 1, y}, {x - 1, y}, {x, y + 1}, {x, y - 1}};
-        for (const auto [a, b] : next) {
-            if (a < 0 || b < 0 || a > nx || b > ny || seen[size_t(b * (nx + 1) + a)] || !walkable(a, b)) continue;
-            seen[size_t(b * (nx + 1) + a)] = 1;
+        for (const auto& [a, b] : next) {
+            if (a < 0 || b < 0 || a > nx || b > ny || seen[size_t(b * stride + a)] || !walkable(a, b)) continue;
+            seen[size_t(b * stride + a)] = 1;
             open.push_back({a, b});
         }
     }
-    auto reached = [&](int32_t x, int32_t y) {
-        const auto [a, b] = index(x, y);
-        return a >= 0 && b >= 0 && a <= nx && b <= ny && seen[size_t(b * (nx + 1) + a)];
+    auto visited = [&](int32_t a, int32_t b) {
+        return a >= 0 && b >= 0 && a <= nx && b <= ny && seen[size_t(b * stride + a)];
     };
-    for (const Opening& o : doorways) {
+    for (size_t door = 1; door < doorEnds.size(); ++door) {
         bool in = false;
-        for (const auto [a, b] : points(o)) in = in || (a >= 0 && b >= 0 && a <= nx && b <= ny && seen[size_t(b * (nx + 1) + a)]);
+        for (size_t i = doorEnds[door - 1]; i < doorEnds[door] && !in; ++i)
+            in = visited(points[i].first, points[i].second);
         if (!in) return false;
     }
+    auto reached = [&](int32_t x, int32_t y) { return visited((x - area.x0) / Grid, (y - area.y0) / Grid); };
     // Each item is usable when a person can stand anywhere along the middle of its strip.
     for (const Furniture& item : items) {
         const Rect s = accessStrip(item);

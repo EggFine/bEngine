@@ -246,12 +246,10 @@ void checkFurniture(const Building& b, const Floor& f, Report& rep) {
     }
     for (size_t r = 0; r < f.rooms.size(); ++r) {
         const std::vector<Furniture>& items = byRoom[r];
-        for (size_t i = 0; i < items.size(); ++i) {
-            std::vector<Furniture> others = items;
-            others.erase(others.begin() + std::ptrdiff_t(i));
-            if (!fits(f, items[i], others, b.shafts))
+        for (const auto& item : items) {
+            if (!fits(f, item, items, b.shafts))
                 rep.add(Rule::Furniture, std::format("floor {} {} in room {} at ({},{}) does not fit", f.level,
-                                                     name(items[i].type), r, items[i].box.x0, items[i].box.y0));
+                                                     name(item.type), r, item.box.x0, item.box.y0));
         }
         if (!passable(f, int32_t(r), items, b.shafts))
             rep.add(Rule::Passage, std::format("floor {} {} {} is blocked", f.level, name(f.rooms[r].type), r));

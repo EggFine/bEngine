@@ -66,11 +66,14 @@ void piece(const Patch& p, Assembler& parts, const Polygon& ring, const Area* on
     const bool solid = s != Surface::Water;
     const uint64_t salt = on ? uint64_t(on - p.features.areas.data()) + 1 : 0;
     const auto vertex = [&](glm::dvec2 q) {
-        Vertex v = dressed(lifted(q, p.lie(on, q)), p.slope(q));
-        if (on && on->road) v.uv1 = {float(cross(q - on->origin, on->along)), float(on->start + glm::dot(q - on->origin, on->along))};
         // Shared between the pieces of one area, by position to the millimetre.
         const uint64_t key = (uint64_t(1) << 63) ^ (salt << 46) ^ (uint64_t(std::llround(q.x * 1000)) << 23) ^ uint64_t(std::llround(q.y * 1000));
-        return parts.shared(s, solid, key, v);
+        return parts.shared(s, solid, key, [&] {
+            Vertex v = dressed(lifted(q, p.lie(on, q)), p.slope(q));
+            if (on && on->road)
+                v.uv1 = {float(cross(q - on->origin, on->along)), float(on->start + glm::dot(q - on->origin, on->along))};
+            return v;
+        });
     };
     const uint32_t first = vertex(ring[0]);
     uint32_t last = vertex(ring[1]);
@@ -287,9 +290,12 @@ void lakes(const Patch& p, Assembler& parts) {
             const int32_t level = std::max({p.still[Patch::index(i, j)], p.still[Patch::index(i + 1, j)], p.still[Patch::index(i, j + 1)], p.still[Patch::index(i + 1, j + 1)]});
             if (level == INT32_MIN) continue;
             const auto corner = [&](int a, int b) {
-                glm::vec3 at = p.position(a, b);
-                at.y = float(level) / 100.0f;
-                return parts.shared(Surface::Water, false, (uint64_t(uint32_t(level)) << 32) | Patch::index(a, b), dressed(at, {0, 1, 0}));
+                const auto key = (uint64_t(uint32_t(level)) << 32) | Patch::index(a, b);
+                return parts.shared(Surface::Water, false, key, [&] {
+                    glm::vec3 at = p.position(a, b);
+                    at.y = float(level) / 100.0f;
+                    return dressed(at, {0, 1, 0});
+                });
             };
             const uint32_t sw = corner(i, j), se = corner(i + 1, j), ne = corner(i + 1, j + 1), nw = corner(i, j + 1);
             parts.triangle(Surface::Water, false, sw, se, ne);
@@ -327,7 +333,9 @@ TileMesh Mesher::build(Tile tile) {
             const Surface s = surfaces[size_t(j * Patch::Cells + i)];
             const auto& over = p.over[size_t(j * Patch::Cells + i)];
             if (over.empty()) {
-                const auto corner = [&](int a, int b) { return parts.shared(s, true, Patch::index(a, b), dressed(p.position(a, b), p.normal(a, b))); };
+                const auto corner = [&](int a, int b) {
+                    return parts.shared(s, true, Patch::index(a, b), [&] { return dressed(p.position(a, b), p.normal(a, b)); });
+                };
                 const uint32_t sw = corner(i, j), se = corner(i + 1, j), ne = corner(i + 1, j + 1), nw = corner(i, j + 1);
                 parts.triangle(s, true, sw, se, ne);
                 parts.triangle(s, true, sw, ne, nw);

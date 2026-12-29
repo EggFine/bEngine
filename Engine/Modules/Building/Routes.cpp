@@ -14,7 +14,18 @@ namespace {
 struct Graph {
     const Building& b;
     std::vector<std::vector<char>> seen;
-    std::vector<RoomRef> open;
+    std::vector<RoomRef> open, visited;
+    size_t upstairs = 0;
+
+    // Between completed traversals undo only the rooms reached since a mark.
+    void rollback(size_t mark) {
+        while (visited.size() > mark) {
+            const auto r = visited.back();
+            visited.pop_back();
+            seen[size_t(r.floor)][size_t(r.room)] = 0;
+            if (r.floor) --upstairs;
+        }
+    }
 
     explicit Graph(const Building& building) : b(building) {
         for (const Floor& f : b.floors) seen.emplace_back(f.rooms.size(), char(0));
@@ -29,6 +40,8 @@ struct Graph {
         if (!valid(r) || seen[size_t(r.floor)][size_t(r.room)]) return;
         seen[size_t(r.floor)][size_t(r.room)] = 1;
         open.push_back(r);
+        visited.push_back(r);
+        if (r.floor) ++upstairs;
     }
     template<class Step> void run(Step step) {
         while (!open.empty()) {
@@ -57,6 +70,7 @@ struct Graph {
 } // namespace
 
 void checkReach(const Building& b, Report& rep) {
+    Graph g(b);
     for (int32_t h = 0; h < int32_t(b.households.size()); ++h) {
         const Household& hh = b.households[size_t(h)];
         if (hh.floor < 0 || hh.floor >= int32_t(b.floors.size())) {
@@ -68,7 +82,7 @@ void checkReach(const Building& b, Report& rep) {
             rep.add(Rule::Reach, std::format("household {} has no entrance", h));
             continue;
         }
-        Graph g(b);
+        g.rollback(0);
         const Door& in = f.doors[size_t(hh.entrance)];
         const RoomRef start{hh.floor, in.to};
         const bool fromOutside = in.from == Outside && hh.floor == 0;
@@ -218,11 +232,6 @@ std::vector<int32_t> waysIn(const Building& b, std::span<const int32_t> shut) {
         else if (d.to == Outside || g.reached({0, d.to})) g.visit({0, d.from});
         g.run(passes);
     };
-    const auto count = [&](size_t from) {
-        size_t n = 0;
-        for (size_t i = from; i < g.seen.size(); ++i) n += size_t(std::ranges::count(g.seen[i], char(1)));
-        return n;
-    };
     // A gate at the back is no way in for someone in the street.
     const auto fronts = [&](int32_t door) {
         const Wall& w = ground.walls[size_t(ground.doors[size_t(door)].wall)];
@@ -232,12 +241,11 @@ std::vector<int32_t> waysIn(const Building& b, std::span<const int32_t> shut) {
     for (const int32_t door : b.entrances)
         if (fronts(door) && std::ranges::find(shut, door) == shut.end()) enter(door);
     for (const int32_t door : shut) {
-        const auto before = g.seen;
-        const size_t upstairs = count(1), all = count(0);
+        const size_t before = g.visited.size(), upstairs = g.upstairs;
         open.push_back(door);
         enter(door);
-        if (count(1) > upstairs || !all) continue;
-        g.seen = before;
+        if (g.upstairs > upstairs || !before) continue;
+        g.rollback(before);
         open.pop_back();
     }
     return open;

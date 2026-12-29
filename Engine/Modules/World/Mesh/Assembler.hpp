@@ -13,7 +13,12 @@ class Assembler {
 public:
     // A vertex that several triangles of a surface share, under a key the
     // caller chooses; grid points use their number.
-    uint32_t shared(Surface, bool solid, uint64_t key, const Vertex&);
+    template<class MakeVertex> uint32_t shared(Surface s, bool solid, uint64_t key, MakeVertex make) {
+        auto& g = group(s, solid);
+        const auto [it, added] = g.known.try_emplace(key, uint32_t(g.vertices.size()));
+        if (added) g.vertices.push_back(make());
+        return it->second;
+    }
     uint32_t loose(Surface, bool solid, const Vertex&);
     // Counter-clockwise seen from the visible side.
     void triangle(Surface, bool solid, uint32_t a, uint32_t b, uint32_t c);

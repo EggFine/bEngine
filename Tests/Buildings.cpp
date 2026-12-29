@@ -384,6 +384,10 @@ void breakages() {
         for (Door& d : f.doors)
             if (f.rooms[size_t(d.to)].type == RoomType::Bedroom) d.to = d.from; // A door into its own room.
     });
+    broken(Rule::Reach, [](Building& b) {
+        // A previous household's traversal must not make its rooms reachable.
+        b.households.at(1).rooms.push_back(b.households.at(0).rooms.at(0));
+    });
     broken(Rule::Window, [](Building& b) { b.floors[2].windows.clear(); });
     broken(Rule::Overlap, [](Building& b) { b.floors[0].rooms[3].box.x1 += Grid; });
     broken(Rule::Tiling, [](Building& b) { b.floors[0].rooms.pop_back(); });
@@ -401,6 +405,10 @@ void breakages() {
     broken(Rule::Wet, [](Building& b) { b.shafts.pop_back(); });
     broken(Rule::Size, [](Building& b) { b.floors[0].rooms[3].box.x1 = b.floors[0].rooms[3].box.x0 + 1000; });
     broken(Rule::Furniture, [](Building& b) { b.floors[1].furniture[1].box = b.floors[1].furniture[0].box; });
+    broken(Rule::Furniture, [](Building& b) {
+        auto& items = b.floors[1].furniture;
+        items.push_back(items.front());
+    });
     broken(Rule::Passage, [](Building& b) {
         // A wardrobe across the doorway side of the room, inside its walls.
         Floor& f = b.floors[2];

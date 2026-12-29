@@ -75,7 +75,8 @@ int32_t addRoom(Floor& f, RoomType type, int32_t household, Rect box) {
 
 Flat flat(Floor& f, int32_t depth, const FlatDesign& fd, int32_t household, int32_t x0, bool gableLeft, bool living,
           int32_t oy) {
-    Flat out{household};
+    Flat out;
+    out.household = household;
     const int32_t width = fd.width;
     auto span = [&](int32_t from, int32_t w) {
         return gableLeft ? std::pair{x0 + from, x0 + from + w} : std::pair{x0 + width - from - w, x0 + width - from};

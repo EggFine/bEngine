@@ -179,7 +179,7 @@ struct Household {
     uint64_t seed = 0;
     std::vector<RoomRef> rooms;
     int32_t renovations = 0; // Partitions this household knocked out.
-    Occupants occupants;
+    Occupants occupants{};
 };
 
 // A stair flight from a room on `floor` to a room on the floor above, or the
